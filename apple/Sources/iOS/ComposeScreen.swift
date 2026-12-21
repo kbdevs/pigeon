@@ -469,7 +469,7 @@ private struct Flow: Layout {
         return subviews.indices.map { index in
             let last = index == subviews.indices.last
             var size = subviews[index].sizeThatFits(.unspecified)
-            size.width = min(last ? max(56, size.width + 6) : size.width, width)
+            size.width = min(last ? max(24, size.width + 6) : size.width, width)
             if x > 0, x + size.width > width {
                 x = 0
                 y += line + spacing
