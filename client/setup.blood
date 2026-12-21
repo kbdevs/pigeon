@@ -65,7 +65,7 @@ pub struct SetupEntry {
     smtp: bool = false
     address: str = ""
     /// A DNS name as the transport takes it (`provider.wire_host`), dialed with TLS from the
-    /// first byte on `port`.
+    /// first byte, or with STARTTLS on SMTP port 587.
     host: str = ""
     port: u16 = 993
     username: str = ""
@@ -261,7 +261,7 @@ fn setup_sending(mut s: Shell, account: str) {
     s.focus_next = fid_setup(.Host)
 }
 
-fn sending_port(p: u16) -> bool { p != 0 && p != 25 && p != 143 && p != 587 }
+fn sending_port(p: u16) -> bool { p != 0 && p != 25 && p != 143 }
 
 fn setup_submit_address(mut s: Shell) {
     let address = std.text.trim(s.setup.address.value)
@@ -307,7 +307,7 @@ fn setup_submit_server(mut s: Shell) {
         return
     }
     if s.setup.smtp && !sending_port(setup_port(s.setup.port.value) ?? 0) {
-        setup_say(mut s, "Use the port for SMTP with TLS, usually 465.", .Port)
+        setup_say(mut s, "Use an SMTP TLS port, usually 465 or 587.", .Port)
         return
     }
     let port_why = setup_port_problem(s.setup.port.value)
@@ -516,6 +516,8 @@ pub fn setup_finish(mut s: Shell, ticket: u64, result: str) {
         return
     }
     if !here { return }
+    let retry = word(reply, "retry")
+    if retry != "" { s.setup.rejoin = retry.clone() }
     // Microsoft's sign-in says its own outcomes (microsoft_form.blood).
     let said = microsoft_problem(word(reply, "err"))
     if said != "" {
@@ -536,6 +538,7 @@ pub fn setup_finish(mut s: Shell, ticket: u64, result: str) {
         "Stale" => "This account changed. Close this form and open it again."
         "NotConnected" => "Sign in to this account before setting up sending."
         "Active" => "This account is already connected for sending or filing."
+        "Keychain" => "Couldn’t save your login. Unlock your keychain and try again."
         "Storage" => "Couldn’t update this mailbox. Check the available disk space."
         "SignInNeeded" => "Sign-in failed. Check the username and password."
         _ => "Couldn’t sign in. Check the server, username and password."

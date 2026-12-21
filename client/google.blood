@@ -120,9 +120,8 @@ fn google_connect(mut db: sqlite.Db, mut logins: Vec<SignIn>, move entry: Google
             client_id: entry.client.id(), client_secret: entry.client.secret(),
             send: true, write: true,
         }
-        if kc_save(profile_dir, stored.clone()) {
-            let _ = kc_meta_put(mut db, stored, address, "", wall_ms()) catch { _ => () }
-        }
+        let problem = setup_save_login(mut db, profile_dir, stored, address, "")
+        if problem != "" { return problem }
     }
     if slot == logins.len() { logins.push(move login) } else { logins[slot] = move login }
     let sending = account.clone()

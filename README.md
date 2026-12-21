@@ -1,19 +1,19 @@
-# Crypt
+# Pigeon
 
-A fast, private, standalone desktop and browser email client written in [Blood](https://github.com/anomalyco/blood) — zero built-in AI, deterministic local storage, and ready for OpenCode and MCP.
+Pigeon is a personal email client for macOS, iPhone, iPad and the web. It uses the [Crypt](https://github.com/anomalyco/crypt) mail engine on one Mac. A Cloudflare Worker connects all your devices to the same inboxes and drafts.
 
-## Layout
-- `client/` — Native desktop app (Metal on macOS, wgpu-native/Vulkan on Linux, D3D12 on Windows), `inboxctl` CLI, MCP server, and pluggable UI layouts (`Crypt`, `Classic`, `Wide`).
-- `libs/` — Local mail store and lossless `0.1.0` migration (`post`), embedded HTTP/WS server (`depot`), sync/transport (`provider`, `relay`), MIME/HTML (`letter`, `paper`, `scribe`).
-- `web/` — Lightweight zero-framework TypeScript + Vite browser web UI bundled into `Contents/Resources/web` (macOS), `/usr/share/crypt/web` (Linux), and `web/` (Windows).
-- `site/` — Static marketing site for [anoma.ly/crypt](https://anoma.ly/crypt).
+Add each email account once on the Mac. Use your passkey to sign in to [Pigeon](https://pigeon.karstenpalmer.com) on each device. The passkey grants access to **all** connected accounts. Keep the Mac awake, online and signed in.
 
-## Building (macOS arm64)
-```sh
-bash scripts/install-toolchain.sh
-(cd web && bun install --frozen-lockfile && bun run build)
-./scripts/build --release
-./scripts/bundle-mac
-```
+[Set up the host, deploy the Worker and build the apps](docs/pigeon.md)
 
-Run `./out/Crypt.app/Contents/MacOS/inbox --demo` to open a sandboxed sample mailbox, or `--demo --serve` to serve the browser web UI on `127.0.0.1`.
+![Pigeon showing sample messages from two accounts](docs/pigeon-web.png)
+
+## Source
+
+- `apple/` contains the SwiftUI apps for macOS and iOS.
+- `web/` contains the TypeScript web app. You can also install it from your browser.
+- `cloudflare/` contains the Worker, its configuration and the integration test.
+- `scripts/pigeon-host` manages the Mac services and account setup.
+- `client/` and `libs/` contain the Crypt engine, native account manager and mail protocols.
+
+This fork includes upstream Crypt source. The upstream repository has no application license. Check the rights for that code before you distribute it.

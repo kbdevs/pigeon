@@ -157,10 +157,25 @@ priv fn parse_login(v: std.json.Value) -> Option<SignIn> {
     .Some(SignIn { kind, account, address, username, secret, smtp_secret, smtp_username, oauth, smtp_oauth, host, port, smtp_host, smtp_port, send, write, folder })
 }
 
+// The first pull can already have created a mailbox. Retry against that
+// account if either part of the saved login could not be written.
+fn setup_save_error(account: str, reason: str) -> str {
+    "{\"err\":${std.json.encode(reason)},\"retry\":${std.json.encode(account)}}"
+}
+
+fn setup_save_login(mut db: sqlite.Db, profile_dir: str, stored: StoredSecret, address: str, tenant: str) -> str
+    needs { NativeKeychain, sqlite.SqliteSys, std.sys.Time } {
+    if !kc_save(profile_dir, stored.clone()) { return setup_save_error(stored.account, "Keychain") }
+    kc_meta_put(mut db, stored, address, tenant, wall_ms()) catch {
+        _ => return setup_save_error(stored.account, "Storage")
+    }
+    ""
+}
+
 /// Only the local window can initiate this transfer. Keep the supplied secret
 /// out of the service protocol, request journal and error path.
-fn window_sign_in(mut db: sqlite.Db, mut logins: Vec<SignIn>, ticket: u64, address: str, host: str, port: u16, user: str, secret: str) -> str
-    needs { provider.MailWire, std.sys.Clock, std.sys.Time, sqlite.SqliteSys } {
+fn window_sign_in(mut db: sqlite.Db, mut logins: Vec<SignIn>, profile_dir: str, ticket: u64, address: str, host: str, port: u16, user: str, secret: str) -> str
+    needs { NativeKeychain, provider.MailWire, std.sys.Clock, std.sys.Time, sqlite.SqliteSys } {
     if ticket == 0 || !letter.mailbox_valid(address) || !login_part(address, 320) || provider.wire_host(host) is .None ||
             port == 0 || !login_part(user, 512) || !login_part(secret, 32768) {
         return "{\"err\":\"Invalid\"}"
@@ -194,9 +209,30 @@ fn window_sign_in(mut db: sqlite.Db, mut logins: Vec<SignIn>, ticket: u64, addre
         sqlite.SqliteError { .. } => return "{\"err\":\"Storage\"}"
         _ => return "{\"err\":\"Offline\"}"
     }
+    if profile_dir != "" {
+        let stored = match kc_load_silent(profile_dir, login.account) {
+            .Ok { value: prev } => prev
+            .Missing => StoredSecret {}
+            _ => return setup_save_error(login.account, "Keychain")
+        }
+        stored.kind = "imap"
+        stored.account = login.account.clone()
+        stored.secret = login.secret.clone()
+        stored.host = login.host.clone()
+        stored.port = login.port
+        stored.tls = "tls"
+        stored.user = login.username.clone()
+        stored.write = true
+        let problem = setup_save_login(mut db, profile_dir, stored, login.address, "")
+        if problem != "" { return problem }
+    }
     if slot < logins.len() { logins[slot] = move login }
     else { logins.push(move login) }
     "{\"ok\":\"Configured\"}"
+}
+
+fn setup_smtp_security(port: u32) -> post.Security {
+    if port == provider.MS_SMTP_PORT.to_u32() { post.Security.StartTls } else { post.Security.Tls }
 }
 
 /// Look up the endpoint on the local owner only. No account login is part of
@@ -209,13 +245,16 @@ fn setup_recall(mut db: sqlite.Db, account: str, smtp: bool) -> str needs { sqli
         return "{\"err\":\"Invalid\"}"
     }
     if smtp && a.smtp.host == "" { return local_command(mut db, setup_discover_command(a.address)) }
-    if smtp && !(a.smtp.security is .Tls) { return "{\"err\":\"Invalid\"}" }
+    if smtp && a.smtp.security != setup_smtp_security(a.smtp.port) {
+        return "{\"err\":\"Invalid\"}"
+    }
     let server = if smtp { a.smtp.clone() } else { a.imap.clone() }
     let channel = if smtp { "smtp" } else { "imap" }
     let address = std.json.encode(a.address)
     let host = std.json.encode(server.host)
     let user = std.json.encode(server.user)
-    let target = "{\"host\":${host},\"port\":${server.port},\"security\":\"Implicit\",\"username\":{\"Literal\":${user}}}"
+    let security = if smtp && server.port == provider.MS_SMTP_PORT.to_u32() { "Starttls" } else { "Implicit" }
+    let target = "{\"host\":${host},\"port\":${server.port},\"security\":${std.json.encode(security)},\"username\":{\"Literal\":${user}}}"
     "{\"ok\":{\"DiscoveredAccount\":{\"saved\":true,\"discovery\":{\"address\":${address},\"${channel}\":[${target}]}}}}"
 }
 
@@ -239,25 +278,8 @@ fn setup_connect(mut db: sqlite.Db, mut logins: Vec<SignIn>, profile_dir: str, d
         }
     } else if old is .Some(_) { return "{\"err\":\"Stale\"}" }
     let secret = entry.secret.reveal()
-    let answer = window_sign_in(mut db, mut logins, entry.ticket, entry.address, entry.host, entry.port, entry.username, secret)
+    let answer = window_sign_in(mut db, mut logins, profile_dir, entry.ticket, entry.address, entry.host, entry.port, entry.username, secret)
     if answer == "{\"ok\":\"Configured\"}" {
-        if profile_dir != "" {
-            let stored = match kc_load_silent(profile_dir, account) {
-                .Ok { value: prev } => prev
-                _ => StoredSecret {}
-            }
-            stored.kind = "imap"
-            stored.account = account.clone()
-            stored.secret = secret
-            stored.host = entry.host.clone()
-            stored.port = entry.port
-            stored.tls = "tls"
-            stored.user = entry.username.clone()
-            stored.write = true
-            if kc_save(profile_dir, stored.clone()) {
-                let _ = kc_meta_put(mut db, stored, entry.address, "", wall_ms()) catch { _ => () }
-            }
-        }
         return "{\"ok\":\"Configured\",\"reading\":${std.json.encode(account)}}"
     }
     answer
@@ -277,7 +299,7 @@ fn setup_smtp(mut db: sqlite.Db, mut logins: Vec<SignIn>, profile_dir: str, mut 
         return "{\"err\":\"Stale\"}"
     }
     if a.smtp.host != "" && (!a.smtp.host.eq_ignore_ascii_case(entry.host) ||
-        a.smtp.port != entry.port.to_u32() || !(a.smtp.security is .Tls) || a.smtp.user != entry.username) {
+        a.smtp.port != entry.port.to_u32() || a.smtp.security != setup_smtp_security(a.smtp.port) || a.smtp.user != entry.username) {
         return "{\"err\":\"Stale\"}"
     }
     let live = post.path_state(mut db) catch { _ => return "{\"err\":\"Storage\"}" }
@@ -297,7 +319,11 @@ fn setup_smtp(mut db: sqlite.Db, mut logins: Vec<SignIn>, profile_dir: str, mut 
         let server = provider.MailServer { host: login.smtp_host.clone(), port: login.smtp_port }
         let auth = login_auth(login.smtp_username, login.smtp_secret, false)
         try {
-            provider.smtp_check(server, auth, provider.WireLimits { total_ms: 30000 })?
+            if login.smtp_port == provider.MS_SMTP_PORT {
+                provider.smtp_check_starttls(server, auth, provider.WireLimits { total_ms: 30000 })?
+            } else {
+                provider.smtp_check(server, auth, provider.WireLimits { total_ms: 30000 })?
+            }
             register_login(mut db, login, true)?
             post.transfer_options(mut db, login.account, true, login.write)?
         } catch {
@@ -310,22 +336,22 @@ fn setup_smtp(mut db: sqlite.Db, mut logins: Vec<SignIn>, profile_dir: str, mut 
         if profile_dir != "" {
             let stored = match kc_load_silent(profile_dir, login.account) {
                 .Ok { value: prev } => prev
-                _ => StoredSecret {
+                .Missing => StoredSecret {
                     kind: login.kind.clone(), account: login.account.clone(), secret: login.secret.clone(),
                     host: login.host.clone(), port: login.port, tls: "tls", user: login.username.clone(),
                     write: login.write,
                 }
+                _ => return setup_save_error(login.account, "Keychain")
             }
             stored.account = login.account.clone()
             stored.smtp_host = login.smtp_host.clone()
             stored.smtp_port = login.smtp_port
-            stored.smtp_tls = "tls"
+            stored.smtp_tls = if login.smtp_port == provider.MS_SMTP_PORT { "starttls" } else { "tls" }
             stored.smtp_user = login.smtp_username.clone()
             stored.smtp_secret = login.smtp_secret.clone()
             stored.send = true
-            if kc_save(profile_dir, stored.clone()) {
-                let _ = kc_meta_put(mut db, stored, login.address, "", wall_ms()) catch { _ => () }
-            }
+            let problem = setup_save_login(mut db, profile_dir, stored, login.address, "")
+            if problem != "" { return problem }
         }
         logins[i] = move login
         return "{\"ok\":\"Configured\",\"sending\":${std.json.encode(entry.rejoin)}}"

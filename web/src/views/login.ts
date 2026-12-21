@@ -2,55 +2,35 @@ import type { Actions } from "../actions"
 import { el } from "../dom"
 import type { AppState } from "../types"
 
-export function renderLogin(state: AppState, actions: Actions): HTMLElement {
-  const input = el("input", {
-    class: "login-input",
-    type: "password",
-    name: "secret",
-    placeholder: "Access key",
-    autocomplete: "current-password",
-    spellcheck: "false",
-    "aria-label": "Access key",
-    disabled: state.loginBusy,
-  })
-
-  const btn = el(
+export function renderLogin(state: AppState, actions: Actions, mode: "login" | "enroll"): HTMLElement {
+  const button = el(
     "button",
     {
       class: "key-btn is-primary login-submit",
-      type: "submit",
+      type: "button",
       disabled: state.loginBusy,
+      onClick: () => void (mode === "enroll" ? actions.enroll() : actions.login()),
     },
-    state.loginBusy ? "Signing in…" : "Sign in",
-  )
-
-  const form = el(
-    "form",
-    {
-      class: "login-form",
-      onSubmit: (ev: SubmitEvent) => {
-        ev.preventDefault()
-        const secret = input.value.trim()
-        if (!secret || state.loginBusy) return
-        void actions.login(secret)
-      },
-    },
-    input,
-    btn,
+    state.loginBusy
+      ? mode === "enroll" ? "Creating passkey…" : "Signing in…"
+      : mode === "enroll" ? "Create your passkey" : "Sign in with passkey",
   )
 
   const card = el(
     "main",
     { class: "login-card" },
-    el("img", { class: "login-icon", src: "./icon.png", alt: "Crypt", width: 60, height: 60 }),
-    el("h1", { class: "login-title" }, "Crypt"),
-    el("p", { class: "login-sub" }, "Sign in to your Crypt server."),
-    form,
+    el("img", { class: "login-icon", src: "/icon-192.png", alt: "", width: 60, height: 60 }),
+    el("h1", { class: "login-title" }, "Pigeon"),
+    el("p", { class: "login-sub" }, window.location.host),
+    state.nativeCallback
+      ? el("a", { class: "key-btn is-primary login-submit", href: state.nativeCallback }, "Open Pigeon")
+      : button,
     state.loginError ? el("p", { class: "login-error", role: "alert" }, state.loginError) : null,
-    el("p", { class: "login-hint" }, "Find the access key in service.json or the terminal output."),
+    state.loginNotice ? el("p", { class: "login-hint", role: "status" }, state.loginNotice) : null,
+    mode === "enroll"
+      ? el("p", { class: "login-hint" }, "Save your passkey in a password manager you can use on all your devices.")
+      : null,
   )
-
-  queueMicrotask(() => input.focus())
 
   return el("div", { class: "shell is-centered" }, card)
 }

@@ -316,25 +316,10 @@ export interface ServerInfo {
   local?: boolean
 }
 
-export type AppearanceMode = "system" | "light" | "dark"
-export type ThemeId = "opencode" | "slate"
-export type AccentId =
-  | "indigo"
-  | "blue"
-  | "teal"
-  | "green"
-  | "amber"
-  | "vermilion"
-  | "rose"
-  | "violet"
-  | "ink"
 export type DensityId = "compact" | "default" | "roomy"
 export type TextSizeId = 90 | 100 | 110 | 125
 
 export interface Prefs {
-  mode: AppearanceMode
-  theme: ThemeId
-  accent: AccentId
   density: DensityId
   textSize: TextSizeId
   layout: UiKind
@@ -438,5 +423,7 @@ export interface AppState {
   toast: ToastState | null
   // Login
   loginError: string
+  loginNotice: string
   loginBusy: boolean
+  nativeCallback: string
 }

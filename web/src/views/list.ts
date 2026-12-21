@@ -291,7 +291,7 @@ export function renderList(
             "p",
             { class: "empty-sub" },
             noAccounts
-              ? "Add an email account in the Crypt desktop app."
+              ? "Select Add Account in Pigeon on the host Mac. The account will appear on all your devices."
               : "Nothing here right now.",
           ),
         ),

@@ -1,7 +1,5 @@
 import type { UiKind } from "./skins/types"
 import type {
-  AccentId,
-  AppearanceMode,
   ConvKey,
   DensityId,
   DraftMode,
@@ -9,13 +7,13 @@ import type {
   MessageAttachment,
   PaletteMode,
   TextSizeId,
-  ThemeId,
   ThreadRow,
 } from "./types"
 
 export interface Actions {
   // Auth
-  login: (secret: string) => Promise<void>
+  login: () => Promise<void>
+  enroll: () => Promise<void>
   logout: () => Promise<void>
   // Navigation
   openScope: (scope: string, tab?: string | null) => void
@@ -64,9 +62,6 @@ export interface Actions {
   removeSenderAlias: (account: string, pattern: string) => Promise<void>
   openAliases: (account?: string) => void
   // Preferences
-  setMode: (mode: AppearanceMode) => void
-  setTheme: (theme: ThemeId) => void
-  setAccent: (accent: AccentId) => void
   setDensity: (density: DensityId) => void
   setTextSize: (size: TextSizeId) => void
   setLayout: (layout: UiKind) => void

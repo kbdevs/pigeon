@@ -197,9 +197,8 @@ fn microsoft_connect(mut db: sqlite.Db, mut logins: Vec<SignIn>, move entry: Mic
             smtp_user: if can_send { user.clone() } else { "" },
             client_id: entry.app.clone(), send: can_send, write: true,
         }
-        if kc_save(profile_dir, stored.clone()) {
-            let _ = kc_meta_put(mut db, stored, address, tenant, wall_ms()) catch { _ => () }
-        }
+        let problem = setup_save_login(mut db, profile_dir, stored, address, tenant)
+        if problem != "" { return problem }
     }
     if slot == logins.len() { logins.push(move login) } else { logins[slot] = move login }
     let sending = if can_send { account.clone() } else { "" }

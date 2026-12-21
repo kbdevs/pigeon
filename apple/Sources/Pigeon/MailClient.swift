@@ -1,0 +1,223 @@
+import Foundation
+
+struct ServerEndpoint: Equatable {
+    static let defaultOrigin = "https://pigeon.karstenpalmer.com"
+    let url: URL
+    let origin: String
+
+    init(_ rawValue: String) throws {
+        guard rawValue.trimmingCharacters(in: .whitespacesAndNewlines) == Self.defaultOrigin,
+              let components = URLComponents(string: Self.defaultOrigin), let host = components.host else {
+            throw MailClientError.invalidServer
+        }
+        guard let url = components.url else { throw MailClientError.invalidServer }
+        self.url = url
+        self.origin = "https://\(host.lowercased())"
+    }
+
+    func url(for path: String) -> URL {
+        URL(string: path, relativeTo: url)?.absoluteURL ?? url
+    }
+}
+
+enum MailClientError: LocalizedError {
+    case invalidServer
+    case unauthorized
+    case invalidResponse
+    case missingSessionCookie
+    case redirectRejected
+    case httpStatus(Int)
+    case serverFault(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidServer: "Pigeon uses https://pigeon.karstenpalmer.com."
+        case .unauthorized: "Your session has expired. Sign in again."
+        case .invalidResponse: "The server returned an invalid response."
+        case .missingSessionCookie: "The server did not return a session cookie."
+        case .redirectRejected: "The server redirected this request. Pigeon stopped it."
+        case .httpStatus(503): "The Mac running Pigeon is offline. Try again when it is online."
+        case let .httpStatus(status): "The server returned HTTP \(status)."
+        case let .serverFault(message): message
+        }
+    }
+}
+
+@MainActor
+final class MailClient {
+    private let endpoint: ServerEndpoint
+    private let keychain: SessionKeychain
+    private let session: URLSession
+    private var cookie: String?
+
+    init(endpoint: ServerEndpoint, cookie: String? = nil, keychain: SessionKeychain = SessionKeychain()) {
+        self.endpoint = endpoint
+        self.cookie = cookie
+        self.keychain = keychain
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCache = nil
+        session = URLSession(configuration: configuration, delegate: RedirectBlocker(), delegateQueue: nil)
+    }
+
+    func fetchInfo() async throws -> ServerInfo {
+        let data = try await request(path: "/api/info", method: "GET")
+        let info = try decode(ServerInfo.self, from: data)
+        guard info.protocolVersion == 1 else { throw MailClientError.invalidResponse }
+        return info
+    }
+
+    func exchange(code: String, verifier: String) async throws {
+        guard code.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil,
+              verifier.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil else {
+            throw MailClientError.invalidResponse
+        }
+        let body = try JSONSerialization.data(withJSONObject: ["code": code, "verifier": verifier])
+        let (_, response) = try await send(path: "/auth/exchange", method: "POST", body: body, includeCookie: false)
+        guard (200..<300).contains(response.statusCode) else {
+            if response.statusCode == 401 || response.statusCode == 403 { throw MailClientError.unauthorized }
+            throw response.statusCode >= 300 && response.statusCode < 400
+                ? MailClientError.redirectRejected
+                : MailClientError.httpStatus(response.statusCode)
+        }
+        guard let sessionCookie = Self.sessionCookie(from: response, for: endpoint.url) else {
+            throw MailClientError.missingSessionCookie
+        }
+        try keychain.save(sessionCookie, origin: endpoint.origin)
+        cookie = sessionCookie
+    }
+
+    func logout() async throws -> Bool {
+        let result = try? await send(path: "/auth/logout", method: "POST", body: nil, includeCookie: true)
+        try keychain.clear()
+        cookie = nil
+        return result?.1.statusCode == 204
+    }
+
+    func clearSession() {
+        cookie = nil
+        try? keychain.clear()
+    }
+
+    func command<T: Decodable>(_ value: Any, as type: T.Type) async throws -> T {
+        let body = try JSONSerialization.data(withJSONObject: ["command": value])
+        let data = try await request(path: "/api/command", method: "POST", body: body)
+        let object = try JSONSerialization.jsonObject(with: data)
+        guard let envelope = object as? [String: Any] else { throw MailClientError.invalidResponse }
+        if let fault = envelope["fault"] {
+            throw MailClientError.serverFault(Self.describe(fault))
+        }
+        guard let answer = envelope["answer"] else { throw MailClientError.invalidResponse }
+        let answerData = try JSONSerialization.data(withJSONObject: answer, options: [.fragmentsAllowed])
+        return try decode(type, from: answerData)
+    }
+
+    func performCommand(_ value: Any) async throws {
+        let _: JSONValue = try await command(value, as: JSONValue.self)
+    }
+
+    private func request(path: String, method: String, body: Data? = nil) async throws -> Data {
+        let (data, response) = try await send(path: path, method: method, body: body, includeCookie: true)
+        guard (200..<300).contains(response.statusCode) else {
+            if response.statusCode == 401 {
+                clearSession()
+                throw MailClientError.unauthorized
+            }
+            if response.statusCode >= 300 && response.statusCode < 400 {
+                throw MailClientError.redirectRejected
+            }
+            throw MailClientError.httpStatus(response.statusCode)
+        }
+        return data
+    }
+
+    private func send(path: String, method: String, body: Data?, includeCookie: Bool) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: endpoint.url(for: path))
+        request.httpMethod = method
+        request.setValue(endpoint.origin, forHTTPHeaderField: "Origin")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        if includeCookie, let cookie {
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw MailClientError.invalidResponse }
+        return (data, response)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            throw MailClientError.invalidResponse
+        }
+    }
+
+    static func sessionCookie(from response: HTTPURLResponse, for url: URL) -> String? {
+        var headers: [String: String] = [:]
+        for (key, value) in response.allHeaderFields {
+            if let key = key as? String, let value = value as? String { headers[key] = value }
+        }
+        return HTTPCookie.cookies(withResponseHeaderFields: headers, for: url)
+            .first(where: { $0.name == "crypt_session" && $0.isSecure && !$0.value.isEmpty })
+            .map { "\($0.name)=\($0.value)" }
+    }
+
+    private static func describe(_ fault: Any) -> String {
+        if let message = fault as? String {
+            switch message {
+            case "Stale": return "Mail changed. Refresh and try again."
+            case "Unauthorized": return "Your session has expired. Sign in again."
+            case "ReadOnly": return "This mailbox is read only."
+            default: return message
+            }
+        }
+        if let dictionary = fault as? [String: Any] {
+            if let reason = dictionary["reason"] as? String { return reason }
+            if let message = dictionary["message"] as? String { return message }
+        }
+        return "The server could not complete that request."
+    }
+}
+
+private final class RedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    nonisolated func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+private enum JSONValue: Decodable {
+    case object
+    case array
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case null
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null }
+        else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Double.self) { self = .number(value) }
+        else if let value = try? container.decode(String.self) { self = .string(value) }
+        else if (try? decoder.container(keyedBy: EmptyCodingKey.self)) != nil { self = .object }
+        else { self = .array }
+    }
+}
+
+private struct EmptyCodingKey: CodingKey {
+    let stringValue: String
+    let intValue: Int? = nil
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+}

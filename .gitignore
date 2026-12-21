@@ -13,3 +13,14 @@ site/dist/
 *.sqlite*
 *.db*
 *.eml
+apple/*.xcodeproj/
+apple/DerivedData/
+*.xcuserdata
+*.xcuserstate
+*.xcarchive/
+*.mobileprovision
+*.provisionprofile
+*.p8
+*.p12
+*.ipa
+*.key

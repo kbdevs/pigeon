@@ -1,5 +1,5 @@
 {
-  "name": "crypt-web",
+  "name": "pigeon-web",
   "version": "0.2.2",
   "private": true,
   "type": "module",
@@ -13,5 +13,8 @@
     "@fontsource-variable/inter": "^5.2.0",
     "typescript": "^5.8.0",
     "vite": "^8.0.0"
+  },
+  "dependencies": {
+    "@simplewebauthn/browser": "13"
   }
 }

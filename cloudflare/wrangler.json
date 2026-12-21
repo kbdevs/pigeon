@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pigeon",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "pigeon.karstenpalmer.com", "custom_domain": true }],
+  "vars": { "RP_ID": "pigeon.karstenpalmer.com" },
+  "preview_urls": false,
+  "assets": { "directory": "../web/dist" },
+  "vpc_services": [{ "binding": "ENGINE", "service_id": "REPLACE_WITH_YOUR_SERVICE_ID" }],
+  "durable_objects": { "bindings": [{ "name": "INBOX", "class_name": "Inbox" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Inbox"] }],
+  "ratelimits": [{ "name": "LOGINS", "namespace_id": "49789", "simple": { "limit": 30, "period": 60 } }]
+}

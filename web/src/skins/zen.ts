@@ -7,7 +7,7 @@ import type { UiSkin } from "./types"
 
 export const zenSkin: UiSkin = {
   id: "zen",
-  name: "Crypt",
+  name: "Compact",
   summary: "Full-width list, centered tabs, floating bar",
   keywords: "layout ui skin default minimal zen floating",
   preset: "splits",

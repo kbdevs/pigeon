@@ -17,7 +17,7 @@ import type { UiSkin } from "./types"
 
 export const mailSkin: UiSkin = {
   id: "mail",
-  name: "Wide",
+  name: "Pigeon",
   summary: "Sidebar, top search bar, and underline tabs",
   keywords: "layout ui skin gmail fastmail underline",
   preset: "splits",
@@ -37,8 +37,8 @@ export const mailSkin: UiSkin = {
         title: "Inbox",
         onClick: () => actions.openScope("@inboxes", null),
       },
-      el("img", { class: "mail-brand-icon", src: "./icon.png", alt: "", width: 22, height: 22 }),
-      el("span", { class: "mail-brand-name" }, "Crypt"),
+      el("img", { class: "mail-brand-icon", src: "/icon-192.png", alt: "", width: 22, height: 22 }),
+      el("span", { class: "mail-brand-name" }, "Pigeon"),
     )
 
     const barCompose = writable

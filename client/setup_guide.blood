@@ -26,7 +26,10 @@ fn setup_guide(address: str, smtp: bool) -> SetupGuide {
     if found.sign_in is .Microsoft { hint.method = .Browser; return hint }
     let servers = if smtp { found.smtp } else { found.imap }
     for server in servers {
-        if !(server.security is .Implicit) { continue }
+        let secure = if smtp && server.port == provider.MS_SMTP_PORT {
+            server.security is .Starttls
+        } else { server.security is .Implicit }
+        if !secure { continue }
         hint.host = server.host.clone()
         hint.port = server.port
         break

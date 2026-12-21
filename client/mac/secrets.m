@@ -173,6 +173,12 @@ static NSMutableDictionary *kc_base_query(NSString *svc, NSString *acct, SecKeyc
                                           int interactive, int for_add) {
     NSMutableDictionary *q = [NSMutableDictionary dictionaryWithCapacity:8];
     q[(__bridge id)kSecClass] = (__bridge id)kSecClassGenericPassword;
+    // Isolate Pigeon from both current and legacy Crypt services, including
+    // lookups that have no profile argument. The two host launchers opt in.
+    const char *pigeon = getenv("PIGEON_HOST");
+    if (pigeon && strcmp(pigeon, "1") == 0) {
+        svc = [@"local.pigeon." stringByAppendingString:svc];
+    }
     q[(__bridge id)kSecAttrService] = svc;
     q[(__bridge id)kSecAttrAccount] = acct;
     if (!interactive) {

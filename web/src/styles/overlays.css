@@ -237,13 +237,6 @@
   gap: 10px;
 }
 
-.settings-accent-name {
-  font-size: calc(13px * var(--scale));
-  color: var(--faint);
-  min-width: 58px;
-  text-align: right;
-}
-
 /* Segmented control well */
 .seg-well {
   display: inline-flex;
@@ -275,30 +268,6 @@
   background: var(--key);
   border-color: var(--key-edge);
   color: var(--text);
-}
-
-/* Accent swatches */
-.swatches {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-
-.swatch {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 1px solid rgba(128, 128, 128, 0.25);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-}
-
-.swatch.is-active {
-  outline: 2px solid var(--text);
-  outline-offset: 2px;
 }
 
 .account-card {

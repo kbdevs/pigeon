@@ -4,14 +4,9 @@ import { isAccountGoogle } from "../format"
 import { icon } from "../icons"
 import { UI_SKINS } from "../skins"
 import {
-  ACCENTS,
   DENSITIES,
-  MODES,
   TEXT_SIZES,
-  THEMES,
-  accentHex,
   isDefaultPrefs,
-  resolveDark,
 } from "../theme"
 import type { AppState } from "../types"
 
@@ -42,34 +37,6 @@ function segmented<T extends string | number>(
 
 export function renderSettings(state: AppState, actions: Actions): HTMLElement {
   const p = state.prefs
-  const dark = resolveDark(p.mode)
-  const accentLabel = ACCENTS.find((a) => a.id === p.accent)?.name ?? "Blue"
-
-  const swatches = el(
-    "div",
-    { class: "swatches", role: "radiogroup", "aria-label": "Accent" },
-    ...ACCENTS.map((a) => {
-      const hex = accentHex(p.theme, a.id, dark)
-      const active = a.id === p.accent
-      const btn = el("button", {
-        class: `swatch${active ? " is-active" : ""}`,
-        type: "button",
-        role: "radio",
-        title: a.name,
-        "aria-label": a.name,
-        "aria-checked": active ? "true" : "false",
-        style: `background-color: ${hex}`,
-        onClick: () => actions.setAccent(a.id),
-      })
-      if (active) {
-        const chk = icon("check", 12)
-        chk.setAttribute("stroke", dark ? "#090909" : "#ffffff")
-        chk.setAttribute("stroke-width", "2.6")
-        btn.appendChild(chk)
-      }
-      return btn
-    }),
-  )
 
   const accounts = state.dir?.accounts ?? []
   const accountsSection = el("div", null)
@@ -138,29 +105,6 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
     el(
       "div",
       { class: "settings-row" },
-      el("div", { class: "settings-row-label" }, "Mode"),
-      segmented(MODES, p.mode, "Mode", (m) => actions.setMode(m)),
-    ),
-    el(
-      "div",
-      { class: "settings-row" },
-      el("div", { class: "settings-row-label" }, "Theme"),
-      segmented(THEMES, p.theme, "Theme", (t) => actions.setTheme(t)),
-    ),
-    el(
-      "div",
-      { class: "settings-row" },
-      el("div", { class: "settings-row-label" }, "Accent"),
-      el(
-        "div",
-        { class: "settings-row-right" },
-        el("span", { class: "settings-accent-name" }, accentLabel),
-        swatches,
-      ),
-    ),
-    el(
-      "div",
-      { class: "settings-row" },
       el("div", { class: "settings-row-label" }, "Density"),
       segmented(
         DENSITIES.map((d) => ({ id: d.id, name: d.name })),
@@ -209,7 +153,7 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
     el(
       "div",
       { class: "settings-footer" },
-      el("span", { class: "settings-version" }, `Crypt ${state.info?.version ?? "0.2.2"}`),
+      el("span", { class: "settings-version" }, `Pigeon ${state.info?.version ?? "0.2.2"}`),
       el(
         "button",
         {

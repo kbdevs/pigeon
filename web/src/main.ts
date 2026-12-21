@@ -8,13 +8,17 @@ import {
   AuthError,
   CommandFault,
   type SocketHandle,
+  authenticationOptions,
   cmd,
   connectSocket,
   fetchInfo,
-  loginWithSecret,
   logout,
+  registrationOptions,
   setUnauthorizedHandler,
+  verifyAuthentication,
+  verifyRegistration,
 } from "./api"
+import { startAuthentication, startRegistration } from "@simplewebauthn/browser"
 import { clear, el } from "./dom"
 import { formatFault, isAccountGoogle, isStaleFault } from "./format"
 import { parseRecipientInput } from "./sanitize"
@@ -47,6 +51,12 @@ import { renderPalette, renderPaletteList } from "./views/palette"
 import { renderSettings } from "./views/settings"
 
 const PAGE_LIMIT = 40
+
+const specialHash = window.location.hash.match(/^#(native|enroll)=(.*)$/)
+let authRoute = specialHash
+  ? { kind: specialHash[1] as "native" | "enroll", value: specialHash[2], valid: /^[A-Za-z0-9_-]{43}$/.test(specialHash[2]) }
+  : null
+if (specialHash) history.replaceState(null, "", `${location.pathname}${location.search}`)
 
 const state: AppState = {
   screen: "loading",
@@ -85,19 +95,12 @@ const state: AppState = {
   undoStack: [],
   toast: null,
   loginError: "",
+  loginNotice: "",
   loginBusy: false,
+  nativeCallback: "",
 }
 
 applyPrefs(state.prefs)
-
-// Follow OS color scheme when mode === "system"
-const darkMedia = window.matchMedia("(prefers-color-scheme: dark)")
-darkMedia.addEventListener("change", () => {
-  if (state.prefs.mode === "system") {
-    applyPrefs(state.prefs)
-    if (state.settingsOpen) renderOverlay()
-  }
-})
 
 const root = document.getElementById("app")!
 let shellEl: HTMLElement | null = null
@@ -212,7 +215,7 @@ function render(preserveScroll: boolean | { list?: boolean; reader?: boolean } =
   }
 
   if (state.screen === "login") {
-    shellEl = renderLogin(state, actions)
+    shellEl = renderLogin(state, actions, authRoute?.kind === "enroll" ? "enroll" : "login")
     root.appendChild(shellEl)
     renderOverlay()
     renderToast()
@@ -243,15 +246,15 @@ function render(preserveScroll: boolean | { list?: boolean; reader?: boolean } =
 
 function updateTitle(): void {
   if (state.screen === "reader" && state.reader?.page?.title) {
-    document.title = `${state.reader.page.title} — Crypt`
+    document.title = `${state.reader.page.title} — Pigeon`
   } else if (state.screen === "compose") {
-    document.title = state.compose?.subject ? `${state.compose.subject} — Crypt` : "New message — Crypt"
+    document.title = state.compose?.subject ? `${state.compose.subject} — Pigeon` : "New message — Pigeon"
   } else if (state.scope === "@inboxes" && state.view) {
     const activeTab = state.view.tabs.find((t) => t.id === (state.tab ?? state.view?.active_tab))
     const unread = activeTab ? activeTab.unread : state.view.count.unread
-    document.title = unread > 0 ? `(${unread}) Crypt` : "Crypt"
+    document.title = unread > 0 ? `(${unread}) Pigeon` : "Pigeon"
   } else {
-    document.title = "Crypt"
+    document.title = "Pigeon"
   }
 }
 
@@ -383,7 +386,30 @@ function handleError(err: unknown, fallback?: string): void {
   showToast(fallback || formatFault(err), "bad", 5000)
 }
 
+function authErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && (err.name === "NotAllowedError" || err.name === "AbortError")) {
+    return "Passkey request canceled. Try again when you’re ready."
+  }
+  return err instanceof Error && err.message ? err.message : fallback
+}
+
 function enterLogin(error = ""): void {
+  state.epoch += 1
+  readerSeq += 1
+  state.info = null
+  state.undoStack = []
+  state.toast = null
+  state.cursorKey = null
+  state.nextCursor = null
+  state.loadingMore = false
+  state.revision = 0
+  state.scope = "@inboxes"
+  state.tab = null
+  state.offline = false
+  if (refreshTimer !== null) {
+    window.clearTimeout(refreshTimer)
+    refreshTimer = null
+  }
   if (socket) {
     socket.close()
     socket = null
@@ -397,22 +423,28 @@ function enterLogin(error = ""): void {
   state.view = null
   state.rows = []
   state.draftRows = []
+  state.searchQuery = null
+  state.searchHits = []
+  state.searchNext = null
   state.reader = null
   state.compose = null
   state.palette = { kind: "closed" }
   state.settingsOpen = false
   state.foldersOpen = false
   state.loginError = error
+  state.loginNotice = ""
   state.loginBusy = false
+  state.nativeCallback = ""
   render()
 }
 
 setUnauthorizedHandler(() => enterLogin(""))
 
 async function loadDirectory(): Promise<DirectoryData | null> {
+  const session = state.info
   try {
     const ans = await cmd<{ Directory: DirectoryData }>("Directory")
-    if (ans?.Directory) {
+    if (session && session === state.info && ans?.Directory) {
       state.dir = ans.Directory
       if (ans.Directory.revision > state.revision) state.revision = ans.Directory.revision
       return ans.Directory
@@ -425,11 +457,12 @@ async function loadDirectory(): Promise<DirectoryData | null> {
 }
 
 async function loadDraftRows(): Promise<void> {
+  const session = state.info
   try {
     const ans = await cmd<{ DraftRows: DraftRowData[] }>({
       DraftRows: { account: null, limit: 200 },
     })
-    state.draftRows = ans?.DraftRows ?? []
+    if (session && session === state.info) state.draftRows = ans?.DraftRows ?? []
   } catch {
     // Non-fatal
   }
@@ -949,27 +982,61 @@ async function resolveTargetForReply(
 }
 
 const actions: Actions = {
-  async login(secret: string) {
+  async login() {
     state.loginBusy = true
     state.loginError = ""
+    state.loginNotice = ""
     render()
     try {
-      await loginWithSecret(secret)
+      const native = authRoute?.kind === "native" && authRoute.valid ? authRoute.value : undefined
+      const options = await authenticationOptions(native)
+      const response = await startAuthentication({ optionsJSON: options })
+      const result = await verifyAuthentication(response)
+      if (native) {
+        if (!result.code || !/^[A-Za-z0-9_-]{43}$/.test(result.code)) throw new Error("Pigeon did not return a sign-in code.")
+        state.nativeCallback = `pigeon-mail://auth?code=${encodeURIComponent(result.code)}`
+        state.loginNotice = "Passkey confirmed. Open Pigeon to finish signing in."
+        state.loginBusy = false
+        render()
+        window.location.assign(state.nativeCallback)
+        return
+      }
       await bootstrapAuthenticated()
     } catch (err) {
       state.loginBusy = false
-      state.loginError = err instanceof Error ? err.message : "Sign-in failed."
+      state.loginError = authErrorMessage(err, "Sign-in failed.")
+      render()
+    }
+  },
+
+  async enroll() {
+    if (authRoute?.kind !== "enroll" || !authRoute.valid || state.loginBusy) return
+    state.loginBusy = true
+    state.loginError = ""
+    state.loginNotice = ""
+    render()
+    try {
+      const options = await registrationOptions(authRoute.value)
+      const response = await startRegistration({ optionsJSON: options })
+      await verifyRegistration(response)
+      authRoute = null
+      state.loginBusy = false
+      state.loginNotice = "Passkey created. You can now sign in."
+      render()
+    } catch (err) {
+      state.loginBusy = false
+      state.loginError = authErrorMessage(err, "Passkey setup failed.") + " Reopen Pigeon Passkey on your Mac to try again."
       render()
     }
   },
 
   async logout() {
-    if (socket) {
-      socket.close()
-      socket = null
+    try {
+      await logout()
+      enterLogin("")
+    } catch {
+      showToast("You’re still signed in. Check your connection and try again.", "bad", 6000)
     }
-    await logout()
-    enterLogin("")
   },
 
   openScope(scope: string, tab: string | null = null) {
@@ -1538,27 +1605,6 @@ const actions: Actions = {
     }
   },
 
-  setMode(mode) {
-    state.prefs = { ...state.prefs, mode }
-    savePrefs(state.prefs)
-    applyPrefs(state.prefs)
-    if (state.settingsOpen) renderOverlay()
-  },
-
-  setTheme(theme) {
-    state.prefs = { ...state.prefs, theme }
-    savePrefs(state.prefs)
-    applyPrefs(state.prefs)
-    if (state.settingsOpen) renderOverlay()
-  },
-
-  setAccent(accent) {
-    state.prefs = { ...state.prefs, accent }
-    savePrefs(state.prefs)
-    applyPrefs(state.prefs)
-    if (state.settingsOpen) renderOverlay()
-  },
-
   setDensity(density) {
     state.prefs = { ...state.prefs, density }
     savePrefs(state.prefs)
@@ -1853,6 +1899,7 @@ async function bootstrapAuthenticated(knownInfo = state.info): Promise<void> {
 
   try {
     await Promise.all([loadDirectory(), loadView(), loadDraftRows()])
+    if (state.screen === "list") render(true)
   } catch (err) {
     if (!(err instanceof AuthError)) {
       state.listError = formatFault(err)
@@ -1864,6 +1911,14 @@ async function bootstrapAuthenticated(knownInfo = state.info): Promise<void> {
 
 async function init(): Promise<void> {
   render()
+  if (authRoute) {
+    enterLogin(
+      authRoute.valid
+        ? ""
+        : "This passkey link is invalid or has expired. Ask Pigeon for a new link.",
+    )
+    return
+  }
   try {
     const info = await fetchInfo()
     if (!info) {
@@ -1872,8 +1927,12 @@ async function init(): Promise<void> {
     }
     await bootstrapAuthenticated(info)
   } catch (err) {
-    enterLogin(err instanceof Error ? err.message : "Couldn't reach Crypt server.")
+    enterLogin(err instanceof Error ? err.message : "Couldn't reach Pigeon server.")
   }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") scheduleRefresh()
+})
 
 void init()

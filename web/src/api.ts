@@ -1,4 +1,5 @@
 import type { ServerInfo } from "./types"
+import type { AuthenticationResponseJSON, PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON, RegistrationResponseJSON } from "@simplewebauthn/browser"
 
 export class AuthError extends Error {
   constructor() {
@@ -29,34 +30,48 @@ export async function fetchInfo(): Promise<ServerInfo | null> {
     headers: { Accept: "application/json" },
   })
   if (res.status === 401) return null
+  if (res.status === 503) throw new Error("The Mac running Pigeon is offline. Try again when it’s back online.")
   if (!res.ok) throw new Error(`Server returned ${res.status}`)
-  return (await res.json()) as ServerInfo
+  const info = (await res.json()) as ServerInfo
+  if (info.protocol !== 1) throw new Error("This server needs a different version of Pigeon.")
+  return info
 }
 
-export async function loginWithSecret(secret: string): Promise<void> {
-  const res = await fetch("/auth/login", {
+async function authPost<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(path, {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ secret }),
+    body: JSON.stringify(body),
   })
-  if (res.status === 401 || res.status === 403) {
-    throw new Error("That access key wasn't accepted.")
-  }
-  if (!res.ok) {
-    throw new Error(`Sign-in failed (${res.status}).`)
-  }
+  const result = (await res.json().catch(() => null)) as { error?: string } | T | null
+  const message =
+    result && typeof result === "object" && "error" in result && typeof result.error === "string"
+      ? result.error
+      : `Request failed (${res.status}).`
+  if (!res.ok) throw new Error(message)
+  return result as T
+}
+
+export function authenticationOptions(native?: string): Promise<PublicKeyCredentialRequestOptionsJSON> {
+  return authPost("/auth/options", native ? { native } : {})
+}
+
+export function verifyAuthentication(response: AuthenticationResponseJSON): Promise<{ code?: string }> {
+  return authPost("/auth/verify", { response })
+}
+
+export function registrationOptions(ticket: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
+  return authPost("/auth/register/options", { ticket })
+}
+
+export function verifyRegistration(response: RegistrationResponseJSON): Promise<void> {
+  return authPost("/auth/register/verify", { response })
 }
 
 export async function logout(): Promise<void> {
-  try {
-    await fetch("/auth/logout", {
-      method: "POST",
-      credentials: "same-origin",
-    })
-  } catch {
-    // Ignore network errors during logout
-  }
+  const res = await fetch("/auth/logout", { method: "POST", credentials: "same-origin" })
+  if (!res.ok && res.status !== 401) throw new Error("Couldn’t sign out.")
 }
 
 export async function cmd<T = unknown>(command: unknown, key?: string): Promise<T> {
