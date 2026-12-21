@@ -101,3 +101,50 @@ test("an explicit Primary review skips confirmed decisions, pending mail and oth
   assert.equal(data.get("message/6").categoryConfirmed, true)
   assert.equal(data.get("message/5").category, undefined)
 })
+
+test("a full pass retries failed decisions without resending successful mail", async () => {
+  const { mail, data, job } = fixture(8)
+  job().request = "one"
+  Object.assign(data.get("message/4"), { category: "Updates", categoryConfirmed: true })
+  Object.assign(data.get("message/5"), { sortAttempts: 2, retryAfter: Date.now() + 10000 })
+  const calls = []
+  const decide = async row => {
+    calls.push(row.uid)
+    if (row.uid === 3 && calls.length === 3) throw Object.assign(Error("service error"), { status: 503 })
+    return "Transactions"
+  }
+  const run = () => runHistory(mail, () => true, () => {}, decide)
+  await run()
+  assert.equal(job().done, 7)
+  assert.equal(job().issue, "model-http-503")
+  assert.deepEqual(data.get("history-page/first").uids, [3])
+  await run()
+  assert.equal(calls.length, 8)
+  job().retryAfter = 0
+  await run()
+  assert.equal(calls.length, 9)
+  assert.equal(calls.at(-1), 3)
+  assert.equal(job().state, "completed")
+  assert.equal(job().failed, 0)
+  assert.equal(job().done, 8)
+  assert.equal(data.get("message/4").category, "Transactions")
+  assert.equal(data.get("message/5").sortAttempts, undefined)
+  assert.equal(data.get("message/5").retryAfter, undefined)
+})
+
+test("an incoming sync can claim its account between history batches", async () => {
+  const { mail, job } = fixture(20)
+  mail.index = {}
+  const started = Promise.withResolvers()
+  const run = runHistory(mail, () => true, () => {}, async () => { started.resolve(); return "Primary" })
+  await started.promise
+  assert.equal(mail.index.batch.account, "a")
+  await mail.index.batch.finished
+  assert.equal(mail.busy.has("a"), false)
+  mail.busy.add("a")
+  await run
+  assert.equal(job().done, 12)
+  mail.busy.delete("a")
+  await runHistory(mail, () => true, () => {}, async () => "Primary")
+  assert.equal(job().state, "completed")
+})

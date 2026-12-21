@@ -2,6 +2,7 @@ import { senderDomain } from "./sender-icons.mjs"
 
 export const categories = ["Primary", "Transactions", "Updates", "Promotions"]
 export const decisionModel = "liquid/d1.3-ultra"
+export const oldPlaceholder = "This message is too large to show here. Open it with your mail provider."
 
 const question = {
   type: "choice",
@@ -39,12 +40,20 @@ export async function classify(row, key, fetcher = fetch) {
     headers: { "content-type": "application/json", Authorization: "Bearer " + key },
     body: JSON.stringify(decisionInput(row)),
   })
-  if (!response.ok) throw new Error("Classification unavailable")
+  if (!response.ok) throw Object.assign(new Error("Classification unavailable"), { status: response.status })
   const result = await response.json()
   const answer = result?.answers?.category
   const category = categories.find(name => name.toLowerCase() === answer?.choice)
   if (!category || answer.type !== "choice" || result.truncated) throw new Error("Invalid mail category")
   return category
+}
+
+// Never persist the provider's error text. It may quote a request.
+export function decisionFailure(err) {
+  if (Number.isInteger(err?.status)) return "model-http-" + err.status
+  if (err?.name === "TimeoutError") return "model-timeout"
+  if (err?.message === "Invalid mail category" || err instanceof SyntaxError) return "model-answer"
+  return "model-connection"
 }
 
 export function categoryView(rows, selected) {

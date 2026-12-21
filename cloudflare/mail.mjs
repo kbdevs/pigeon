@@ -1,13 +1,13 @@
 import { seal, open } from "./vault.mjs"
 import PostalMime from "postal-mime"
-import { verifyImap, fetchInbox, updateFlags } from "./imap.mjs"
+import { verifyImap, fetchInbox, fetchImapBody, updateFlags } from "./imap.mjs"
 import { verifySmtp, sendSmtp } from "./smtp.mjs"
 import { validEmail } from "./address.mjs"
 import { senderIcon } from "./sender-icons.mjs"
-import { categoryView, classify } from "./categories.mjs"
+import { categoryView, classify, decisionFailure, oldPlaceholder } from "./categories.mjs"
 import { refreshOutlook } from "./outlook.mjs"
 import { prepareTracking } from "./tracking.mjs"
-import { fetchOutlookInbox, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
+import { fetchOutlookBody, fetchOutlookInbox, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
 import { error, noStore } from "./passkeys.mjs"
 
 const providers = new Map([
@@ -115,17 +115,25 @@ async function parseMessage(raw) {
 // Only random entity IDs, record classes and a revision are indexed. Addresses,
 // subjects, provider IDs, flags, dates and content are encrypted together.
 export class MailStore {
-  constructor(storage, key, busy, env) {
+  constructor(storage, key, busy, env, index = {}) {
     this.storage = storage
     this.sql = storage.sql
     this.key = key
     this.busy = busy
     this.env = env
+    this.index = index
   }
   static init(sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS vault(kind TEXT, id TEXT, box TEXT NOT NULL, PRIMARY KEY(kind,id))")
+    sql.exec("CREATE INDEX IF NOT EXISTS vault_kind ON vault(kind)")
     sql.exec("CREATE TABLE IF NOT EXISTS mailbox_revision(value INTEGER)")
     sql.exec("INSERT INTO mailbox_revision SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM mailbox_revision)")
+    sql.exec("CREATE TABLE IF NOT EXISTS sort_progress(lane TEXT PRIMARY KEY, state TEXT, total INTEGER, done INTEGER, failed INTEGER, unavailable INTEGER, issue TEXT, updated INTEGER)")
+    sql.exec("CREATE TABLE IF NOT EXISTS mail_reprocess(request TEXT PRIMARY KEY, state TEXT NOT NULL)")
+  }
+  progress(lane, { state, total, done, failed, unavailable = 0, issue = null }) {
+    this.sql.exec("INSERT OR REPLACE INTO sort_progress VALUES(?,?,?,?,?,?,?,?)",
+      lane, state, total, done, failed, unavailable, issue, Date.now())
   }
   bump() { this.sql.exec("UPDATE mailbox_revision SET value=value+1") }
   get revision() { return this.sql.exec("SELECT value FROM mailbox_revision").one().value }
@@ -135,15 +143,55 @@ export class MailStore {
     if (row) return open(this.key, kind + "/" + id, row.box)
   }
   async all(kind) {
+    if (kind === "message") {
+      const index = this.index
+      while (!index.rows || index.dirty?.size || index.loading) {
+        index.loading ??= this.loadIndex().finally(() => { index.loading = null })
+        await index.loading
+      }
+      return Array.from(index.rows.values())
+    }
     const rows = this.sql.exec("SELECT id,box FROM vault WHERE kind=? ORDER BY rowid", kind).toArray()
     return Promise.all(rows.map(r => open(this.key, kind + "/" + r.id, r.box)))
+  }
+  // A single owner's in-memory list. Never include bodies, keys or credentials.
+  // Read bounded chunks on a cold start, then decrypt only changed rows.
+  async loadIndex() {
+    const index = this.index
+    index.dirty ??= new Set()
+    try {
+      if (!index.rows) {
+        const rows = new Map()
+        let cursor = 0
+        for (;;) {
+          const batch = this.sql.exec("SELECT rowid,id,box FROM vault WHERE kind='message' AND rowid>? ORDER BY rowid LIMIT 128", cursor).toArray()
+          if (!batch.length) break
+          for (const row of await Promise.all(batch.map(r => open(this.key, "message/" + r.id, r.box)))) rows.set(row.id, row)
+          cursor = batch.at(-1).rowid
+        }
+        index.rows = rows
+      }
+      const ids = [...index.dirty]
+      index.dirty.clear()
+      for (let i = 0; i < ids.length; i += 128) {
+        await Promise.all(ids.slice(i, i + 128).map(async id => {
+          const row = await this.get("message", id)
+          if (row) index.rows.set(id, row)
+          else index.rows.delete(id)
+        }))
+      }
+    } catch (err) { index.rows = null; throw err }
   }
   pack(kind, id, value) { return seal(this.key, kind + "/" + id, value) }
   imapAccount(account) { return connection(account, account.password) }
   put(kind, id, box) {
     this.sql.exec("INSERT INTO vault VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET box=excluded.box", kind, id, box)
+    if (kind === "message") this.index.dirty?.add(id)
   }
-  remove(kind, id) { this.sql.exec("DELETE FROM vault WHERE kind=? AND id=?", kind, id) }
+  remove(kind, id) {
+    this.sql.exec("DELETE FROM vault WHERE kind=? AND id=?", kind, id)
+    if (kind === "message") this.index.dirty?.add(id)
+  }
   async add(input, valid) {
     if (!input || Object.keys(input).some(k => !["provider", "address", "password", "alias"].includes(k)) ||
         !providers.has(input.provider) || !validEmail(input.address) ||
@@ -213,15 +261,13 @@ export class MailStore {
     this.remove("body", row.id)
     for (const id of row.files) this.remove("attachment", id)
   }
-  async prepareMessage(row, msg, writes) {
+  async prepareMessage(row, msg, writes, summaryOnly = false) {
     const id = row.id
     const { content, files, date, subject } = await parseMessage(msg.raw)
-    if (msg.headerOnly || msg.truncated) {
-      content.clipped = true
-      content.text ||= "This message is too large to show here. Open it with your mail provider."
-    }
     Object.assign(row, { date, subject, sender: content.from.name, address: content.from.address,
-      snippet: preview(content.text), attachment: !!content.attachments.length })
+      snippet: preview(content.text), attachment: !!content.attachments.length || !!msg.hasAttachments })
+    if (summaryOnly || msg.headerOnly) return
+    if (msg.truncated) content.clipped = true
     for (const [part, data] of files) {
       const fileID = crypto.randomUUID()
       row.files.push(fileID)
@@ -229,8 +275,10 @@ export class MailStore {
       writes.push(["attachment", fileID, await this.pack("attachment", fileID, data.toBase64())])
     }
     writes.push(["body", id, await this.pack("body", id, content)])
+    return content
   }
   async sync(a) {
+    if (this.index.batch?.account === a.id) await this.index.batch.finished
     if (this.busy.has(a.id)) return
     this.busy.add(a.id)
     try {
@@ -249,12 +297,12 @@ export class MailStore {
         const id = old?.id || crypto.randomUUID()
         seen.add(id)
         if (old && old.unseen === msg.unseen && old.starred === msg.starred) continue
-        const row = old || { id, account: a.id, uid: msg.uid, validity: uidValidity, files: [] }
+        const row = old ? { ...old } : { id, account: a.id, uid: msg.uid, validity: uidValidity, files: [] }
         row.unseen = msg.unseen
         row.starred = msg.starred
         if (!old) {
           await this.prepareMessage(row, msg, writes)
-          if (this.env.OPENROUTER_API_KEY && established && (a.provider === "outlook" || msg.uid > previousUID)) {
+          if (established) {
             row.sortAttempts = 0
           }
         }
@@ -284,15 +332,15 @@ export class MailStore {
     if (!key || this.busy.has("sort") || !valid()) return false
     this.busy.add("sort")
     try {
-      let changed = false
-      // A manual refresh waits for one batch. Other arrivals drain in the background.
+      let changed = false, failed = 0, issue = null
+      const deadline = Date.now() + (manual ? 9000 : 16000)
       const pending = (await this.all("message")).filter(m => Number.isInteger(m.sortAttempts) &&
         !this.busy.has(m.account) && (manual || !m.retryAfter || m.retryAfter <= Date.now()))
-        .sort((a, b) => a.sortAttempts - b.sortAttempts || b.date - a.date).slice(0, manual ? 4 : 24)
+        .sort((a, b) => a.sortAttempts - b.sortAttempts || b.date - a.date).slice(0, 24)
       const sort = async row => {
         if (this.busy.has(row.account) || !valid()) return
         let category
-        try { category = await classify(row, key) } catch { /* Retry without storing provider error text. */ }
+        try { category = await classify(row, key) } catch (err) { issue = decisionFailure(err); failed++ }
         // Read the current flags after the remote call. Never undo a concurrent move or edit.
         const current = this.sql.exec("SELECT box FROM vault WHERE kind='message' AND id=?", row.id).toArray()[0]
         if (!current) return
@@ -313,12 +361,20 @@ export class MailStore {
         const next = await this.pack("message", row.id, message)
         if (this.busy.has(row.account) || !valid()) return
         const result = this.sql.exec("UPDATE vault SET box=? WHERE kind='message' AND id=? AND box=?", next, row.id, current.box)
+        if (result.rowsWritten) this.index.dirty?.add(row.id)
         if (result.rowsWritten && (category || !row.sortAttempts || row.category)) {
           this.bump()
           changed = true
         }
       }
-      for (let i = 0; i < pending.length; i += 4) await Promise.all(pending.slice(i, i + 4).map(sort))
+      let done = 0
+      while (done < pending.length && valid() && Date.now() < deadline) {
+        const batch = pending.slice(done, done + 4)
+        await Promise.all(batch.map(sort))
+        done += batch.length
+        if (failed === done) break
+      }
+      if (done) this.progress("incoming", { state: failed ? "retry" : "sorted", total: pending.length, done, failed, issue })
       return changed
     } finally { this.busy.delete("sort") }
   }
@@ -376,11 +432,47 @@ export class MailStore {
       clock: { now_ms: Date.now(), offset_s: 0, zone: "UTC", hour12: true }, title: "Mail", count: asCount(rows),
       rows_total: rows.length, rows: page.map(Thread => ({ Thread })), next, tabs, active_tab } }
   }
+  async messageBody(row) {
+    const cached = await this.get("body", row.id)
+    if (cached && !(cached.clipped && cached.text === oldPlaceholder)) return cached
+    const a = await this.get("account", row.account)
+    if (!a) return
+    if (this.index.batch?.account === a.id) await this.index.batch.finished
+    const graph = a.provider === "outlook"
+    if (graph && this.busy.has(a.id)) return
+    if (graph) this.busy.add(a.id)
+    try {
+      const msg = graph ? await fetchOutlookBody(await this.accessToken(a.id), row.uid)
+        : await fetchImapBody(this.imapAccount(a), row.validity, row.uid)
+      const writes = [], updated = { ...row, files: [] }
+      const body = await this.prepareMessage(updated, msg, writes)
+      if (!body) return
+      // The reader can race a flag change, a sort or an archive. Never write
+      // the stale message back, or attach files to a removed message.
+      const prior = this.sql.exec("SELECT box FROM vault WHERE kind='message' AND id=?", row.id).toArray()[0]
+      if (!prior) return
+      const current = await open(this.key, "message/" + row.id, prior.box)
+      if (current.files.length) return this.get("body", row.id)
+      const next = await this.pack("message", row.id, { ...current, snippet: updated.snippet,
+        attachment: current.attachment || updated.attachment, files: updated.files })
+      this.storage.transactionSync(() => {
+        if (!this.sql.exec("SELECT 1 FROM vault WHERE kind='message' AND id=? AND box=?", row.id, prior.box).toArray().length) return
+        for (const write of writes) this.put(...write)
+        this.put("message", row.id, next)
+        this.bump()
+      })
+      return body
+    } catch { return undefined }
+    finally { if (graph) this.busy.delete(a.id) }
+  }
   async read(name, arg) {
     const row = await this.get("message", arg.key?.id)
     if (!row || row.account !== arg.key.account) return missing()
-    const { id, account, date, subject, snippet } = row
-    const { html, messageID, ...body } = await this.get("body", id)
+    const loaded = await this.messageBody(row)
+    if (!loaded) return fault("Pigeon couldn’t load this message. Try again.")
+    const { id, account, date, subject } = row
+    const { html, messageID, ...body } = loaded
+    const snippet = preview(body.text)
     if (name === "Attachment") {
       const file = body.attachments.find(a => a.id === arg.part && a.downloadable)
       if (!file || arg.message !== id) return missing()
@@ -398,6 +490,7 @@ export class MailStore {
       key: { account, id }, title: subject, revision: this.revision, messages: [message] }, bodies: html ? [[id, rich]] : [] } }
   }
   async change({ key, action }) {
+    if (this.index.batch?.account === key.account) await this.index.batch.finished
     const row = await this.get("message", key.id)
     if (!row || row.account !== key.account) return missing()
     const changes = {}
@@ -428,7 +521,9 @@ export class MailStore {
     if (mode !== "New") {
       const source = await this.get("message", parent)
       if (!source || source.account !== account) return missing()
-      const { from, to, cc, replyTo = [], text, messageID } = await this.get("body", parent)
+      const loaded = await this.messageBody(source)
+      if (!loaded) return fault("Pigeon couldn’t load this message. Try again.")
+      const { from, to, cc, replyTo = [], text, messageID } = loaded
       const forward = mode === "Forward"
       const prefix = forward ? "Fwd: " : "Re: "
       fields.subject = source.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? source.subject : prefix + source.subject

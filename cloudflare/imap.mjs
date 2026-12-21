@@ -6,6 +6,10 @@ const MAX_LITERAL = 1024 * 1024
 const MAX_TOTAL = 8 * 1024 * 1024
 const MAX_BODY_TOTAL = 5 * 1024 * 1024
 const MAX_HEADER = 64 * 1024
+const MAX_TEXT_PARTS = 8
+const MAX_INLINE_PARTS = 8
+const MAX_INLINE_PART = 256 * 1024
+const MAX_INLINE_TOTAL = 1024 * 1024
 const TIMEOUT = 10_000
 const MAX_MESSAGES = 40
 
@@ -133,10 +137,10 @@ const fetchEntries = rows => {
   for (const row of rows) {
     if (/^\* \d+ FETCH \(/i.test(row.line)) {
       if (current) entries.push(current)
-      current = { line: row.line, literal: row.literal, depth: 0 }
+      current = { line: row.line, literal: row.literal, literals: row.literal ? [{ line: row.line, literal: row.literal }] : [], depth: 0 }
     } else if (current) {
       current.line += " " + row.line
-      if (row.literal) current.literal = row.literal
+      if (row.literal) { current.literal = row.literal; current.literals.push({ line: row.line, literal: row.literal }) }
     }
     if (current) {
       current.depth += (row.line.match(/\(/g) || []).length - (row.line.match(/\)/g) || []).length
@@ -145,12 +149,216 @@ const fetchEntries = rows => {
   }
   if (current) entries.push(current)
   return entries.map(row => ({
+    line: row.line,
     sequence: Number(row.line.match(/^\* (\d+) FETCH/i)?.[1]),
     uid: Number(row.line.match(/\bUID (\d+)/i)?.[1]),
     flags: row.line.match(/\bFLAGS \(([^)]*)\)/i)?.[1] || "",
     size: Number(row.line.match(/\bRFC822\.SIZE (\d+)/i)?.[1]),
     literal: row.literal,
+    literals: row.literals,
   })).filter(row => Number.isSafeInteger(row.uid) && row.uid > 0)
+}
+
+const fetchLiteral = (row, section) => row?.literals?.find(item =>
+  item.line.match(/\bBODY\[([^\]]+)\]/i)?.[1]?.toUpperCase() === section.toUpperCase())?.literal
+
+function parseBodyStructure(line) {
+  const match = /\bBODYSTRUCTURE\s+/i.exec(line)
+  if (!match) throw cleanError()
+  const source = line.slice(match.index + match[0].length)
+  let at = 0
+  const read = () => {
+    while (/\s/.test(source[at] || "")) at++
+    if (source[at] === "(") {
+      at++
+      const values = []
+      for (;;) {
+        while (/\s/.test(source[at] || "")) at++
+        if (source[at] === ")") { at++; return values }
+        if (at >= source.length) throw cleanError()
+        values.push(read())
+      }
+    }
+    if (source[at] === '"') {
+      at++
+      let value = ""
+      while (at < source.length && source[at] !== '"') {
+        if (source[at] === "\\") at++
+        if (at >= source.length) throw cleanError()
+        value += source[at++]
+      }
+      if (source[at++] !== '"') throw cleanError()
+      return value
+    }
+    const start = at
+    while (at < source.length && !/[\s()]/.test(source[at])) at++
+    if (start === at) throw cleanError()
+    const atom = source.slice(start, at)
+    if (/^NIL$/i.test(atom)) return null
+    return /^\d+$/.test(atom) ? Number(atom) : atom
+  }
+  const structure = read()
+  if (!Array.isArray(structure)) throw cleanError()
+  return structure
+}
+
+const safeMimeValue = value => typeof value === "string" && !/[\x00-\x1f\x7f]/.test(value)
+const mimeParameter = value => /^[A-Za-z0-9!#$&^_.+-]+$/.test(value) ? value : `"${value.replace(/[\\"]/g, "\\$&")}"`
+
+function bodyParts(structure) {
+  const text = [], inline = []
+  let omittedText = false, hasAttachments = false
+  const visit = (node, section = "", related = false) => {
+    if (!Array.isArray(node)) return
+    const inRelated = related
+    if (Array.isArray(node[0])) {
+      let count = 0
+      while (Array.isArray(node[count])) count++
+      const subtype = String(node[count] || "").toLowerCase()
+      const childRelated = inRelated || subtype === "related"
+      for (let i = 0; i < count; i++) visit(node[i], section ? `${section}.${i + 1}` : String(i + 1), childRelated)
+      return
+    }
+    const type = String(node[0] || "").toLowerCase(), subtype = String(node[1] || "").toLowerCase()
+    const path = section || "1"
+    if (type === "message" && subtype === "rfc822") return
+    const isText = type === "text" && (subtype === "plain" || subtype === "html")
+    const disposition = node[isText ? 9 : 8]
+    const dispositionName = Array.isArray(disposition) ? String(disposition[0] || "").toLowerCase() : ""
+    if (dispositionName === "attachment") hasAttachments = true
+    const part = { node, section: path, type, subtype, size: node[6], disposition: dispositionName }
+    if (isText && dispositionName !== "attachment") {
+      if (text.length < MAX_TEXT_PARTS) text.push(part)
+      else omittedText = true
+    }
+    if (inRelated && !isText && type === "image" && ["png", "jpeg", "gif", "webp"].includes(subtype) &&
+        safeMimeValue(node[3]) && node[3] && dispositionName !== "attachment" &&
+        Number.isSafeInteger(node[6]) && node[6] > 0 && node[6] <= MAX_INLINE_PART && inline.length < MAX_INLINE_PARTS) inline.push(part)
+  }
+  visit(structure)
+  return { text, inline, omittedText, hasAttachments }
+}
+
+function fallbackPartHeader(part) {
+  const node = part.node
+  const params = Array.isArray(node[2]) ? node[2] : []
+  let contentType = `${part.type}/${part.subtype}`
+  for (let i = 0; i + 1 < params.length; i += 2) {
+    if (safeMimeValue(params[i]) && safeMimeValue(params[i + 1])) contentType += `; ${params[i]}=${mimeParameter(params[i + 1])}`
+  }
+  let value = `Content-Type: ${contentType}\r\n`
+  if (safeMimeValue(node[5])) value += `Content-Transfer-Encoding: ${node[5]}\r\n`
+  if (safeMimeValue(node[3]) && node[3]) value += `Content-ID: ${/^<.*>$/.test(node[3]) ? node[3] : `<${node[3]}>`}\r\n`
+  if (part.disposition === "inline") value += "Content-Disposition: inline\r\n"
+  return encoder.encode(value + "\r\n")
+}
+
+const hasHeaderEnd = bytes => {
+  for (let i = 0; i + 3 < bytes.length; i++) if (bytes[i] === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10) return i + 4
+  return 0
+}
+
+function rebuiltHeader(header, contentType) {
+  const end = hasHeaderEnd(header)
+  if (!end) throw cleanError()
+  const lines = [], crlf = encoder.encode("\r\n")
+  let at = 0, dropping = false, hasMimeVersion = false
+  while (at < end - 2) {
+    let lineEnd = at
+    while (lineEnd + 1 < end && !(header[lineEnd] === 13 && header[lineEnd + 1] === 10)) lineEnd++
+    const line = header.subarray(at, lineEnd)
+    const text = String.fromCharCode(...line.subarray(0, Math.min(line.length, 512)))
+    if (!/^[ \t]/.test(text)) {
+      dropping = /^(?:content-type|content-transfer-encoding|content-disposition):/i.test(text)
+      if (/^mime-version:/i.test(text)) hasMimeVersion = true
+    }
+    if (!dropping) lines.push(line, crlf)
+    at = lineEnd + 2
+  }
+  lines.push(encoder.encode(`${hasMimeVersion ? "" : "MIME-Version: 1.0\r\n"}Content-Type: ${contentType}\r\n\r\n`))
+  return joinBytes(lines)
+}
+
+function joinBytes(parts) {
+  const size = parts.reduce((sum, part) => sum + part.length, 0)
+  const result = new Uint8Array(size)
+  let at = 0
+  for (const part of parts) { result.set(part, at); at += part.length }
+  return result
+}
+
+async function fetchImapBodyOnImap(imap, uidValidity, uid) {
+  if (uidValidity !== imap.uidValidity || !Number.isSafeInteger(uid) || uid < 1) throw cleanError()
+  const metadata = fetchEntries(await imap.command(`UID FETCH ${uid} (UID FLAGS RFC822.SIZE)`)).find(row => row.uid === uid)
+  if (!metadata || !Number.isSafeInteger(metadata.size) || metadata.size < 0) throw cleanError()
+  const message = { uid, unseen: !/\\Seen/i.test(metadata.flags), starred: /\\Flagged/i.test(metadata.flags) }
+  if (metadata.size <= MAX_LITERAL) {
+    const body = fetchEntries(await imap.command(`UID FETCH ${uid} (UID BODY.PEEK[])`)).find(row => row.uid === uid)?.literal
+    if (!body) throw cleanError()
+    return { ...message, raw: body }
+  }
+
+  const entry = fetchEntries(await imap.command(`UID FETCH ${uid} (UID BODYSTRUCTURE BODY.PEEK[HEADER]<0.${MAX_HEADER}>)`)).find(row => row.uid === uid)
+  const header = fetchLiteral(entry, "HEADER")
+  if (!header || header.length > MAX_HEADER) throw cleanError()
+  const { text, inline, omittedText, hasAttachments } = bodyParts(parseBodyStructure(entry.line))
+  if (!text.length) throw cleanError()
+  const html = text.some(part => part.subtype === "html")
+  const selected = [...text]
+  let bodyBudget = 0, inlineBudget = 0, truncated = omittedText
+  const requests = []
+  for (const part of selected) {
+    const size = Number.isSafeInteger(part.size) && part.size >= 0 ? part.size : MAX_LITERAL
+    const count = Math.min(size, MAX_LITERAL, MAX_BODY_TOTAL - bodyBudget)
+    if (size > count) truncated = true
+    if (size && !count) { part.skip = true; truncated = true; continue }
+    part.count = count
+    bodyBudget += count
+    requests.push(`BODY.PEEK[${part.section}.MIME]<0.${MAX_HEADER}>`)
+    if (count) requests.push(`BODY.PEEK[${part.section}]<0.${count}>`)
+  }
+  for (const part of html ? inline : []) {
+    const count = Math.min(part.size, MAX_INLINE_PART, MAX_INLINE_TOTAL - inlineBudget, MAX_BODY_TOTAL - bodyBudget)
+    if (!count || count < part.size) continue
+    part.count = count
+    part.inlinePart = true
+    inlineBudget += count
+    bodyBudget += count
+    requests.push(`BODY.PEEK[${part.section}.MIME]<0.${MAX_HEADER}>`, `BODY.PEEK[${part.section}]<0.${count}>`)
+  }
+  if (!requests.length) throw cleanError()
+  const fetched = fetchEntries(await imap.command(`UID FETCH ${uid} (UID ${requests.join(" ")})`)).find(row => row.uid === uid)
+  if (!fetched) throw cleanError()
+  const parts = []
+  for (const part of [...selected, ...inline.filter(x => x.inlinePart)]) {
+    if (part.skip) continue
+    const rawBody = part.count ? fetchLiteral(fetched, part.section) : new Uint8Array(0)
+    if (!rawBody) throw cleanError()
+    const body = rawBody.length > part.count ? rawBody.subarray(0, part.count) : rawBody
+    if (part.inlinePart && body.length !== part.size) continue
+    if (part.count && body.length < part.count && Number.isSafeInteger(part.size) && body.length < Math.min(part.size, part.count)) truncated = true
+    if (!part.inlinePart && Number.isSafeInteger(part.size) && body.length < part.size) truncated = true
+    const mime = fetchLiteral(fetched, `${part.section}.MIME`)
+    const mimeEnd = mime && hasHeaderEnd(mime)
+    parts.push({ inline: !!part.inlinePart, subtype: part.subtype,
+      header: mimeEnd && mime.length <= MAX_HEADER ? mime.subarray(0, mimeEnd) : fallbackPartHeader(part), body })
+  }
+  const textParts = parts.filter(part => !part.inline)
+  if (!textParts.length) throw cleanError()
+  const boundary = `pigeon-${uid}-${crypto.randomUUID().replaceAll("-", "")}`
+  const relatedParts = parts.filter(part => part.inline)
+  const altBoundary = `pigeon-alt-${uid}-${crypto.randomUUID().replaceAll("-", "")}`
+  const body = []
+  if (relatedParts.length) body.push(encoder.encode(`--${boundary}\r\nContent-Type: multipart/alternative; boundary="${altBoundary}"\r\n\r\n`))
+  for (const part of textParts) body.push(encoder.encode(`--${relatedParts.length ? altBoundary : boundary}\r\n`), part.header, part.body, encoder.encode("\r\n"))
+  if (relatedParts.length) {
+    body.push(encoder.encode(`--${altBoundary}--\r\n`))
+    for (const part of relatedParts) body.push(encoder.encode(`--${boundary}\r\n`), part.header, part.body, encoder.encode("\r\n"))
+  }
+  body.push(encoder.encode(`--${boundary}--\r\n`))
+  const contentType = `${relatedParts.length ? "multipart/related" : "multipart/alternative"}; boundary="${boundary}"`
+  const raw = joinBytes([rebuiltHeader(header, contentType), ...body])
+  return { ...message, raw, hasAttachments, ...(truncated ? { truncated: true } : {}) }
 }
 
 const validDate = value => {
@@ -256,6 +464,7 @@ export const createImapAdapter = connector => ({
   }),
   listInboxSince: (account, since) => create(account, connector, imap => listInboxSinceOnImap(imap, since)),
   fetchInboxByUIDs: (account, uidValidity, uids) => create(account, connector, imap => fetchInboxByUIDsOnImap(imap, uidValidity, uids)),
+  fetchImapBody: (account, uidValidity, uid) => create(account, connector, imap => fetchImapBodyOnImap(imap, uidValidity, uid)),
   updateFlags: (account, uidValidity, uid, changes) => create(account, connector, async imap => {
     if (uidValidity !== imap.uidValidity || !Number.isSafeInteger(uid) || uid < 1 || !changes || typeof changes !== "object") throw cleanError()
     if (changes.archive && changes.trash) throw cleanError()
@@ -283,4 +492,5 @@ export const verifyImap = account => production.verifyImap(account)
 export const fetchInbox = (account, limit = 40, known = [], cursor) => production.fetchInbox(account, limit, known, cursor)
 export const listInboxSince = (account, since) => production.listInboxSince(account, since)
 export const fetchInboxByUIDs = (account, uidValidity, uids) => production.fetchInboxByUIDs(account, uidValidity, uids)
+export const fetchImapBody = (account, uidValidity, uid) => production.fetchImapBody(account, uidValidity, uid)
 export const updateFlags = (account, uidValidity, uid, changes) => production.updateFlags(account, uidValidity, uid, changes)

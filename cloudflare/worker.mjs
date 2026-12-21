@@ -69,6 +69,10 @@ export class Inbox extends DurableObject {
     super(ctx, env)
     this.sql = ctx.storage.sql
     MailStore.init(this.sql)
+    this.index = {}
+    if (env.PIGEON_REPROCESS) {
+      this.sql.exec("INSERT OR IGNORE INTO mail_reprocess VALUES(?, 'queued')", env.PIGEON_REPROCESS)
+    }
     this.busy = new Set()
     this.passkeys = new Passkeys(this.sql, env)
     this.sql.exec("CREATE TABLE IF NOT EXISTS unlocked (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, box TEXT NOT NULL)")
@@ -97,6 +101,7 @@ export class Inbox extends DurableObject {
     const token = request.headers.get("Cookie")?.match(/(?:^|;\s*)crypt_session=([\w-]{43})(?:;|$)/)?.[1]
     const id = token ? await digest(token) : ""
     if (path === "/auth/logout") {
+      this.index = {}
       this.sql.exec("DELETE FROM unlocked WHERE id = ?", id)
       for (const ws of this.ctx.getWebSockets(id || "none")) ws.close(4401, "Signed out")
       return new Response(null, { status: 204, headers: cookie("", 0) })
@@ -125,7 +130,7 @@ export class Inbox extends DurableObject {
         outlook: !!(this.env.MICROSOFT_CLIENT_ID && this.env.MICROSOFT_CLIENT_SECRET) }, { headers: cookie(token) })
     }
     const vault = await mailKey(proof)
-    const mail = new MailStore(this.ctx.storage, vault, this.busy, this.env)
+    const mail = new MailStore(this.ctx.storage, vault, this.busy, this.env, this.index)
     const run = () => runHistory(mail, () => this.valid(id), () => this.refresh())
     if (path === "/api/category-history") {
       try {

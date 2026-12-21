@@ -3,6 +3,7 @@
   "name": "pigeon",
   "main": "worker.mjs",
   "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["fetch_redirect_error"],
   "workers_dev": false,
   "routes": [{ "pattern": "pigeon.karstenpalmer.com", "custom_domain": true }],
   "vars": { "RP_ID": "pigeon.karstenpalmer.com" },

@@ -1,5 +1,5 @@
 import { error, noStore } from "./passkeys.mjs"
-import { classify } from "./categories.mjs"
+import { classify, decisionFailure, oldPlaceholder } from "./categories.mjs"
 import { listInboxSince, fetchInboxByUIDs } from "./imap.mjs"
 import { listOutlookSince, fetchOutlookByUIDs } from "./outlook-mail.mjs"
 
@@ -30,9 +30,9 @@ export function validDate(day) {
 
 // Store only an encrypted snapshot of eligible provider IDs. Estimating never
 // fetches a body, contacts the model, or authorizes future arrivals.
-async function estimate(mail, since, valid, primaryOnly) {
+async function estimate(mail, since, valid, primaryOnly, request) {
   const accounts = await mail.all("account")
-  const rows = await mail.all("message")
+  const rows = request ? [] : await mail.all("message")
   const job = { ...empty, state: "estimated", since, primaryOnly, id: crypto.randomUUID(), pages: [], offset: 0 }
   const writes = []
   const scan = async a => {
@@ -47,7 +47,7 @@ async function estimate(mail, since, valid, primaryOnly) {
     finally { if (graph) mail.busy.delete(a.id) }
     const { uidValidity, uids } = listing
     const known = new Map(rows.filter(m => m.account === a.id && m.validity === uidValidity).map(m => [m.uid, m]))
-    const remaining = uids.filter(uid => eligible(known.get(uid), primaryOnly))
+    const remaining = request ? uids : uids.filter(uid => eligible(known.get(uid), primaryOnly))
     job.total += remaining.length
     for (let i = 0; i < remaining.length; i += 240) {
       const id = crypto.randomUUID()
@@ -60,12 +60,27 @@ async function estimate(mail, since, valid, primaryOnly) {
     if (!valid()) return signedOut()
     await Promise.all(accounts.slice(i, i + 3).map(scan))
   }
+  if (request) {
+    // The new snapshot replaces an older partial run only after every provider
+    // has answered. A request is consumed atomically with its encrypted cursor.
+    if (!valid()) return signedOut()
+    if (!accounts.length || job.unavailable) {
+      mail.progress("history", { ...job, state: "listing", issue: "provider" })
+      return false
+    }
+    job.request = request
+    job.state = job.total ? "running" : "completed"
+  }
   const box = await mail.pack("history", "current", job)
   if (!valid()) return signedOut()
   mail.storage.transactionSync(() => {
     mail.sql.exec("DELETE FROM vault WHERE kind='history-page'")
     for (const [id, page] of writes) mail.put("history-page", id, page)
     mail.put("history", "current", box)
+    if (request) {
+      mail.sql.exec("UPDATE mail_reprocess SET state=? WHERE request=?", job.state, request)
+      mail.progress("history", job)
+    }
   })
   return response(job)
 }
@@ -111,10 +126,29 @@ export async function historyRequest(mail, input, valid, resume) {
     mail.storage.transactionSync(() => {
       if (job.state === "cancelled") mail.sql.exec("DELETE FROM vault WHERE kind='history-page'")
       mail.put("history", "current", box)
+      recordProgress(mail, job)
     })
     if (job.state === "running") resume()
     return response(job)
   } finally { mail.busy.delete("history-control") }
+}
+
+function recordProgress(mail, job) {
+  mail.progress?.("history", job)
+  if (job.request && job.state !== "running") {
+    mail.sql.exec("UPDATE mail_reprocess SET state=? WHERE request=?", job.state, job.request)
+  }
+}
+
+// Only a private operator request can trigger a full reclassification. The
+// operator has no mailbox key. Work starts inside a normal signed-in sync.
+async function startQueued(mail, valid) {
+  const request = mail.env.PIGEON_REPROCESS
+  if (!request || !mail.sql.exec("SELECT 1 FROM mail_reprocess WHERE request=? AND state='queued'", request).toArray().length) return
+  if (mail.busy.has("history-control")) return
+  mail.busy.add("history-control")
+  try { return await estimate(mail, "1970-01-01", valid, false, request) }
+  finally { mail.busy.delete("history-control") }
 }
 
 async function loadBatch(mail, page, uids, primaryOnly) {
@@ -130,7 +164,7 @@ async function loadBatch(mail, page, uids, primaryOnly) {
       if (batch.uidValidity === page.validity) {
         for (const msg of batch.messages) if (missing.includes(msg.uid)) known.set(msg.uid, msg)
       }
-    } catch { /* Keep cached mail available. Missing items can be retried with another estimate. */ }
+    } catch { return null }
   }
   return known
 }
@@ -142,53 +176,89 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
   mail.busy.add("history-run")
   const deadline = Date.now() + 18000
   try {
+    if (await startQueued(mail, valid) === false) return
     for (let batch = 0; batch < 4 && valid() && Date.now() < deadline; batch++) {
       const job = await read(mail)
-      if (job?.state !== "running") return
+      if (job?.state !== "running" || job.retryAfter > Date.now()) return
       const pageID = job.pages[0]
       const page = await mail.get("history-page", pageID)
       if (!page || mail.busy.has(page.account)) return
+      // Give foreground actions and incoming sync a turn between batches.
+      let release
+      if (mail.index) mail.index.batch = { account: page.account, finished: new Promise(resolve => { release = resolve }) }
       mail.busy.add(page.account)
       try {
         const uids = page.uids.slice(job.offset, job.offset + 12)
         const known = await loadBatch(mail, page, uids, job.primaryOnly)
         const writes = []
+        let problem = known ? null : "provider"
+        const retry = []
         const sort = async uid => {
+          if (!known) { retry.push(uid); return }
           const msg = known.get(uid)
-          if (!msg) { job.failed++; return }
-          if (!eligible(msg, job.primaryOnly)) return
+          if (!msg) { job.failed++; job.issue = "missing"; return }
+          if (!job.request && !eligible(msg, job.primaryOnly)) return
           const parts = []
+          let phase = "parse"
           try {
-            const row = msg.id ? msg : { id: crypto.randomUUID(), account: page.account, validity: page.validity,
+            const row = msg.id ? { ...msg } : { id: crypto.randomUUID(), account: page.account, validity: page.validity,
               files: [], uid, unseen: msg.unseen, starred: msg.starred }
-            if (!msg.id) await mail.prepareMessage(row, msg, parts)
+            if (!msg.id) await mail.prepareMessage(row, msg, parts, !!job.request)
+            if (row.snippet === oldPlaceholder) row.snippet = ""
             if (!valid()) return
+            phase = "model"
             row.category = await decide(row, mail.env.OPENROUTER_API_KEY)
+            phase = "save"
+            delete row.sortAttempts
+            delete row.retryAfter
             row.categoryConfirmed = true
             writes.push(...parts, ["message", row.id, await mail.pack("message", row.id, row)])
-          } catch { job.failed++ }
+          } catch (err) {
+            problem = phase === "model" ? decisionFailure(err) : phase
+            if (job.request || err?.status || err?.name === "TimeoutError") retry.push(uid)
+            else job.failed++
+          }
         }
         for (let i = 0; i < uids.length; i += 4) {
           const current = await read(mail)
           if (!valid() || current?.id !== job.id || current.state !== "running") return
           await Promise.all(uids.slice(i, i + 4).map(sort))
+          if (retry.length === i + 4) { retry.push(...uids.slice(i + 4)); break }
         }
-        job.done += uids.length
-        job.offset += uids.length
+        // Preserve failed IDs without billing again for successful decisions.
+        if (retry.length) {
+          job.issue = problem
+          job.retries = (job.retries || 0) + 1
+          job.retryAfter = Date.now() + Math.min(300000, 5000 * 2 ** Math.min(job.retries, 6))
+          page.uids.splice(job.offset, uids.length, ...retry)
+        } else {
+          delete job.retryAfter
+          delete job.retries
+          delete job.issue
+          job.offset += uids.length
+        }
+        job.done += uids.length - retry.length
         if (job.offset >= page.uids.length) { job.pages.shift(); job.offset = 0 }
         if (!job.pages.length) job.state = "completed"
+        const retryBox = retry.length ? await mail.pack("history-page", pageID, page) : null
         const box = await mail.pack("history", "current", job)
         const current = await read(mail)
         if (!valid() || mail.busy.has("history-control") || current?.id !== job.id || current.state !== "running") return
         mail.storage.transactionSync(() => {
           for (const write of writes) mail.put(...write)
-          if (!job.offset) mail.remove("history-page", pageID)
+          if (retryBox) mail.put("history-page", pageID, retryBox)
+          else if (!job.offset) mail.remove("history-page", pageID)
           mail.put("history", "current", box)
+          recordProgress(mail, job)
           if (writes.length) mail.bump()
         })
         if (writes.length) refresh()
-        if (job.state === "completed") return
-      } finally { mail.busy.delete(page.account) }
+        if (retry.length || job.state === "completed") return
+      } finally {
+        mail.busy.delete(page.account)
+        if (mail.index) delete mail.index.batch
+        release?.()
+      }
     }
   } finally { mail.busy.delete("history-run") }
 }

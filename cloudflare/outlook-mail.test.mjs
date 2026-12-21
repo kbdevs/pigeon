@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { fetchOutlookInbox, fetchOutlookByUIDs, listOutlookSince, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
+import { fetchOutlookInbox, fetchOutlookByUIDs, fetchOutlookBody, listOutlookSince, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
 
 const jsonResponse = body => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
 const inbox = { id: "inbox-id" }
@@ -128,6 +128,49 @@ test("oversized MIME uses synthetic header-only bytes", async () => {
   assert.ok(message.raw instanceof Uint8Array)
 })
 
+test("fetchOutlookBody returns bounded Graph text or HTML as MIME without attachments", async () => {
+  const calls = []
+  const fetcher = async (url, init) => {
+    calls.push({ url: String(url), init })
+    if (String(url).endsWith("/me/mailFolders/inbox?$select=id")) return jsonResponse(inbox)
+    return jsonResponse({ id: "body/id", parentFolderId: inbox.id, subject: "Body subject",
+      internetMessageHeaders: [{ name: "Message-ID", value: "<body@example.test>" },
+        { name: "X-Bad", value: "ok\r\nBcc: leak@example.test" }],
+      body: { contentType: "html", content: "<p>Full body</p>" }, hasAttachments: true })
+  }
+  const message = await fetchOutlookBody("token", "body/id", fetcher)
+  assert.equal(message.uid, "body/id")
+  const raw = new TextDecoder().decode(message.raw)
+  assert.match(raw, /Subject: Body subject/)
+  assert.match(raw, /Message-ID: <body@example\.test>/)
+  assert.doesNotMatch(raw, /Bcc: leak/)
+  assert.match(raw, /Content-Type: text\/html; charset=utf-8/)
+  assert.match(raw, /<p>Full body<\/p>$/)
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].url, /\$select=id,parentFolderId,subject,internetMessageHeaders,body$/)
+  assert.ok(!calls[1].url.includes("attachments"))
+  assert.equal(headers(calls[1].init).get("prefer"), 'IdType="ImmutableId"')
+})
+
+test("fetchOutlookBody rejects non-Inbox, mismatched, and oversized messages safely", async () => {
+  let row = { id: "body", parentFolderId: "archive", body: { contentType: "text", content: "body" } }
+  const fetcher = async url => String(url).endsWith("/me/mailFolders/inbox?$select=id")
+    ? jsonResponse(inbox) : jsonResponse(row)
+  await assert.rejects(fetchOutlookBody("token", "body", fetcher), error => error.message === "Outlook request failed")
+  row = { ...row, id: "other", parentFolderId: inbox.id }
+  await assert.rejects(fetchOutlookBody("token", "body", fetcher), error => error.message === "Outlook request failed")
+  row = { ...row, id: "body", body: { contentType: "text", content: "x".repeat(256 * 1024) } }
+  await assert.rejects(fetchOutlookBody("token", "body", fetcher), error => error.message === "Outlook request failed")
+})
+
+test("fetchOutlookBody supports plain text when Graph returns no original headers", async () => {
+  const fetcher = async url => String(url).endsWith("/me/mailFolders/inbox?$select=id")
+    ? jsonResponse(inbox) : jsonResponse({ id: "body", parentFolderId: inbox.id, body: { contentType: "text", content: "Plain body" } })
+  const raw = new TextDecoder().decode((await fetchOutlookBody("token", "body", fetcher)).raw)
+  assert.match(raw, /^Subject: \r\nMIME-Version: 1\.0\r\nContent-Type: text\/plain/u)
+  assert.match(raw, /\r\n\r\nPlain body$/u)
+})
+
 test("updates flags with PATCH and moves archive or trash without deletion", async () => {
   const calls = []
   const fetcher = async (url, init) => { calls.push({ url: String(url), init }); return jsonResponse({ id: "ok" }) }
@@ -179,4 +222,24 @@ test("tracked Outlook sends escape the message and flag a lost submission respon
   assert.ok(received.content.includes(trackingURL))
   await assert.rejects(sendOutlook("token", draft, async () => { throw new Error("offline") }), { uncertain: true })
   await assert.rejects(sendOutlook("token", draft, async () => new Response(null, { status: 400 })), error => !error.uncertain)
+})
+
+test("sync closes the gap between an Outlook burst and the previous inbox", async () => {
+  const fetcher = async url => {
+    if (url.includes("inbox?$select")) return jsonResponse(inbox)
+    if (url.includes("messages?$top")) return jsonResponse({
+      value: Array.from({ length: 40 }, (_, i) => row(String(42 - i))),
+      "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skiptoken=next",
+    })
+    if (url.endsWith("skiptoken=next")) return jsonResponse({ value: [row("2"), row("1"), row("0")] })
+    if (url.endsWith("/$batch")) return jsonResponse({ responses: [
+      { id: "1", status: 200, body: { ...row("1"), parentFolderId: inbox.id } },
+    ] })
+    if (url.endsWith("/$value")) return new Response("mime")
+    throw Error("Unexpected Graph fetch")
+  }
+  const batch = await fetchOutlookInbox("test", [{ uid: "1" }], fetcher)
+  assert.equal(batch.messages[0].uid, "41")
+  assert.equal(batch.messages.at(-2).uid, "2")
+  assert.ok(!batch.messages.some(msg => msg.uid === "0"))
 })

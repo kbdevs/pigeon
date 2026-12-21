@@ -4,6 +4,34 @@ import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { build } from "esbuild"
 import { encodeCBOR } from "@levischuck/tiny-cbor"
+import config from "./wrangler.json" with { type: "json" }
+
+const runtime = { compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags }
+
+test("the deployed Workers runtime can send decisions and rejects redirects", async t => {
+  // A mock of global fetch would bypass workerd's Request validation.
+  const bundle = await build({ bundle: true, format: "esm", write: false, stdin: {
+    resolveDir: process.cwd(),
+    contents: `import { classify } from "./categories.mjs"
+      export default { async fetch() {
+        try { return new Response(await classify({subject:"Test receipt"}, "offline")) }
+        catch { return new Response(null, {status:502}) }
+      } }`,
+  } })
+  const urls = []
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    ...runtime, modules: true, script: bundle.outputFiles[0].text,
+    outboundService: async request => {
+      urls.push(request.url)
+      if (urls.length > 1) return Response.redirect("https://example.invalid/other")
+      return Response.json({ answers: { category: { type: "choice", choice: "transactions" } } })
+    },
+  }))
+  t.after(() => worker.dispose())
+  assert.equal(await (await worker.dispatchFetch("https://pigeon.example/")).text(), "Transactions")
+  assert.equal((await worker.dispatchFetch("https://pigeon.example/")).status, 502)
+  assert.deepEqual(urls, Array(2).fill("https://openrouter.ai/api/v1/decisions"))
+})
 
 const origin = "https://pigeon.example"
 const secret = () => randomBytes(32).toString("base64url")
@@ -74,8 +102,14 @@ const mailPlugin = {
           const subject = first ? "First synthetic message" : "Second synthetic message"
           const body = first ? "This is the readable first test message." : "This is the readable second test message."
           const raw = "From: " + sender + "\\r\\nReply-To: replies@example.net\\r\\nTo: " + account.address + "\\r\\nDate: Tue, 10 Dec 2024 12:00:00 +0000\\r\\nMessage-ID: <" + (first ? "first" : "second") + "@example.net>\\r\\nSubject: " + subject + "\\r\\nMIME-Version: 1.0\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\nContent-Transfer-Encoding: 8bit\\r\\n\\r\\n" + body + "\\r\\n"
-          const messages = [{ uid: first ? 1 : 2, unseen: true, starred: false, raw }, ...(globalThis.__testNewMail?.[account.address] || [])]
+          const messages = [{ uid: first ? 1 : 2, unseen: true, starred: false, headerOnly: !first, raw }, ...(globalThis.__testNewMail?.[account.address] || [])]
           return { uidValidity: "9001", messages }
+        }
+        export async function fetchImapBody(account, validity, uid) {
+          if (validity !== "9001") throw Error("Wrong folder")
+          globalThis.__testBodyReads = (globalThis.__testBodyReads || 0) + 1
+          return { uid, raw: "From: Google <security@google.com>\\r\\nTo: " + account.address +
+            "\\r\\nSubject: Second synthetic message\\r\\nContent-Type: text/html; charset=utf-8\\r\\n\\r\\n<p>Recovered email text</p>" }
         }
         export async function listInboxSince(account, since) {
           globalThis.__testHistoryCalls ||= []
@@ -149,6 +183,10 @@ function instrumentTestWorker(script) {
           throw new Error("unexpected synthetic request")
         }
         if (new URL(${request}.url).pathname === "/api/info" && ${request}.headers.get("x-test-db")) {
+          if (${request}.headers.has("x-test-queue-sort")) {
+            this.env.PIGEON_REPROCESS = "fixture"
+            this.sql.exec("INSERT OR IGNORE INTO mail_reprocess VALUES('fixture','queued')")
+          }
           const legacy = ${request}.headers.get("x-test-legacy-session")
           if (legacy) this.sql.exec("UPDATE unlocked SET expires = ? WHERE id = ?", Date.now() + 43200000, legacy)
           const failures = ${request}.headers.get("x-test-decision-failures")
@@ -177,6 +215,8 @@ function instrumentTestWorker(script) {
           }
           if (${request}.headers.get("x-test-await")) await globalThis.__testBackground
           return Response.json({
+            progress: this.sql.exec("SELECT * FROM sort_progress").toArray(),
+            bodyReads: globalThis.__testBodyReads || 0,
             rows: ["vault", "unlocked", "pending"].flatMap(table => this.sql.exec("SELECT * FROM " + table).toArray()),
             outlookCalls: globalThis.__testOutlookCalls,
             decisionCalls: globalThis.__testDecisionCalls,
@@ -201,7 +241,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
     modules: true,
     // Inspect storage and synthetic Microsoft calls only in this test bundle.
     script,
-    compatibilityDate: "2026-12-01",
+    ...runtime,
     bindings: { RP_ID: "pigeon.example", ENROLLMENT_KEY, MAIL_KEY, OPENROUTER_API_KEY: "synthetic-openrouter-key",
       MICROSOFT_CLIENT_ID: "synthetic-client-id",
       MICROSOFT_CLIENT_SECRET: "synthetic-client-secret" },
@@ -367,6 +407,10 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const { ReaderWithBodies: googleReader } = await cmd(second, { ReaderWithBodies: { key: secondMessage.key, after: null, bodies: null } })
   assert.equal(googleReader.page.messages[0].header.sender_icon, "/sender-icons/google.png")
 
+  assert.match(googleReader.bodies[0][1].html, /Recovered email text/)
+  assert.equal(googleReader.page.messages[0].header.unread, true)
+  await cmd(nativeSession, { ReaderWithBodies: { key: secondMessage.key, after: null, bodies: null } })
+  assert.equal((await awaitBackground()).bodyReads, 1, "reuse a recovered encrypted body on every device")
   const injected = await dbInfo({ "x-test-add-uid": "first@example.com" })
   assert.equal(injected.status, 200)
   assert.ok(await cmd(first, { CheckNow: null }))
@@ -678,6 +722,23 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
     row.Thread.key.id === pendingRow.Thread.key.id), true)
   assert.equal(await sortingIssue(), null)
   assert.equal((await awaitBackground()).decisionCalls.length, beforeFailure + 4)
+
+  const beforeAll = (await awaitBackground()).decisionCalls.length
+  await dbInfo({ "x-test-queue-sort": "1" })
+  assert.equal((await call("/api/command", "", { command: "Directory" })).status, 401)
+  assert.equal((await awaitBackground()).decisionCalls.length, beforeAll)
+  await directory(first)
+  const allRun = await awaitBackground()
+  const full = await (await history({ action: "status" })).json()
+  assert.equal(full.since, "1970-01-01")
+  assert.equal(full.state, "completed")
+  assert.equal(full.done, 4)
+  assert.equal(full.failed, 0)
+  assert.equal(allRun.decisionCalls.length, beforeAll + 4, "include already categorized and uncached mail")
+  assert.equal(allRun.progress.find(row => row.lane === "history").done, 4)
+  await dbInfo({ "x-test-queue-sort": "1" })
+  await directory(nativeSession)
+  assert.equal((await awaitBackground()).decisionCalls.length, beforeAll + 4, "never replay a completed request")
 
   // Two legacy devices, only one of which returns before its old 12-hour deadline.
   for (const session of [first, second]) {

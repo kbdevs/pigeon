@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import PostalMime from "postal-mime"
 import { createImapAdapter } from "./imap.mjs"
 
 const enc = new TextEncoder()
@@ -153,6 +154,75 @@ test("fetchInboxByUIDs returns only present requested messages without changing 
   assert.match(socket.writes[3], /UID FETCH 4,7,8 \(UID FLAGS RFC822\.SIZE\)/)
   assert.match(socket.writes[4], /UID FETCH 7,4 \(UID BODY\.PEEK\[\]\)/)
   assert.equal(socket.writes.some(write => /UID STORE/.test(write)), false)
+})
+
+test("fetchImapBody fetches a single normal message with BODY.PEEK", async () => {
+  const raw = enc.encode("From: sender@example.test\r\nSubject: missed batch item\r\n\r\nbody")
+  const response = join(enc.encode("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 77] valid\r\n* 1 EXISTS\r\nA3 OK selected\r\n" +
+    "* 1 FETCH (UID 91 FLAGS (\\Seen \\Flagged) RFC822.SIZE 64)\r\nA4 OK metadata\r\n" +
+    `* 1 FETCH (UID 91 BODY[] {${raw.length}}\r\n`), raw, enc.encode(" )\r\nA5 OK body\r\n"))
+  const socket = fakeSocket(response)
+  const adapter = createImapAdapter(async () => socket)
+  const result = await adapter.fetchImapBody(account, "77", 91)
+  assert.equal(result.uid, 91)
+  assert.equal(result.unseen, false)
+  assert.equal(result.starred, true)
+  assert.deepEqual([...result.raw], [...raw])
+  assert.match(socket.writes[4], /UID FETCH 91 \(UID BODY\.PEEK\[\]\)/)
+  assert.equal(socket.writes.some(write => /UID STORE/.test(write)), false)
+})
+
+test("fetchImapBody rebuilds oversized MIME from text and small related images", async () => {
+  const plain = enc.encode("plain body")
+  const html = enc.encode('<a href="https://example.test">open</a><img src="cid:pixel@example.test">')
+  const image = enc.encode("aGVsbG8=")
+  const header = enc.encode("From: sender@example.test\r\nSubject: large attachments\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=old\r\n\r\n")
+  const plainMime = enc.encode("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
+  const htmlMime = enc.encode("Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
+  const imageMime = enc.encode("Content-Type: image/png\r\nContent-ID: <pixel@example.test>\r\nContent-Disposition: inline; filename=pixel.png\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+  const structure = `(((("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "8BIT" ${plain.length} 1 NIL NIL NIL) ` +
+    `("TEXT" "HTML" ("CHARSET" "utf-8") NIL NIL "8BIT" ${html.length} 1 NIL NIL NIL) "ALTERNATIVE" ("BOUNDARY" "alt")) ` +
+    `("IMAGE" "PNG" ("NAME" "pixel.png") "<pixel@example.test>" NIL "BASE64" ${image.length} NIL ("INLINE" ("FILENAME" "pixel.png")) NIL NIL) ` +
+    `"RELATED" ("BOUNDARY" "related")) ` +
+    `("APPLICATION" "PDF" ("NAME" "large.pdf") NIL NIL "BASE64" 4000000 NIL ("ATTACHMENT" ("FILENAME" "large.pdf")) NIL NIL) "MIXED" ("BOUNDARY" "old"))`
+  const parts = [enc.encode("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 77] valid\r\n* 1 EXISTS\r\nA3 OK selected\r\n" +
+    "* 1 FETCH (UID 92 FLAGS () RFC822.SIZE 4000000)\r\nA4 OK metadata\r\n" +
+    `* 1 FETCH (UID 92 BODY[HEADER]<0> {${header.length}}\r\n`), header,
+    enc.encode(` BODYSTRUCTURE ${structure})\r\nA5 OK structure\r\n`),
+    enc.encode(`* 1 FETCH (UID 92 BODY[1.1.1.MIME] {${plainMime.length}}\r\n`), plainMime,
+    enc.encode(` BODY[1.1.1]<0> {${plain.length}}\r\n`), plain,
+    enc.encode(` BODY[1.1.2.MIME] {${htmlMime.length}}\r\n`), htmlMime,
+    enc.encode(` BODY[1.1.2]<0> {${html.length}}\r\n`), html,
+    enc.encode(` BODY[1.2.MIME] {${imageMime.length}}\r\n`), imageMime,
+    enc.encode(` BODY[1.2]<0> {${image.length}}\r\n`), image,
+    enc.encode(" )\r\nA6 OK parts\r\n")]
+  const socket = fakeSocket(join(...parts), 4096)
+  const adapter = createImapAdapter(async () => socket)
+  const result = await adapter.fetchImapBody(account, "77", 92)
+  assert.equal(result.uid, 92)
+  assert.equal(result.hasAttachments, true)
+  assert.equal(result.truncated, undefined)
+  assert.equal(new TextDecoder().decode(result.raw).includes("large.pdf"), false)
+  const parsed = await PostalMime.parse(result.raw)
+  assert.equal(parsed.text, "plain body")
+  assert.equal(parsed.html, '<a href="https://example.test">open</a><img src="cid:pixel@example.test">')
+  assert.equal(parsed.attachments.length, 1)
+  assert.equal(parsed.attachments[0].related, true)
+  assert.equal(parsed.attachments[0].filename, "pixel.png")
+  assert.match(socket.writes[4], /BODYSTRUCTURE BODY\.PEEK\[HEADER\]<0\.65536>/)
+  assert.match(socket.writes[5], /BODY\.PEEK\[1\.1\.1\.MIME\]<0\.65536>/)
+  assert.match(socket.writes[5], /BODY\.PEEK\[1\.2\]<0\.8>/)
+  assert.equal(socket.writes.some(write => /BODY\.PEEK\[2\]/.test(write)), false)
+})
+
+test("fetchImapBody rejects a changed UID namespace before fetching the body", async () => {
+  const socket = fakeSocket("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 77] valid\r\n* 1 EXISTS\r\nA3 OK selected\r\n")
+  const adapter = createImapAdapter(async () => socket)
+  await assert.rejects(adapter.fetchImapBody(account, "76", 92), /IMAP request failed/)
+  assert.equal(socket.writes.some(write => /UID FETCH/.test(write)), false)
 })
 
 test("updateFlags uses UID STORE and the Gmail Archive name when listed", async () => {

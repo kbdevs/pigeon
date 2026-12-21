@@ -4,6 +4,7 @@ import { trackedBody } from "./tracked-body.mjs"
 const API = "https://graph.microsoft.com/v1.0"
 const MAX_MESSAGES = 40
 const MAX_BODY = 256 * 1024
+const MAX_GRAPH_BODY = 2 * 1024 * 1024
 const MAX_BODY_TOTAL = 2 * 1024 * 1024
 const MAX_OLD = 40
 const encoder = new TextEncoder()
@@ -105,6 +106,56 @@ async function readMime(fetcher, token, id, remaining) {
   return bytes
 }
 
+async function boundedJson(response, limit) {
+  if (!response.body?.getReader) throw cleanError()
+  const reader = response.body.getReader(), chunks = []
+  let size = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.length
+      if (size > limit) { await reader.cancel(); throw cleanError() }
+      chunks.push(value)
+    }
+  } catch { throw cleanError() }
+  finally { reader.releaseLock() }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
+  try { return JSON.parse(new TextDecoder().decode(bytes)) } catch { throw cleanError() }
+}
+
+function bodyMime(row) {
+  const body = row.body
+  if (!body || typeof body.content !== "string" || !["text", "html"].includes(String(body.contentType).toLowerCase())) throw cleanError()
+  const headers = [], seen = new Set()
+  for (const item of Array.isArray(row.internetMessageHeaders) ? row.internetMessageHeaders : []) {
+    const name = item?.name, value = item?.value
+    if (typeof name !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u.test(name) ||
+        typeof value !== "string" || /[\r\n\x00-\x08\x0a-\x1f\x7f]/u.test(value) || value.length > 998 ||
+        /^content-/iu.test(name) || ["mime-version", "transfer-encoding"].includes(name.toLowerCase())) continue
+    headers.push(`${name}: ${value}`)
+    seen.add(name.toLowerCase())
+  }
+  if (!seen.has("subject")) headers.push(`Subject: ${String(row.subject || "").replace(/[\r\n\x00-\x1f\x7f]/gu, " ").slice(0, 998)}`)
+  const type = String(body.contentType).toLowerCase() === "html" ? "text/html" : "text/plain"
+  const bytes = encoder.encode(`${headers.join("\r\n")}\r\nMIME-Version: 1.0\r\nContent-Type: ${type}; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${body.content}`)
+  if (bytes.length > MAX_BODY) throw cleanError()
+  return bytes
+}
+
+export async function fetchOutlookBody(accessToken, uid, fetcher = fetch) {
+  if (typeof uid !== "string" || !uid || uid.length > 2048 || typeof fetcher !== "function") throw cleanError()
+  const folder = await json(fetcher, accessToken, "/me/mailFolders/inbox?$select=id")
+  if (typeof folder?.id !== "string") throw cleanError()
+  const path = `/me/messages/${encodeURIComponent(uid)}?$select=id,parentFolderId,subject,internetMessageHeaders,body`
+  const response = await request(fetcher, accessToken, path)
+  const row = await boundedJson(response, MAX_GRAPH_BODY)
+  if (row?.id !== uid || row.parentFolderId !== folder.id) throw cleanError()
+  return { uid, raw: bodyMime(row) }
+}
+
 export async function listOutlookSince(accessToken, since, fetcher = fetch) {
   if (!validDate(since) || typeof fetcher !== "function") throw cleanError()
   let path = `/me/mailFolders/inbox/messages?$filter=${encodeURIComponent(`receivedDateTime ge ${since}T00:00:00Z`)}&$select=id&$top=100`
@@ -148,15 +199,32 @@ export async function fetchOutlookByUIDs(accessToken, uids, fetcher = fetch) {
 }
 
 export async function fetchOutlookInbox(accessToken, known = [], fetcher = fetch) {
-  if (!Array.isArray(known) || known.length > 10000 || typeof fetcher !== "function") throw cleanError()
+  if (!Array.isArray(known) || typeof fetcher !== "function") throw cleanError()
   const folder = await json(fetcher, accessToken, "/me/mailFolders/inbox?$select=id")
   if (typeof folder?.id !== "string") throw cleanError()
   const page = await json(fetcher, accessToken,
     "/me/mailFolders/inbox/messages?$top=40&$orderby=receivedDateTime%20desc&$select=id,isRead,flag,subject,from,receivedDateTime")
   if (!Array.isArray(page?.value)) throw cleanError()
-  const rows = page.value.slice(0, MAX_MESSAGES)
-  const byId = new Map(rows.map(row => [row?.id, row]))
   const knownIds = new Set(known.map(item => item?.uid).filter(id => typeof id === "string"))
+  // After a burst, download the oldest unseen page first. The next sync
+  // then reaches it as a known boundary, without losing the gap forever.
+  let rows = page.value.slice(0, MAX_MESSAGES)
+  if (knownIds.size && !rows.some(row => knownIds.has(row?.id))) {
+    const seen = new Set()
+    let next = page["@odata.nextLink"]
+    while (next) {
+      const path = graphMessagesPath(next)
+      if (seen.has(path)) throw cleanError()
+      seen.add(path)
+      const more = await json(fetcher, accessToken, path)
+      if (!Array.isArray(more?.value)) throw cleanError()
+      const boundary = more.value.findIndex(row => knownIds.has(row?.id))
+      rows = rows.concat(boundary < 0 ? more.value : more.value.slice(0, boundary)).slice(-MAX_MESSAGES)
+      if (boundary >= 0) break
+      next = more["@odata.nextLink"]
+    }
+  }
+  const byId = new Map(rows.map(row => [row?.id, row]))
   let partial = false
   const oldIds = [...new Set(known.map(item => item?.uid).filter(id => typeof id === "string" && id && !byId.has(id)))]
   if (oldIds.length > MAX_OLD) partial = true
