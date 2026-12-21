@@ -5,16 +5,16 @@ import Testing
 struct CategoryHistoryTests {
     @Test @MainActor
     func estimatesShowSubCentCharges() {
-        #expect(SortEarlierMailView.cost(0) == "$0.00")
-        #expect(SortEarlierMailView.cost(0.0000105) == "< $0.0001")
-        #expect(SortEarlierMailView.cost(0.007644) == "$0.0076")
+        #expect(CategoryHistoryStatus.cost(0) == "$0.00")
+        #expect(CategoryHistoryStatus.cost(0.0000105) == "< $0.0001")
+        #expect(CategoryHistoryStatus.cost(0.007644) == "$0.0076")
     }
 
     @Test @MainActor
     func cutoffUsesTheCalendarDayShownOnThePhone() throws {
         let calendar = Calendar(identifier: .gregorian)
         let date = try #require(calendar.date(from: DateComponents(year: 2024, month: 2, day: 29, hour: 23)))
-        #expect(SortEarlierMailView.day(date) == "2024-02-29")
+        #expect(CategoryHistoryStatus.day(date) == "2024-02-29")
     }
 
     @Test

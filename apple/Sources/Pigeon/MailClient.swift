@@ -38,7 +38,7 @@ enum MailClientError: LocalizedError {
         case .missingSessionCookie: "The server did not return a session cookie."
         case .redirectRejected: "The server redirected this request. Pigeon stopped it."
         case .missingVaultPRF: "This passkey can’t unlock the mail vault. Use a passkey with PRF support, then try again."
-        case .httpStatus(503): "Pigeon is offline. Check the server and try again."
+        case .httpStatus(503): "Pigeon’s server didn’t answer. Try again in a moment."
         case let .httpStatus(status): "The server returned HTTP \(status)."
         case let .serverFault(message): message
         }
@@ -182,9 +182,10 @@ final class MailClient {
         let request = Task { [weak self] () -> Data? in
             guard let self,
                   let (data, response) = try? await self.send(path: path, method: "GET", body: nil,
-                                                              includeCookie: true, accept: "image/png"),
+                                                              includeCookie: true, accept: "image/png, image/jpeg"),
                   (200..<300).contains(response.statusCode), data.count <= 2_000_000,
-                  data.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) else { return nil }
+                  data.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
+                    data.starts(with: [0xff, 0xd8, 0xff]) else { return nil }
             guard self.senderIconGeneration == generation else { return nil }
             self.senderIcons[path] = data
             self.senderIconOrder.append(path)
@@ -232,6 +233,19 @@ final class MailClient {
         guard let answer = envelope["answer"] else { throw MailClientError.invalidResponse }
         let answerData = try JSONSerialization.data(withJSONObject: answer, options: [.fragmentsAllowed])
         return try decode(type, from: answerData)
+    }
+
+    /// Tells this device when to look again. Mail itself only travels in HTTPS responses.
+    func openUpdates() -> URLSessionWebSocketTask? {
+        guard let cookie, var parts = URLComponents(url: endpoint.url(for: "/api/connect"), resolvingAgainstBaseURL: true) else { return nil }
+        parts.scheme = "wss"
+        guard let url = parts.url else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue(endpoint.origin, forHTTPHeaderField: "Origin")
+        request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        let socket = session.webSocketTask(with: request)
+        socket.resume()
+        return socket
     }
 
     func performCommand(_ value: Any) async throws {

@@ -80,10 +80,9 @@ function makeMessage(account, draft, groups, from) {
   const head = headers.join("\r\n") + "\r\n"
   if (!draft.trackingURL) return head + part("plain", fields.body)
   const boundary = "pigeon-" + crypto.randomUUID()
-  const { plain, html } = trackedBody(draft)
   return head + 'Content-Type: multipart/alternative; boundary="' + boundary + '"\r\n\r\n' +
-    "--" + boundary + "\r\n" + part("plain", plain) +
-    "--" + boundary + "\r\n" + part("html", html) + "--" + boundary + "--\r\n"
+    "--" + boundary + "\r\n" + part("plain", fields.body) +
+    "--" + boundary + "\r\n" + part("html", trackedBody(draft)) + "--" + boundary + "--\r\n"
 }
 
 function withTimeout(promise, ms) {

@@ -44,6 +44,19 @@ struct AccountEntry: Decodable, Identifiable {
     var title: String { info?.name?.nonEmpty ?? info?.address?.nonEmpty ?? "Account" }
     var address: String { info?.address ?? "" }
     var canDraft: Bool { rights?.canDraft ?? false }
+
+    /// Short enough to sit beside a preview: “team@ecogpt”, or only the name of a personal address.
+    var label: String { Self.label(for: address).nonEmpty ?? title }
+
+    static func label(for address: String) -> String {
+        let parts = address.split(separator: "@", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return address }
+        if MailboxGroup.personalDomains.contains(parts[1].lowercased()) { return parts[0] }
+        let host = parts[1].split(separator: ".").map(String.init)
+        guard host.count > 1 else { return address }
+        let shared = host.count > 2 && ["co", "com", "org", "net", "ac", "gov", "edu"].contains(host[host.count - 2])
+        return parts[0] + "@" + host[host.count - (shared ? 3 : 2)]
+    }
 }
 
 struct MailboxEntry: Decodable, Identifiable {
@@ -194,9 +207,11 @@ struct ViewTab: Decodable, Identifiable {
     var unread: Int?
 }
 
-struct MailAddress: Decodable {
+struct MailAddress: Decodable, Hashable {
     let name: String?
     let address: String?
+
+    var title: String { name?.nonEmpty ?? address?.nonEmpty ?? "Unknown sender" }
 
     var displayName: String {
         let name = name?.nonEmpty

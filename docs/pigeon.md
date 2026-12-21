@@ -29,11 +29,11 @@ On the web, use J and K to move, Return to open, R to reply, A to reply to all, 
 
 ## What syncs
 
-On iPhone and Mac, **Settings → Mailbox groups** lets you move accounts between Personal, Work and School. Each device saves its own groups. Select an address to open that inbox or select **Inbox** to see mail from all accounts. Scroll down to load older mail.
+On iPhone, select the inbox name to switch mailboxes. **Personal**, **Work** and **School** each open as one combined inbox. To move an account to another group, open **Settings → Accounts** on iPhone or **Settings → Mailbox groups** on Mac. Each device saves its own groups. Select an address to open that inbox or select **Inbox** to see mail from all accounts. Scroll down to load older mail.
 
-For a new message, select **From** to change the sending account. Pigeon keeps the same draft when you switch. Replies and forwarded messages use the original account. **Discard Draft** removes the saved draft from all devices immediately.
+For a new message, select **From** to change the sending account. Pigeon keeps the same draft when you switch. Replies and forwarded messages use the original account. On Mac and web, discarding a draft removes it from all devices immediately. On iPhone, you can undo sending, discarding, archiving and moving to Trash for 5 seconds. If you leave the app during that time, Pigeon finishes the action.
 
-The Worker checks mail when a signed-in client requests the mailbox directory. Open clients refresh about once a minute. Automatic checks cover up to three accounts at a time, starting with the oldest check. **Check mail** requests all accounts. No Mac service or private tunnel is required.
+The Worker checks mail when a signed-in client requests the mailbox directory. The web client and the iPhone app keep a connection that tells them when mail changes. Other clients refresh about once a minute. Automatic checks cover up to three accounts at a time, starting with the oldest check. **Check mail** requests all accounts. No Mac service or private tunnel is required.
 
 The first IMAP sync reads the newest 40 messages in each inbox. Later checks keep cached messages while they remain in the inbox. If more than 40 messages arrive, Pigeon reads them in batches on successive checks. Search covers the cached sender, subject and preview. Pigeon can save only the headers when an attachment is large or a sync reaches its download limit. When you open the message, Pigeon requests the missing text and HTML from the provider. Large attachments can still require the provider’s app. Pigeon stores drafts in its own database and sends through the provider.
 
@@ -49,7 +49,7 @@ The combined inbox and each individual inbox open on **Primary**. A refresh keep
 | **Promotions** | Sales, discounts, abandoned carts and messages asking you to buy or subscribe |
 | **All Mail** | Every synced message in the selected inbox, including unsorted mail |
 
-Pigeon asks the model to choose one category based on the main purpose of the message. It favors Primary for direct requests, deadlines and uncertain cases. A receipt that includes a coupon still belongs in Transactions. Each filter shows the unread count for the current inbox. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
+Pigeon asks the model to choose one category based on the main purpose of the message. It favors Primary for direct requests, deadlines and uncertain cases. A receipt that includes a coupon still belongs in Transactions. Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
 
 To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All Mail** until you sort it.
 
@@ -61,7 +61,7 @@ For each decision, the Worker sends the sender’s base domain, up to 150 charac
 
 1. On iPhone or Mac, open the account menu and select **Settings**. On the web, open **Settings**.
 2. Under **Sort earlier mail**, choose the first day to include. The range ends today. IMAP uses the provider’s received day. Microsoft Graph uses UTC.
-3. Select **Estimate cost**. Pigeon requests message IDs in each connected inbox, including messages outside the initial 40. It skips messages that already have a category or are waiting for automatic sorting. An estimate sends no message content to OpenRouter. Check for a warning about any inbox that Pigeon could not reach.
+3. Select **Estimate cost**, or **Count messages** on iPhone. Pigeon requests message IDs in each connected inbox, including messages outside the initial 40. It skips messages that already have a category or are waiting for automatic sorting. An estimate sends no message content to OpenRouter. Check for a warning about any inbox that Pigeon could not reach.
 4. Select **Sort** with the displayed message count to start. Leave a signed-in client open to keep processing. You can close Settings and return to check progress. **Stop sorting** keeps completed batches. Requests already in progress can still incur charges.
 
 Earlier versions saved some failed decisions as **Primary**. To review those labels on the web, open **Settings → Sort earlier mail** and choose **Recheck Primary**. Set the date and select **Estimate cost**. The estimate includes older Primary messages that may already be correct. Select **Recheck** to start. A confirmed result syncs to every device and stays out of future reviews.
@@ -80,13 +80,13 @@ Use sample mail. A recording can contain everything visible on screen and nearby
 
 ## Images and open tracking
 
-Pigeon blocks scripts. On iPhone and Mac, the reader loads remote images over HTTPS by default. A sender may learn that you opened a message. Turn off **Settings → Load remote images** to load pictures only when you choose **Load images**. The web reader asks before loading remote pictures. On iPhone or Mac, choose **Message options → Show plain text** to switch to the text version.
+Pigeon blocks scripts. On iPhone and Mac, the reader loads remote images over HTTPS by default. A sender may learn that you opened a message. Turn off **Settings → Load images** on iPhone or **Load remote images** on Mac to load pictures only when you choose **Load images**. The web reader asks before loading remote pictures. To switch to the text version, choose **More → Show plain text** on iPhone or **Message options → Show plain text** on Mac. On iPhone, the earlier messages under a reply stay folded until you select the three dots.
 
 Embedded PNG, JPEG, GIF and WebP pictures up to 256 KiB each can appear without a network request to the sender. Messages synced before Pigeon saved the picture IDs can still show those pictures as attachments.
 
-Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For other eligible domains, the Worker requests an icon from Google’s favicon service using the base domain. Personal addresses at common shared mail providers use a neutral icon. A logo does not verify the sender’s identity.
+Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For other eligible domains, the Worker requests an icon from Google’s favicon service using the base domain. It accepts PNG and JPEG files. Personal addresses at common shared mail providers show initials on iPhone and a neutral icon elsewhere. A logo does not verify the sender’s identity.
 
-**Track opens** is off by default. When enabled on a draft, it adds a small remote image to the HTML copy. **Tracked mail** shows the first image load, which can come from a mail proxy. A reader can also block images. This signal cannot confirm that a person read the message. Pigeon stores up to 200 records and does not save the viewer’s IP address or user agent in them. Stop tracking a message to delete its record and ignore later loads.
+**Track opens** is off by default. When enabled on a draft, it adds a small remote image to the HTML copy. Pigeon adds no notice to the message. Some places require consent before you track opens, so check the rules for your recipients. **Tracked mail** shows the first image load, which can come from a mail proxy. A reader can also block images. This signal cannot confirm that a person read the message. Pigeon stores up to 200 records and does not save the viewer’s IP address or user agent in them. Stop tracking a message to delete its record and ignore later loads.
 
 ## Encryption
 
@@ -105,7 +105,7 @@ Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For
 5. Run [the enrollment helper](../scripts/pigeon-enroll) on a device with a browser. Enter ENROLLMENT_KEY at its hidden prompt. Select **Create your passkey** within ten minutes. The Worker blocks further enrollment after registration. You can remove ENROLLMENT_KEY after setup.
 6. Run the test script in [the Worker package](../cloudflare/package.json). Tests use simulated providers and a synthetic passkey. They never send mail.
 
-For Apple builds, generate the project with XcodeGen from [project.yml](../apple/project.yml). Select Pigeon-macOS or Pigeon-iOS. Enable Associated Domains for the iOS App ID. Check that the webcredentials entry on the website matches the signed application identifier. Archive Pigeon-iOS to upload it to the matching App Store Connect app.
+For Apple builds, generate the project with XcodeGen from [project.yml](../apple/project.yml). The iPhone and iPad app requires iOS 26. Its screens are in `Sources/iOS`, the Mac screens are in `Sources/Mac`, and both share `Sources/Pigeon`. Select Pigeon-macOS or Pigeon-iOS. Enable Associated Domains for the iOS App ID. Check that the webcredentials entry on the website matches the signed application identifier. Archive Pigeon-iOS to upload it to the matching App Store Connect app.
 
 For an internal TestFlight archive, pass `-xcconfig TestFlight.xcconfig` to Xcode from the Apple project directory. The [internal configuration](../apple/TestFlight.xcconfig) enables the recorder in the pinned Debuggah package and sets the microphone and motion usage descriptions. Export with `testFlightInternalTestingOnly` enabled. Standard Release archives omit the recorder and its permission prompts.
 

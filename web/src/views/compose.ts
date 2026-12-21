@@ -195,7 +195,7 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
   const notice = el(
     "p",
     { class: "compose-tracking-note", id: "tracking-note", hidden: !c.trackOpens },
-    "Recipients see a tracking notice. Pigeon records the first image load. Mail apps can block the pixel or load it through a proxy.",
+    "Pigeon records the first image load. Mail apps can block the pixel or load it through a proxy.",
   )
   if (canSend) {
     const tracking = el("input", {

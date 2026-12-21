@@ -5,9 +5,9 @@ extension Font {
     static func pigeon(_ style: TextStyle, weight: Weight? = nil) -> Font {
         #if os(iOS)
         let size: CGFloat = switch style {
-        case .largeTitle: 32
-        case .title: 26
-        case .title2: 21
+        case .largeTitle: 34
+        case .title: 27
+        case .title2: 23
         case .title3: 19
         case .body, .headline: 16
         case .callout: 15
@@ -17,17 +17,25 @@ extension Font {
         case .caption2: 11
         @unknown default: 16
         }
-        let face = switch weight ?? (style == .headline ? .semibold : .regular) {
+        return .custom(face(weight ?? (style == .headline ? .semibold : .regular)), size: size, relativeTo: style)
+        #else
+        return .system(style, weight: weight)
+        #endif
+    }
+
+    #if os(iOS)
+    /// For text that follows the size of the shape around it.
+    static func pigeon(size: CGFloat, weight: Weight = .regular) -> Font { .custom(face(weight), fixedSize: size) }
+
+    private static func face(_ weight: Weight) -> String {
+        switch weight {
         case .bold: "Lexend-Bold"
         case .semibold: "Lexend-SemiBold"
         case .medium: "Lexend-Medium"
         default: "Lexend-Regular"
         }
-        return .custom(face, size: size, relativeTo: style)
-        #else
-        return .system(style, weight: weight)
-        #endif
     }
+    #endif
 }
 
 #if os(iOS)
@@ -36,7 +44,7 @@ import UIKit
 @MainActor
 func configureMailTypography() {
     let bar = UINavigationBar.appearance()
-    if let large = UIFont(name: "Lexend-Bold", size: 32) {
+    if let large = UIFont(name: "Lexend-Bold", size: 34) {
         bar.largeTitleTextAttributes = [.font: UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: large)]
     }
     if let title = UIFont(name: "Lexend-SemiBold", size: 16) {

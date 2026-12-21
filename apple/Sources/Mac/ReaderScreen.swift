@@ -53,12 +53,7 @@ struct ReaderScreen: View {
                     .background(.bar)
             }
         }
-        #if os(iOS)
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        #else
         .navigationTitle(reader?.page?.title?.nonEmpty ?? "Message")
-        #endif
         .toolbar {
             if busy {
                 ToolbarItem(placement: .principal) {
@@ -90,17 +85,6 @@ struct ReaderScreen: View {
                     .disabled(busy)
                 }
             }
-            #if os(iOS)
-            ToolbarItemGroup(placement: .bottomBar) {
-                if !messages.isEmpty {
-                    archive
-                    Spacer()
-                    trash
-                    Spacer()
-                    replyButtons
-                }
-            }
-            #else
             ToolbarItemGroup {
                 if !messages.isEmpty {
                     archive
@@ -108,7 +92,6 @@ struct ReaderScreen: View {
                     replyButtons
                 }
             }
-            #endif
         }
     }
 

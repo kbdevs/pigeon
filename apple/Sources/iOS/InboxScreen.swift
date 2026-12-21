@@ -1,0 +1,456 @@
+import SwiftUI
+
+struct InboxScreen: View {
+    @Bindable var model: MailModel
+    @Binding var sheet: HomeSheet?
+    /// A phone switches mailboxes from the title. An iPad already shows them.
+    let compact: Bool
+    @State private var searching = false
+    @State private var selecting = false
+    @State private var selection: Set<MailKey> = []
+    @AppStorage("seenUnread") private var seenUnread = Data()
+
+    private var tabs: [ViewTab] {
+        guard model.scope != "@starred", !model.isDraftsScope else { return [] }
+        if let tabs = model.viewData?.tabs, !tabs.isEmpty { return tabs }
+        // The names never change, so the filters are on screen before the first answer.
+        return ["Primary", "Transactions", "Updates", "Promotions", "All Mail"]
+            .map { ViewTab(id: $0 == "All Mail" ? "all" : $0.lowercased(), name: $0, unread: nil) }
+    }
+    private var tab: String { model.tab ?? model.viewData?.activeTab ?? "primary" }
+    private var unread: Int {
+        tabs.first { $0.id == tab }?.unread ?? model.viewData?.count?.unread ?? 0
+    }
+
+    var body: some View {
+        list
+            .safeAreaBar(edge: .top, spacing: 0) { if !searching { header } }
+            .overlay(alignment: .bottom) {
+                // Mail fades out before it reaches the search field.
+                if compact || selecting {
+                    LinearGradient(stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page.opacity(0.94), location: 0.55),
+                                           .init(color: .page, location: 1)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 118).ignoresSafeArea(.container, edges: .bottom).allowsHitTesting(false)
+                }
+            }
+            .overlay { placeholder }
+            .background(.page)
+            .toolbarVisibility(.hidden, for: .navigationBar)
+            .navigationTitle(model.title(for: model.scope))
+            .modifier(PhoneSearch(active: compact, text: $model.searchText, presented: $searching))
+            .toolbar { bottomBar }
+            .onChange(of: model.scope) { searching = false; stopSelecting() }
+            .onChange(of: model.tab) { stopSelecting() }
+            .onChange(of: searching) { stopSelecting() }
+            .onChange(of: model.showingSearch) { _, active in if active { searching = true } }
+            .onChange(of: tabs.map(\.unread), initial: true) { markSeen() }
+            .onChange(of: tab) { markSeen() }
+            .sensoryFeedback(.selection, trigger: model.tab)
+            .sensoryFeedback(.selection, trigger: selection)
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                if selecting {
+                    Text(selection.isEmpty ? "Select messages" : "\(selection.count) selected")
+                        .font(.pigeon(.title, weight: .semibold)).tracking(-0.6)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .contentTransition(.numericText())
+                    Spacer(minLength: 8)
+                    Button("Cancel") { stopSelecting() }.buttonStyle(QuietButtonStyle())
+                } else {
+                    title
+                    Spacer(minLength: 8)
+                    if !compact { search }
+                    if unread > 0 || model.unreadOnly {
+                        Button("\(unread.formatted()) unread") { Task { await model.toggleUnreadOnly() } }
+                            .buttonStyle(QuietButtonStyle(on: model.unreadOnly))
+                            .monospacedDigit()
+                            .fixedSize()
+                            .accessibilityLabel("Show only unread, \(unread)")
+                            .accessibilityAddTraits(model.unreadOnly ? .isSelected : [])
+                    }
+                    more
+                    if !compact {
+                        composeButton.buttonStyle(.plain)
+                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.black)
+                            .frame(width: 50, height: 36).background(.ink, in: Capsule())
+                            .padding(.leading, 8)
+                    }
+                }
+            }
+            .frame(minHeight: 48)
+            .padding(.vertical, compact ? 0 : 6)
+            if !tabs.isEmpty, !model.showingSearch {
+                CategoryTabs(tabs: tabs, selected: tab, fresh: freshTabs) { id in
+                    Task { await model.selectTab(id) }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    @ViewBuilder private var title: some View {
+        let name = accountLabel(for: model.scope) ?? model.title(for: model.scope)
+        let text = Text(name).font(.pigeon(.title, weight: .semibold)).tracking(-0.6)
+            .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.7)
+        if compact {
+            Button { sheet = .mailboxes } label: {
+                HStack(spacing: 7) {
+                    text
+                    Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold)).foregroundStyle(.ink3)
+                        .offset(y: 1.5)
+                }
+                .foregroundStyle(.ink)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Switch mailbox")
+        } else {
+            text
+        }
+    }
+
+    // An iPad has no bottom bar for the system field, so it gets a plain one beside the title.
+    private var search: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).foregroundStyle(.ink3)
+            TextField("Search mail", text: $model.searchText, prompt: Text("Search mail").foregroundStyle(.ink3))
+                .font(.pigeon(.subheadline)).foregroundStyle(.ink)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .onSubmit { if model.viewData == nil { model.search() } }
+            if !model.searchText.isEmpty {
+                Button("Clear search", systemImage: "xmark.circle.fill") { model.searchText = "" }
+                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.ink3)
+            }
+        }
+        .padding(.horizontal, 13)
+        .frame(minWidth: 120, maxWidth: 260, minHeight: 36)
+        .background(.control, in: Capsule())
+    }
+
+    private var composeButton: some View {
+        Button { Task { await model.startDraft() } } label: { Label("New message", systemImage: "square.and.pencil").labelStyle(.iconOnly) }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(!model.canCompose)
+    }
+
+    private var more: some View {
+        Menu {
+            Button("Select messages", systemImage: "checkmark.circle") { selecting = true }
+            Button("Check for new mail", systemImage: "arrow.clockwise") { Task { await model.refresh(force: true) } }
+            Button("Settings", systemImage: "gearshape") { sheet = .settings }
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(.ink)
+                .frame(width: 34, height: 34)
+                .background(.control, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .padding(.trailing, -5)
+        .accessibilityLabel("More")
+    }
+
+    private func accountLabel(for scope: String) -> String? {
+        model.accounts.first { model.inboxID(of: $0) == scope }?.label
+    }
+
+    // MARK: List
+
+    private var list: some View {
+        List {
+            if model.isDraftsScope && !model.showingSearch {
+                ForEach(model.draftsForCurrentScope()) { DraftRowView(model: model, draft: $0) }
+                    .plainRow()
+            }
+            let items = InboxItem.items(model.viewData?.rows ?? [], now: .now)
+            let count = items.count
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                switch item.kind {
+                case let .title(text):
+                    GroupTitle(text).padding(.top, 16).padding(.bottom, 4)
+                        .plainRow(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                case let .thread(thread, date):
+                    MailRow(model: model, thread: thread, date: date, account: accountName(of: thread),
+                            selecting: selecting, selected: selection.contains(thread.key)) { toggle(thread.key) }
+                        .plainRow()
+                        .onAppear { if index > count - 12 { loadMore() } }
+                }
+            }
+            if model.viewData?.next != nil, model.errorMessage.isEmpty, model.searchFailure == nil {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 60)
+                    .plainRow()
+                    .onAppear { loadMore() }
+                    .accessibilityLabel("Loading more messages")
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 1)
+        .contentMargins(.top, 4, for: .scrollContent)
+        .id("\(model.scope)|\(model.tab ?? "")|\(model.unreadOnly)|\(model.showingSearch)")
+        .refreshable { await model.refresh(force: true) }
+        .scrollDismissesKeyboard(.immediately)
+        .scrollEdgeEffectStyle(searching ? .hard : .soft, for: .bottom)
+    }
+
+    // Only the combined lists need to say which account received a message.
+    private func accountName(of thread: ThreadRow) -> String? {
+        guard model.accounts.count > 1, accountLabel(for: model.scope) == nil else { return nil }
+        return model.accounts.first { $0.info?.id == thread.key.account }.map(model.shortName)
+    }
+
+    private func loadMore() {
+        guard model.viewData?.next != nil, !model.listIsLoading else { return }
+        Task { await model.loadMore() }
+    }
+
+    // MARK: Empty, loading and failed
+
+    @ViewBuilder private var placeholder: some View {
+        let hasRows = model.viewData?.rows?.isEmpty == false
+        if model.showingSearch, !hasRows {
+            SearchPlaceholder(model: model)
+        } else if model.isDraftsScope {
+            if model.draftsForCurrentScope().isEmpty, !model.isLoading {
+                EmptyNest(title: "No drafts", detail: "A message you start and close is saved here.")
+            }
+        } else if !hasRows {
+            if model.viewData?.rows == nil {
+                if let error = model.errorMessage.nonEmpty {
+                    EmptyNest(title: "Couldn’t load your mail", detail: error) {
+                        Button(model.isRefreshing ? "Trying…" : "Try again") { Task { await model.refresh(force: true) } }
+                            .buttonStyle(QuietButtonStyle()).disabled(model.isRefreshing)
+                    }
+                } else {
+                    ProgressView().tint(.ink3)
+                }
+            } else if model.directory != nil, model.accounts.isEmpty {
+                EmptyNest(title: "Add your first account", detail: "Mail from every account arrives in one inbox.") {
+                    Button("Add account") { sheet = .addAccount }.buttonStyle(SolidButtonStyle())
+                }
+            } else if model.errorMessage.isEmpty {
+                emptyMailbox
+            }
+        }
+    }
+
+    @ViewBuilder private var emptyMailbox: some View {
+        if model.unreadOnly {
+            EmptyNest(title: "No unread mail") {
+                Button("Show everything") { Task { await model.toggleUnreadOnly() } }.buttonStyle(QuietButtonStyle())
+            }
+        } else if model.scope == "@starred" {
+            EmptyNest(title: "No starred mail", detail: "Star a message to keep it here.")
+        } else if let name = tabs.first(where: { $0.id == tab })?.name, tab != "all" {
+            EmptyNest(title: "Nothing in \(name)", detail: "All Mail has every message, sorted or not.") {
+                Button("Show All Mail") { Task { await model.selectTab("all") } }.buttonStyle(QuietButtonStyle())
+            }
+        } else {
+            EmptyNest(title: "No mail yet", detail: "New messages appear here as they arrive.")
+        }
+    }
+
+    // MARK: Bottom bar
+
+    @ToolbarContentBuilder private var bottomBar: some ToolbarContent {
+        if selecting {
+            ToolbarItemGroup(placement: .bottomBar) {
+                let anyUnread = selection.contains { model.row($0)?.facts?.unread == true }
+                act("Archive", "archivebox", .archive)
+                Spacer()
+                act("Move to Trash", "trash", .trash)
+                Spacer()
+                act(anyUnread ? "Mark as read" : "Mark as unread", anyUnread ? "envelope.open" : "envelope.badge", .read(anyUnread))
+                Spacer()
+                act("Star", "star", .star(true))
+            }
+        } else if compact {
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
+            ToolbarSpacer(.fixed, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                composeButton.buttonStyle(.glassProminent).tint(.ink).foregroundStyle(.black)
+            }
+        }
+    }
+
+    private func act(_ title: String, _ symbol: String, _ action: MessageAction) -> some View {
+        Button(title, systemImage: symbol) {
+            let keys = (model.viewData?.rows ?? []).compactMap { row -> MailKey? in
+                if case let .thread(thread) = row, selection.contains(thread.key) { thread.key } else { nil }
+            }
+            withAnimation(.snappy(duration: 0.25)) {
+                model.applyWithUndo(action, to: keys)
+                stopSelecting()
+            }
+        }
+        .tint(.ink)
+        .disabled(selection.isEmpty)
+    }
+
+    private func toggle(_ key: MailKey) {
+        withAnimation(.snappy(duration: 0.18)) {
+            selecting = true
+            if selection.remove(key) == nil { selection.insert(key) }
+        }
+    }
+
+    private func stopSelecting() {
+        guard selecting || !selection.isEmpty else { return }
+        withAnimation(.snappy(duration: 0.18)) {
+            selecting = false
+            selection = []
+        }
+    }
+
+    // MARK: New since the last look
+
+    private var seen: [String: Int] { (try? JSONDecoder().decode([String: Int].self, from: seenUnread)) ?? [:] }
+
+    /// A dot means mail arrived since this filter was last open, not that something is unread.
+    private var freshTabs: Set<String> {
+        guard model.scope == "@inboxes" else { return [] }
+        let seen = seen
+        return Set(tabs.filter { $0.id != "all" && $0.id != tab && ($0.unread ?? 0) > (seen[$0.id] ?? .max) }.map(\.id))
+    }
+
+    private func markSeen() {
+        guard model.scope == "@inboxes", tabs.contains(where: { $0.unread != nil }) else { return }
+        let old = seen
+        var next = old
+        for item in tabs {
+            guard let unread = item.unread else { continue }
+            next[item.id] = item.id == tab ? unread : min(old[item.id] ?? unread, unread)
+        }
+        if next != old, let data = try? JSONEncoder().encode(next) { seenUnread = data }
+    }
+}
+
+/// The system field sits above the keyboard, where a thumb can reach it.
+private struct PhoneSearch: ViewModifier {
+    let active: Bool
+    @Binding var text: String
+    @Binding var presented: Bool
+
+    func body(content: Content) -> some View {
+        if active {
+            content.searchable(text: $text, isPresented: $presented, prompt: "Search mail")
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    func plainRow(_ insets: EdgeInsets = EdgeInsets()) -> some View {
+        listRowInsets(insets).listRowSeparator(.hidden).listRowBackground(Color.clear)
+    }
+}
+
+/// Mail grouped by age.
+struct InboxItem: Identifiable {
+    enum Kind { case title(String), thread(ThreadRow, String) }
+    let id: String
+    let kind: Kind
+
+    static func items(_ rows: [ViewRow], now: Date) -> [InboxItem] {
+        var items: [InboxItem] = [], last: InboxSection = .today
+        for case let .thread(thread) in rows {
+            guard let time = thread.facts?.date, time > 0 else {
+                items.append(InboxItem(id: thread.id, kind: .thread(thread, "")))
+                continue
+            }
+            let date = Date(timeIntervalSince1970: time / 1000)
+            let section = InboxSection(date, now: now)
+            if section != last, let title = section.title(now: now) {
+                items.append(InboxItem(id: "title:\(title)", kind: .title(title)))
+            }
+            last = section
+            items.append(InboxItem(id: thread.id, kind: .thread(thread, section.rowDate(date))))
+        }
+        return items
+    }
+}
+
+/// Five fixed labels. None of them resizes, so choosing one cannot move the others.
+struct CategoryTabs: View {
+    let tabs: [ViewTab]
+    let selected: String
+    let fresh: Set<String>
+    let choose: (String) -> Void
+    @Namespace private var line
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(.pigeon(.subheadline, weight: .medium), gap: 13)
+            row(.pigeon(.footnote, weight: .medium), gap: 7)
+            ScrollView(.horizontal, showsIndicators: false) {
+                row(.pigeon(.footnote, weight: .medium), gap: 18).padding(.trailing, 16)
+            }
+        }
+    }
+
+    private func row(_ font: Font, gap: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            ForEach(tabs) { tab in
+                let isSelected = tab.id == selected
+                Button { choose(tab.id) } label: {
+                    Text(tab.name).font(font).foregroundStyle(isSelected ? Color.ink : .ink3)
+                        .fixedSize()
+                        .overlay(alignment: .topTrailing) {
+                            if fresh.contains(tab.id) {
+                                Circle().fill(.ink).frame(width: 5, height: 5).offset(x: 7, y: 1)
+                            }
+                        }
+                        .frame(height: 40)
+                        .overlay(alignment: .bottom) {
+                            if isSelected {
+                                Capsule().fill(.ink).frame(height: 2).matchedGeometryEffect(id: "line", in: line)
+                            }
+                        }
+                        .contentShape(Rectangle().inset(by: -6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label(tab))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                if tab.id != tabs.last?.id { Spacer(minLength: gap) }
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: selected)
+    }
+
+    private func label(_ tab: ViewTab) -> String {
+        let count = tab.unread.map { $0 > 0 ? ", \($0) unread" : "" } ?? ""
+        return tab.name + count + (fresh.contains(tab.id) ? ", new mail" : "")
+    }
+}
+
+private struct SearchPlaceholder: View {
+    let model: MailModel
+
+    var body: some View {
+        switch model.searchFailure {
+        case .tooLong:
+            EmptyNest(title: "Search is too long", detail: "Try a name or a short phrase.")
+        case .request:
+            EmptyNest(title: "Couldn’t search", detail: "Check your connection and try again.") {
+                Button("Try again") { model.search() }.buttonStyle(QuietButtonStyle())
+            }
+        case nil:
+            if model.listIsLoading {
+                ProgressView().tint(.ink3)
+            } else {
+                EmptyNest(title: "No matches for “\(model.searchText.trimmingCharacters(in: .whitespaces))”",
+                          detail: "Search covers the sender, subject and first lines of synced mail.")
+            }
+        }
+    }
+}

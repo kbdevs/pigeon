@@ -7,15 +7,19 @@ struct MailHTML {
     private(set) var markup = ""
     private(set) var links: [URL] = []
     private(set) var hasRemoteImages = false
+    private(set) var hasEarlier = false
+    private var folds = false
+    private var foldRest = false
     private var hasContent = false
     private var hasLayout = false
 
-    static func parse(_ html: String, loadImages: Bool = false) async -> MailHTML? {
+    static func parse(_ html: String, loadImages: Bool = false, foldReplies: Bool = false) async -> MailHTML? {
         guard !html.isEmpty, let length = Int32(exactly: html.utf8.count),
               let document = htmlReadMemory(html, length, nil, "UTF-8", MailBody.parserOptions) else { return nil }
         defer { xmlFreeDoc(document) }
         guard let root = xmlDocGetRootElement(document) else { return nil }
         var result = MailHTML(loadImages: loadImages)
+        result.folds = foldReplies
         result.visit(root)
         if result.hasRemoteImages && !result.hasContent && !loadImages {
             result.markup = "<body style='padding:16px'>This message contains only remote images.</body>"
@@ -24,7 +28,9 @@ struct MailHTML {
         return result.hasLayout && (result.hasContent || result.hasRemoteImages) && !Task.isCancelled ? result : nil
     }
 
-    var document: String {
+    var document: String { document(showEarlier: true) }
+
+    func document(showEarlier: Bool) -> String {
         let images = loadImages ? "data: https:" : "data:"
         return """
         <!doctype html><html><head><meta charset="utf-8">
@@ -37,6 +43,7 @@ struct MailHTML {
         img { max-width: 100% !important; height: auto !important; }
         table { max-width: 100% !important; min-width: 0 !important; }
         pre { white-space: pre-wrap; }
+        \(showEarlier ? "" : ".pigeon-earlier { display: none !important; }")
         </style></head>\(markup)</html>
         """
     }
@@ -91,6 +98,12 @@ struct MailHTML {
         }
         let style = attribute("style") ?? ""
         guard !style.contains(/(?i)display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/) else { return }
+        if folds, hasContent, let mark = QuoteMark(tag: tag, attribute: attribute),
+           !QuoteMark.isForward(MailBody.opening(of: node)) {
+            fold { $0.visit(node) }
+            if mark == .starts { foldRest = true }
+            return
+        }
         let allowed = Self.tags.contains(tag)
         if allowed {
             var extra = ""
@@ -143,10 +156,19 @@ struct MailHTML {
         }
         var child = node.pointee.children
         while let current = child {
-            visit(current)
+            if foldRest && folds { fold { $0.visit(current) } } else { visit(current) }
             child = current.pointee.next
         }
         if allowed { markup += "</" + tag + ">" }
+    }
+
+    private mutating func fold(_ write: (inout MailHTML) -> Void) {
+        hasEarlier = true
+        folds = false
+        markup += "<div class=\"pigeon-earlier\">"
+        write(&self)
+        markup += "</div>"
+        folds = true
     }
 
     private static func escape(_ text: String) -> String {

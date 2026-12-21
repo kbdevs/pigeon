@@ -133,4 +133,38 @@ struct ComposeDraftTests {
         #expect(resumed.action == nil)
         #expect(resumed.saving == nil)
     }
+
+    @Test
+    func aNewDraftReachesTheServerOnlyAfterAnEdit() async throws {
+        let draft = ComposeDraft(newFrom: "a@example.com", account: "one")
+        #expect(draft.isLocal && draft.isFresh && !draft.hasChanges)
+        #expect(await draft.save(using: { _, _ in throw MailClientError.invalidResponse }))
+        draft.fields.to = "ada@example.com, "
+        draft.fields.body = "Hello"
+        var created = 0
+        let begin: @MainActor (String) async throws -> DraftData = { account in
+            created += 1
+            return DraftData(quote: nil, from: "a@example.com", id: "server", account: account, revision: 1, mode: "New", fields: nil, attachments: [])
+        }
+        // A failed first save must not start a second draft.
+        #expect(await draft.save(using: { _, _ in throw MailClientError.serverFault("Offline") }, creating: begin) == false)
+        let retried = await draft.save(using: { data, fields in
+            #expect(data.id == "server")
+            return response(data, fields)
+        }, creating: begin)
+        #expect(retried)
+        #expect(created == 1)
+        #expect(!draft.isLocal && !draft.isFresh && !draft.hasChanges)
+    }
+
+    @Test
+    func turningAnAddressIntoAChipIsNotAnEdit() throws {
+        let json = #"{"id":"reply","account":"one","revision":1,"mode":"Reply","from":"a@example.com","fields":{"to":["ada@example.com"]}}"#
+        let draft = ComposeDraft(try JSONDecoder().decode(DraftData.self, from: Data(json.utf8)))
+        draft.fields.to = RecipientDraft.finished(draft.fields.to)
+        #expect(draft.fields.to == "ada@example.com, ")
+        #expect(!draft.hasChanges)
+        draft.fields.to = ""
+        #expect(draft.hasChanges)
+    }
 }

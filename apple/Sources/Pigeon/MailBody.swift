@@ -1,81 +1,42 @@
 import SwiftUI
 import libxml2
 
-struct MessageBodyView: View {
-    let html: String?
-    let plain: String
-    @State private var rendered: MailBody?
-    @State private var formatted: MailHTML?
-    @AppStorage("loadMailImages") private var autoLoadImages = true
-    @State private var allowImages = false
-    private var loadImages: Bool { autoLoadImages || allowImages }
-    @State private var failed = false
-    @State private var height: CGFloat = 1
-
-    var body: some View {
-        Group {
-            if let formatted, !failed {
-                VStack(alignment: .leading, spacing: 10) {
-                    if formatted.hasRemoteImages && !loadImages {
-                        Button("Load images", systemImage: "photo") { allowImages = true }
-                            .font(.pigeon(.subheadline))
-                            .accessibilityHint("The sender may see that you opened this message.")
-                    }
-                    HTMLMessageView(message: formatted, height: $height, failed: $failed)
-                        .id(formatted.loadImages)
-                        .frame(height: height)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .overlay { if height == 1 { ProgressView() } }
-                }
-            } else if let rendered {
-                if rendered.text.characters.isEmpty {
-                    Text("No readable text in this message.").foregroundStyle(.secondary)
-                } else {
-                    Text(rendered.text)
-                        .textSelection(.enabled)
-                        .tint(.white)
-                        .environment(\.openURL, OpenURLAction { link in
-                            guard let url = rendered.destination(for: link) else { return .discarded }
-                            return .systemAction(url)
-                        })
-                }
-            } else {
-                ProgressView().controlSize(.small)
-            }
-        }
-        .font(.pigeon(.body))
-        .lineSpacing(5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .task(id: [loadImages, failed]) {
-            if let html, !failed, let message = await MailHTML.parse(html, loadImages: loadImages) {
-                guard !Task.isCancelled else { return }
-                formatted = message
-            } else {
-                let result = await MailBody.render(html: html, plain: plain)
-                guard !Task.isCancelled else { return }
-                rendered = result
-            }
-        }
-    }
-}
-
 // Native text for simple mail and for messages WebKit cannot display.
 struct MailBody {
     private(set) var text = AttributedString()
+    /// The conversation under a reply. Empty unless the reader asked to fold it.
+    private(set) var earlier = AttributedString()
+    private var folds = false
+    private var foldRest = false
     private var links: [URL] = []
     private var lineBreaks = 0
     private var space = false
 
-    static func render(html: String?, plain: String) async -> MailBody {
+    static func render(html: String?, plain: String, foldReplies: Bool = false) async -> MailBody {
         var result = MailBody()
+        result.folds = foldReplies
         if let html, !html.isEmpty { result.readHTML(html) }
         if result.text.characters.isEmpty, !Task.isCancelled {
             let source = plain.replacingOccurrences(of: "\r\n", with: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            result.appendLinks(in: source, style: AttributeContainer())
+            let split = foldReplies ? MailText.splitReply(source) : (reply: source, earlier: nil)
+            result.appendLinks(in: split.reply, style: AttributeContainer())
+            if let earlier = split.earlier {
+                result.fold { $0.appendLinks(in: earlier, style: AttributeContainer()) }
+            }
         }
         return result
+    }
+
+    private mutating func fold(_ write: (inout MailBody) -> Void) {
+        let reply = text
+        text = earlier
+        lineBreaks = text.characters.isEmpty ? 0 : 2
+        write(&self)
+        earlier = text
+        text = reply
+        lineBreaks = 2
+        space = false
     }
 
     func destination(for link: URL) -> URL? {
@@ -166,6 +127,14 @@ struct MailBody {
             return String(cString: content)
         }
         if xmlHasProp(node, "hidden") != nil || attribute("aria-hidden") == "true" { return }
+        if folds, !text.characters.isEmpty, let mark = QuoteMark(tag: tag, attribute: attribute),
+           !QuoteMark.isForward(Self.opening(of: node)) {
+            folds = false   // One fold holds everything inside it.
+            fold { $0.visit(node, style: style, pre: pre) }
+            folds = true
+            if mark == .starts { foldRest = true }
+            return
+        }
         if let css = attribute("style"),
            css.contains(/(?i)display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/) { return }
 
@@ -212,11 +181,32 @@ struct MailBody {
         while let current = child {
             if tag == "ol", current.pointee.type == XML_ELEMENT_NODE,
                String(cString: current.pointee.name) == "li" { ordinal += 1 }
-            visit(current, style: style, pre: pre || tag == "pre", number: tag == "ol" ? ordinal : nil)
+            if foldRest && folds {
+                folds = false
+                fold { $0.visit(current, style: style, pre: pre) }
+                folds = true
+            } else {
+                visit(current, style: style, pre: pre || tag == "pre", number: tag == "ol" ? ordinal : nil)
+            }
             child = current.pointee.next
         }
         if tag == "td" || tag == "th" { space = true }
         lineBreaks = max(lineBreaks, spacing)
+    }
+
+    /// The first words inside a node. Enough to tell a forwarded message from a quoted one.
+    static func opening(of node: xmlNodePtr) -> String {
+        var text = ""
+        func walk(_ node: xmlNodePtr) {
+            if node.pointee.type == XML_TEXT_NODE, let content = node.pointee.content { text += String(cString: content) + " " }
+            var child = node.pointee.children
+            while let current = child, text.count < 400 {
+                walk(current)
+                child = current.pointee.next
+            }
+        }
+        walk(node)
+        return text
     }
 
     private mutating func append(_ value: String, style: AttributeContainer, pre: Bool) {

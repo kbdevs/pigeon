@@ -48,7 +48,23 @@ test("favicon requests use the stripped registrable domain and return bounded PN
   assert.equal(response.headers.get("content-type"), "image/png")
 })
 
-test("favicon handling rejects oversized, non-PNG, malformed, and overlong bodies", async () => {
+function jpeg(side = 128) {
+  // Start of image, one APP0 segment to skip, then a baseline frame header.
+  return new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, side >> 8, side & 255, side >> 8, side & 255, 1, 1, 17, 0])
+}
+
+test("a brand whose favicon is a JPEG still shows its icon", async () => {
+  const row = { id: "offline-icon-jpeg", address: "sender@offline-icon-jpeg.org" }
+  const good = await iconResponse(row, async () => new Response(jpeg(), { headers: { "content-type": "image/jpeg" } }))
+  assert.equal(good.status, 200)
+  assert.equal(good.headers.get("content-type"), "image/jpeg")
+  assert.deepEqual(new Uint8Array(await good.arrayBuffer()), jpeg())
+  const huge = { id: "offline-icon-huge", address: "sender@offline-icon-huge.org" }
+  const bad = await iconResponse(huge, async () => new Response(jpeg(4096), { headers: { "content-type": "image/jpeg" } }))
+  assert.equal(bad.status, 404)
+})
+
+test("favicon handling rejects oversized, unsupported, malformed, and overlong bodies", async () => {
   const row = { id: "offline-icon-two", address: "sender@offline-icon-two.org" }
   const invalid = [
     new Response(png(), { headers: { "content-type": "text/html" } }),

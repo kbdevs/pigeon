@@ -8,6 +8,8 @@ Sign in to [Pigeon](https://pigeon.karstenpalmer.com) with your passkey. Select 
 
 ![Pigeon command menu with two sample inboxes](docs/pigeon-web.png)
 
+![Pigeon inbox on iPhone with sample mail](docs/pigeon-iphone.png)
+
 ## Source
 
 - [Apple](apple/) contains the SwiftUI apps for macOS and iOS.

@@ -398,6 +398,12 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
     assert.equal(all.active_tab, "all")
     assert.equal(all.count.total, scope === "Inboxes" ? 2 : 1)
   }
+  // Personal, Work and School are lists of accounts chosen on the device.
+  for (const [ids, total] of [[[account, icloud.info.id], 2], [[icloud.info.id], 1], [[], 0]]) {
+    const group = await inbox(first, "all", { Accounts: ids })
+    assert.equal(group.active_tab, "all")
+    assert.equal(group.count.total, total)
+  }
   const initialInbox = await inbox(first, "all")
   assert.equal(initialInbox.count.total, 2)
   assert.equal(initialInbox.count.unread, 2)
@@ -416,6 +422,10 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const afterConcurrentActions = (await inbox(first, "all")).rows.find(row => row.Thread.key.id === firstMessage.key.id).Thread
   assert.equal(afterConcurrentActions.facts.starred, true)
   assert.equal(afterConcurrentActions.facts.unread, false, "simultaneous flag actions preserve each other")
+  const { View: unreadOnly } = await cmd(first, { View: {
+    route: { scope: "Inboxes", tab: "all", unread: true }, epoch: 1, after: null, limit: 40 } })
+  assert.deepEqual(unreadOnly.rows.map(row => row.Thread.facts.subject), ["Second synthetic message"])
+  assert.equal(unreadOnly.tabs.at(-1).unread, 1)
   await cmd(first, { SubmitMail: { key: firstMessage.key, scope: "@inboxes", revision: initialInbox.revision, action: { Read: false } } })
   await dbInfo({ "x-test-sync-delay": "0" })
   const { ReaderWithBodies: appleReader } = await cmd(second, { ReaderWithBodies: { key: firstMessage.key, after: null, bodies: null } })

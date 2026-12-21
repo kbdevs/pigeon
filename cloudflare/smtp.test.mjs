@@ -90,7 +90,7 @@ test("a dropped connection after DATA cannot confirm delivery", async () => {
   await assert.rejects(sendSmtp(account, draft, { connect: async () => fake.socket }), { uncertain: true })
 })
 
-test("only opt-in mail has an image, with disclosure on both MIME parts", async () => {
+test("only opt-in mail has an image, and nothing else is added to the message", async () => {
   async function render(input) {
     const fake = fakeSocket()
     await sendSmtp(account, input, { connect: async () => fake.socket })
@@ -99,11 +99,10 @@ test("only opt-in mail has an image, with disclosure on both MIME parts", async 
   }
   const plain = await render(draft)
   assert.ok(!plain.html)
-  assert.doesNotMatch(plain.text, /first load/)
   const trackingURL = "https://mail.example.test/o/" + "a".repeat(43) + ".gif"
   const tracked = await render({ ...draft, trackingURL, fields: { ...draft.fields, body: "<img src=other> & text" } })
-  assert.match(tracked.text, /first load/)
-  assert.match(tracked.html, /first load/)
+  assert.equal(tracked.text.trim(), "<img src=other> & text")
+  assert.equal(tracked.html.replace(/<[^>]+>/g, "").trim(), "&lt;img src=other&gt; &amp; text")
   assert.match(tracked.html, /&lt;img src=other&gt; &amp; text/)
   assert.equal(tracked.html.match(/<img /g)?.length, 1)
   assert.ok(tracked.html.includes(trackingURL))

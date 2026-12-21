@@ -4,7 +4,6 @@ extension Notification.Name {
     static let pigeonShowAddAccount = Notification.Name("Pigeon.ShowAddAccount")
 }
 
-#if os(macOS)
 struct PigeonCommands: Commands {
     @Bindable var model: MailModel
     @Binding var showingPalette: Bool
@@ -163,4 +162,3 @@ struct CommandPalette: View {
         isPresented = false
     }
 }
-#endif

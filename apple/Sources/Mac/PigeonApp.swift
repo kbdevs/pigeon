@@ -1,36 +1,18 @@
 import SwiftUI
-#if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)
-import Debuggah
-#endif
-#if canImport(UIKit)
-import UIKit
-#elseif canImport(AppKit)
 import AppKit
-#endif
 
 @main
 struct PigeonApp: App {
     @State private var model = MailModel()
     @State private var showingCommandPalette = false
 
-    #if os(iOS)
-    init() {
-        configureMailTypography()
-    }
-    #endif
-
     var body: some Scene {
         WindowGroup {
             PigeonRootView(model: model, showingCommandPalette: $showingCommandPalette)
-                #if os(iOS)
-                .font(.pigeon(.body))
-                #endif
                 .tint(.gray)
                 .preferredColorScheme(.dark)
         }
-        #if os(macOS)
         .commands { PigeonCommands(model: model, showingPalette: $showingCommandPalette) }
-        #endif
     }
 }
 
@@ -52,21 +34,7 @@ struct PigeonRootView: View {
                 MailWorkspace(model: model)
             }
         }
-        #if os(iOS)
-        .privacySensitive(scenePhase == .background)
-        .overlay {
-            if scenePhase == .background {
-                Color.black.ignoresSafeArea()
-            }
-        }
-        #endif
         .task { await model.start() }
-        #if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)
-        .onChange(of: model.screen == .mail && !model.enteringCredentials, initial: true) { _, allowed in
-            if allowed { installTestRecorder() } else { Debuggah.uninstall() }
-        }
-        .onDisappear { Debuggah.uninstall() }
-        #endif
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -77,9 +45,6 @@ struct PigeonRootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { wasInBackground = true }
             if phase == .active, model.screen == .mail {
-                #if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)
-                if !model.enteringCredentials { installTestRecorder() }
-                #endif
                 if wasInBackground {
                     wasInBackground = false
                     Task { await model.refresh() }
@@ -88,11 +53,8 @@ struct PigeonRootView: View {
         }
         .sheet(item: composeBinding) { draft in
             ComposeView(model: model, compose: draft)
-                #if os(macOS)
                 .frame(minWidth: 480, minHeight: 540)
-                #endif
         }
-        #if os(macOS)
         .overlay {
             if showingCommandPalette {
                 CommandPalette(model: model, isPresented: $showingCommandPalette)
@@ -100,7 +62,6 @@ struct PigeonRootView: View {
                     .zIndex(1)
             }
         }
-        #endif
     }
 
     private var composeBinding: Binding<ComposeDraft?> {
@@ -114,13 +75,6 @@ struct PigeonRootView: View {
         )
     }
 }
-
-#if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)
-@MainActor
-func installTestRecorder() {
-    if let window = try? PasskeyAuthenticator.activeWindow() { Debuggah.install(in: window) }
-}
-#endif
 
 private struct MailWorkspace: View {
     @Bindable var model: MailModel
@@ -185,10 +139,6 @@ private struct MailSidebar: View {
         }
         .listStyle(.sidebar)
         .navigationTitle("Pigeon")
-        #if os(iOS)
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .contentMargins(.top, 10, for: .scrollContent)
-        #endif
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -237,9 +187,7 @@ private struct MailSidebar: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(model.scope == id ? .isSelected : [])
-        #if os(macOS)
         .listRowBackground(model.scope == id ? Color.secondary.opacity(0.2) : Color.clear)
-        #endif
     }
 
     private func symbol(for role: String?) -> String {
@@ -261,11 +209,7 @@ private struct MailListScreen: View {
     @State private var searchPresented = false
 
     private var searchPlacement: SearchFieldPlacement {
-        #if os(iOS)
-        .navigationBarDrawer(displayMode: .always)
-        #else
         .toolbar
-        #endif
     }
 
     var body: some View {
@@ -324,7 +268,7 @@ private struct MailListScreen: View {
                     }
             }
 
-            if !model.showingSearch, let status = model.statusMessage.nonEmpty {
+            if !model.showingSearch, let status = model.notice?.text {
                 Text(status)
                     .font(.pigeon(.footnote))
                     .foregroundStyle(.secondary)
@@ -368,10 +312,6 @@ private struct MailListScreen: View {
             if model.viewData == nil { model.search() }
         }
         .onChange(of: model.scope) { searchPresented = false }
-        #if os(iOS)
-        .textInputAutocapitalization(.never)
-        .toolbarTitleDisplayMode(.inlineLarge)
-        #endif
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -403,9 +343,7 @@ private struct MailListScreen: View {
         }
         .sheet(isPresented: $showingSettings) {
             SortEarlierMailView(model: model)
-                #if os(macOS)
                 .frame(minWidth: 460, minHeight: 520)
-                #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .pigeonShowAddAccount)) { _ in
             showingAddAccount = true
@@ -636,15 +574,8 @@ struct SenderIcon: View {
 }
 
 private func senderPlatformImage(_ data: Data) -> Image? {
-    #if canImport(UIKit)
-    guard let image = UIImage(data: data) else { return nil }
-    return Image(uiImage: image)
-    #elseif canImport(AppKit)
     guard let image = NSImage(data: data) else { return nil }
     return Image(nsImage: image)
-    #else
-    return nil
-    #endif
 }
 
 func mailDate(_ value: Double?, clock: ViewClock?) -> String {
@@ -799,7 +730,7 @@ private struct ComposeView: View {
                     Toggle("Track opens", systemImage: "eye", isOn: $compose.fields.trackOpens)
                         .toggleStyle(.switch)
                     if compose.fields.trackOpens {
-                        Text("Recipients see a tracking notice. Pigeon records the first image load. Mail apps can block the image or load it through a proxy.")
+                        Text("Pigeon records the first image load. Mail apps can block the image or load it through a proxy.")
                             .font(.pigeon(.footnote))
                             .foregroundStyle(.secondary)
                     }
@@ -828,9 +759,6 @@ private struct ComposeView: View {
             .defaultFocus($focusedField, compose.fields.to.isEmpty ? "To" : "Body")
             .disabled(compose.action != nil)
             .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") {
@@ -900,25 +828,12 @@ private struct ComposeView: View {
     }
 
     private func saveInBackground() {
-        #if os(iOS)
-        let app = UIApplication.shared
-        var identifier = UIBackgroundTaskIdentifier.invalid
-        func finish() {
-            guard identifier != .invalid else { return }
-            app.endBackgroundTask(identifier)
-            identifier = .invalid
-        }
-        identifier = app.beginBackgroundTask(withName: "Save draft") { finish() }
-        #endif
         Task {
             if compose.action != nil {
                 _ = await compose.saving?.value
             } else {
                 await model.saveCompose(compose, automatically: true)
             }
-            #if os(iOS)
-            finish()
-            #endif
         }
     }
 
@@ -929,10 +844,6 @@ private struct ComposeView: View {
                 .focused($focusedField, equals: label)
                 .accessibilityLabel(label)
                 .autocorrectionDisabled()
-                #if os(iOS)
-                .keyboardType(.emailAddress)
-                .textInputAutocapitalization(.never)
-                #endif
         }
     }
 }

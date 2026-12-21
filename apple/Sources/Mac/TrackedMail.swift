@@ -8,9 +8,7 @@ struct TrackedMailButton: View {
         Button("Tracked mail", systemImage: "eye") { showingTrackedMail = true }
             .sheet(isPresented: $showingTrackedMail) {
                 TrackedMailView(model: model)
-                    #if os(macOS)
                     .frame(minWidth: 460, minHeight: 400)
-                    #endif
             }
     }
 }

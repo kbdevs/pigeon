@@ -218,7 +218,7 @@ test("tracked Outlook sends escape the message and flag a lost submission respon
   })
   assert.equal(received.contentType, "HTML")
   assert.match(received.content, /&lt;script&gt;bad/)
-  assert.match(received.content, /first load/)
+  assert.equal(received.content.replace(/<[^>]+>/g, ""), "&lt;script&gt;bad&lt;/script&gt;")
   assert.ok(received.content.includes(trackingURL))
   await assert.rejects(sendOutlook("token", draft, async () => { throw new Error("offline") }), { uncertain: true })
   await assert.rejects(sendOutlook("token", draft, async () => new Response(null, { status: 400 })), error => !error.uncertain)

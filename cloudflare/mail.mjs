@@ -431,19 +431,24 @@ export class MailStore {
   }
   async view(arg, search) {
     const scope = arg.route?.scope
+    // A client can show several inboxes together, such as every work account.
+    const group = Array.isArray(scope?.Accounts) ? new Set(scope.Accounts) : null
     const text = String(arg.text || "").slice(0, 512).toLowerCase()
     let rows = (await this.all("message")).filter(row => {
       if (search) return [row.subject, row.sender, row.address, row.snippet].some(s => s.toLowerCase().includes(text))
       if (scope === "Starred") return row.starred
+      if (group) return group.has(row.account)
       return scope === "Inboxes" || scope?.Mailbox === row.account + "/inbox"
     }).sort((a, b) => b.date - a.date || a.id.localeCompare(b.id))
     let tabs = [], active_tab = null
-    if (!search && (scope === "Inboxes" || (typeof scope?.Mailbox === "string" && scope.Mailbox.endsWith("/inbox")))) {
+    if (!search && (scope === "Inboxes" || group || (typeof scope?.Mailbox === "string" && scope.Mailbox.endsWith("/inbox")))) {
       const view = categoryView(rows, arg.route?.tab)
       rows = view.rows
       tabs = view.tabs
       active_tab = view.active_tab
     }
+    // Filter after the tabs, so their unread counts cover the whole inbox.
+    if (!search && arg.route?.unread === true) rows = rows.filter(row => row.unseen)
     const start = Math.max(0, Number(arg.after) || 0)
     const limit = Math.max(1, Math.min(Number(arg.limit) || 40, 100))
     const page = rows.slice(start, start + limit).map(thread)

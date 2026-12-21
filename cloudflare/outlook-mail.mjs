@@ -289,7 +289,7 @@ export async function sendOutlook(accessToken, draft, fetcher = fetch) {
       /[\x00-\x1f\x7f]/u.test(fields.subject) || typeof fields.body !== "string" || encoder.encode(fields.body).length > 500000)
     throw cleanError()
   const recipients = list => list.map(address => ({ emailAddress: { address } }))
-  const body = draft.trackingURL ? { contentType: "HTML", content: trackedBody(draft).html } : { contentType: "Text", content: fields.body }
+  const body = draft.trackingURL ? { contentType: "HTML", content: trackedBody(draft) } : { contentType: "Text", content: fields.body }
   const message = { subject: fields.subject, body,
     toRecipients: recipients(fields.to), ccRecipients: recipients(fields.cc), bccRecipients: recipients(fields.bcc) }
   if (!fields.to.length && !fields.cc.length && !fields.bcc.length) throw cleanError()

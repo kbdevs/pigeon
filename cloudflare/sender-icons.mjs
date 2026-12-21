@@ -22,6 +22,21 @@ export function senderIcon(row) {
   return "/api/sender-icon/" + row.id
 }
 
+// Read the size from the file itself. A header can claim anything.
+function imageType(data, len) {
+  const small = sides => sides.every(n => n >= 12 && n <= 256)
+  if (len >= 33 && data.getUint32(0) === 0x89504e47 && data.getUint32(4) === 0x0d0a1a0a &&
+      data.getUint32(8) === 13 && data.getUint32(12) === 0x49484452)
+    return small([data.getUint32(16), data.getUint32(20)]) ? "image/png" : null
+  if (len < 12 || data.getUint16(0) !== 0xffd8) return null
+  for (let at = 2; at + 9 < len && data.getUint8(at) === 0xff; at += 2 + data.getUint16(at + 2)) {
+    const marker = data.getUint8(at + 1)
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker))
+      return small([data.getUint16(at + 5), data.getUint16(at + 7)]) ? "image/jpeg" : null
+  }
+  return null
+}
+
 // The only remote request is to a fixed favicon index. No SMTP address,
 // subdomain, sender-controlled URL, cookies or client headers leave Pigeon.
 const cache = new Map()
@@ -31,7 +46,7 @@ async function fetchIcon(domain, fetcher) {
     url: "https://" + domain, size: "128" })
   const response = await fetcher(url, { redirect: "error", signal: AbortSignal.timeout(3500) })
   const limit = 65536
-  if (response.status !== 200 || !/^image\/png(?:$|;)/i.test(response.headers.get("content-type") || "") ||
+  if (response.status !== 200 || !/^image\/(?:png|jpeg)(?:$|;)/i.test(response.headers.get("content-type") || "") ||
       Number(response.headers.get("content-length")) > limit || !response.body) return null
   const reader = response.body.getReader()
   const bytes = new Uint8Array(limit)
@@ -45,11 +60,8 @@ async function fetchIcon(domain, fetcher) {
       len += value.length
     }
   } finally { reader.releaseLock() }
-  const data = new DataView(bytes.buffer)
-  if (len < 33 || data.getUint32(0) !== 0x89504e47 || data.getUint32(4) !== 0x0d0a1a0a ||
-      data.getUint32(8) !== 13 || data.getUint32(12) !== 0x49484452 ||
-      [data.getUint32(16), data.getUint32(20)].some(n => n < 12 || n > 256)) return null
-  return bytes.slice(0, len)
+  const type = imageType(new DataView(bytes.buffer), len)
+  return type && { type, bytes: bytes.slice(0, len) }
 }
 
 export async function iconResponse(row, fetcher = fetch) {
@@ -63,8 +75,8 @@ export async function iconResponse(row, fetcher = fetch) {
     entry = { value: fetchIcon(domain, fetcher).catch(() => null), until: now + 3600000 }
     cache.set(domain, entry)
   }
-  const bytes = await entry.value
-  if (!bytes) return missing()
-  return new Response(bytes, { headers: { "content-type": "image/png", "cache-control": "private, no-store",
+  const icon = await entry.value
+  if (!icon) return missing()
+  return new Response(icon.bytes, { headers: { "content-type": icon.type, "cache-control": "private, no-store",
     "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin" } })
 }
