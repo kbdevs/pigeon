@@ -18,10 +18,41 @@ struct CategoryHistoryStatus: Decodable {
     let unavailable: Int
 }
 
+enum MailboxGroup: String, CaseIterable {
+    case personal = "Personal", work = "Work", school = "School"
+
+    static func suggested(for address: String) -> Self {
+        let parts = address.lowercased().split(separator: "@")
+        guard parts.count == 2 else { return .personal }
+        let domain = parts[1]
+        if domain.hasSuffix(".edu") || domain.contains(".edu.") || domain.contains(".k12.") ||
+            (domain.hasSuffix(".org") && parts[0].allSatisfy(\.isNumber)) { return .school }
+        return ["gmail.com", "googlemail.com", "icloud.com", "me.com", "mac.com", "hotmail.com",
+                "outlook.com", "live.com", "yahoo.com", "aol.com", "fastmail.com", "proton.me"]
+            .contains(String(domain)) ? .personal : .work
+    }
+}
+
+struct MailboxGroupPicker: View {
+    let model: MailModel
+    let account: AccountEntry
+    var body: some View {
+        Picker(account.address, selection: Binding(
+            get: { model.group(for: account) },
+            set: { model.setGroup($0, for: account) }
+        )) {
+            ForEach(MailboxGroup.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.menu)
+    }
+}
+
 struct SortEarlierMailView: View {
     let model: MailModel
     @Environment(\.dismiss) private var dismiss
     @State private var since = Calendar.current.date(byAdding: .day, value: -29, to: .now) ?? .now
+    @State private var showingAddAccount = false
+    @AppStorage("loadMailImages") private var loadImages = true
     @State private var status: CategoryHistoryStatus?
     @State private var isWorking = false
     @State private var error = ""
@@ -31,6 +62,27 @@ struct SortEarlierMailView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Accounts") {
+                    Button("Add account", systemImage: "person.badge.plus") { showingAddAccount = true }
+                    if !model.accounts.isEmpty {
+                        NavigationLink {
+                            Form {
+                                ForEach(model.accounts) { account in
+                                    MailboxGroupPicker(model: model, account: account)
+                                }
+                            }
+                            .formStyle(.grouped)
+                            .navigationTitle("Mailbox groups")
+                        } label: {
+                            Label("Mailbox groups", systemImage: "tray.2")
+                        }
+                    }
+                }
+                Section {
+                    Toggle("Load remote images", isOn: $loadImages)
+                } footer: {
+                    Text("Senders may see when you open a message.")
+                }
                 Section {
                     DatePicker("From", selection: $since, in: ...Date.now, displayedComponents: .date)
                         .disabled(isWorking || isRunning)
@@ -119,6 +171,10 @@ struct SortEarlierMailView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showingAddAccount) {
+                AddAccountView(model: model)
+            }
+            .onChange(of: showingAddAccount) { _, showing in model.enteringCredentials = showing }
             .navigationTitle("Settings")
             .formStyle(.grouped)
             #if os(iOS)

@@ -38,6 +38,7 @@ struct PigeonRootView: View {
     @Bindable var model: MailModel
     @Binding var showingCommandPalette: Bool
     @Environment(\.scenePhase) private var scenePhase
+    @State private var wasInBackground = false
 
     var body: some View {
         Group {
@@ -52,7 +53,7 @@ struct PigeonRootView: View {
             }
         }
         #if os(iOS)
-        .privacySensitive()
+        .privacySensitive(scenePhase == .background)
         .overlay {
             if scenePhase == .background {
                 Color.black.ignoresSafeArea()
@@ -74,11 +75,15 @@ struct PigeonRootView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .background { wasInBackground = true }
             if phase == .active, model.screen == .mail {
                 #if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)
                 if !model.enteringCredentials { installTestRecorder() }
                 #endif
-                Task { await model.refresh() }
+                if wasInBackground {
+                    wasInBackground = false
+                    Task { await model.refresh() }
+                }
             }
         }
         .sheet(item: composeBinding) { draft in
@@ -119,14 +124,17 @@ func installTestRecorder() {
 
 private struct MailWorkspace: View {
     @Bindable var model: MailModel
-    @State private var selection: String? = "@inboxes"
     @State private var column: NavigationSplitViewColumn = .detail
     @State private var path: [MailKey] = []
 
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $column) {
-            MailSidebar(model: model, selection: $selection)
-                .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 320)
+            MailSidebar(model: model) { scope in
+                path.removeAll()
+                column = .detail
+                Task { await model.selectScope(scope) }
+            }
+            .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 320)
         } detail: {
             NavigationStack(path: $path) {
                 MailListScreen(model: model)
@@ -136,66 +144,41 @@ private struct MailWorkspace: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .onChange(of: selection) { _, newValue in
-            guard let newValue else { return }
-            column = .detail
-            Task { await model.selectScope(newValue) }
-        }
-        .onChange(of: model.scope) { _, newValue in
+        .onChange(of: model.scope) {
             path.removeAll()
-            selection = newValue
+            column = .detail
         }
     }
 }
 
 private struct MailSidebar: View {
-    @Bindable var model: MailModel
-    @Binding var selection: String?
+    let model: MailModel
+    let open: (String) -> Void
 
     var body: some View {
-        List(selection: $selection) {
+        List {
             Section {
-                Label("Inbox", systemImage: "tray.full")
-                    .tag("@inboxes")
-                    .badge(model.directory?.inbox?.unread ?? 0)
-                Label("Starred", systemImage: "star")
-                    .tag("@starred")
-                    .badge(model.directory?.starred?.unread ?? 0)
-                Label("Drafts", systemImage: "doc")
-                    .tag("@drafts")
-                    .badge(model.draftRows.count)
+                mailbox("Inbox", "tray.full", "@inboxes", model.directory?.inbox?.unread)
+                mailbox("Starred", "star", "@starred", model.directory?.starred?.unread)
+                mailbox("Drafts", "doc", "@drafts", model.draftRows.count)
                 TrackedMailButton(model: model)
             }
-
             let common = (model.directory?.unified ?? [])
                 .filter { !["@inboxes", "@starred", "@drafts"].contains($0.id) && !$0.isHidden }
             if !common.isEmpty {
                 Section("Mail") {
                     ForEach(common) { box in
-                        Label(box.title, systemImage: symbol(for: box.role))
-                            .tag(box.id)
-                            .badge(box.count?.unread ?? 0)
+                        mailbox(box.title, symbol(for: box.role), box.id, box.count?.unread)
                     }
                 }
             }
-
-            ForEach(model.accounts) { account in
-                Section(account.title) {
-                    if let trouble = account.trouble?.nonEmpty {
-                        Button {
-                            Task { await model.refresh(force: true) }
-                        } label: {
-                            Label("\(trouble). Retry", systemImage: "arrow.clockwise")
-                                .font(.pigeon(.subheadline))
+            ForEach(MailboxGroup.allCases, id: \.self) { group in
+                let members = model.accounts.filter { model.group(for: $0) == group }
+                if !members.isEmpty {
+                    Section(group.rawValue) {
+                        ForEach(members) { account in
+                            accountRows(account)
                         }
-                        .disabled(model.isRefreshing)
-                    }
-                    ForEach((model.directory?.boxes ?? []).filter {
-                        $0.account == account.info?.id && !$0.isHidden && $0.role != "all" && $0.role != "flagged"
-                    }) { box in
-                        Label(box.title, systemImage: symbol(for: box.role))
-                            .tag(box.id)
-                            .badge(box.count?.unread ?? 0)
                     }
                 }
             }
@@ -217,6 +200,46 @@ private struct MailSidebar: View {
                 .disabled(!model.canCompose)
             }
         }
+    }
+
+    @ViewBuilder private func accountRows(_ account: AccountEntry) -> some View {
+        ForEach((model.directory?.boxes ?? []).filter {
+            $0.account == account.info?.id && !$0.isHidden && $0.role != "all" && $0.role != "flagged"
+        }) { box in
+            let name = account.address.nonEmpty ?? account.title
+            mailbox(box.role == "inbox" ? name : "\(name) · \(box.title)", symbol(for: box.role), box.id, box.count?.unread)
+                .contextMenu { MailboxGroupPicker(model: model, account: account) }
+        }
+        if let trouble = account.trouble?.nonEmpty {
+            Button {
+                Task { await model.refresh(force: true) }
+            } label: {
+                Label("\(trouble). Retry", systemImage: "arrow.clockwise")
+                    .font(.pigeon(.subheadline))
+            }
+            .disabled(model.isRefreshing)
+        }
+    }
+
+    private func mailbox(_ name: String, _ icon: String, _ id: String, _ unread: Int?) -> some View {
+        Button { open(id) } label: {
+            HStack {
+                Image(systemName: icon).frame(width: 24).foregroundStyle(.secondary)
+                Text(name).font(.pigeon(.callout)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let unread, unread > 0 {
+                    Text(unread.formatted()).font(.pigeon(.subheadline)).monospacedDigit()
+                        .foregroundStyle(.secondary).fixedSize()
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(model.scope == id ? .isSelected : [])
+        #if os(macOS)
+        .listRowBackground(model.scope == id ? Color.secondary.opacity(0.2) : Color.clear)
+        #endif
     }
 
     private func symbol(for role: String?) -> String {
@@ -288,22 +311,17 @@ private struct MailListScreen: View {
                 }
             }
 
-            if model.viewData?.next != nil && model.searchFailure == nil {
-                Button {
-                    Task { await model.loadMore() }
-                } label: {
-                    HStack {
-                        Spacer()
-                        if model.listIsLoading {
-                            ProgressView().accessibilityLabel("Loading more messages")
-                        } else {
-                            Text("Load more")
+            if let cursor = model.viewData?.next, model.searchFailure == nil, model.errorMessage.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityLabel("Loading more messages")
+                    .listRowSeparator(.hidden)
+                    .onChange(of: model.listIsLoading ? nil : cursor, initial: true) { _, next in
+                        guard let next else { return }
+                        Task {
+                            if model.viewData?.next == next { await model.loadMore() }
                         }
-                        Spacer()
                     }
-                }
-                .disabled(model.listIsLoading)
-                .listRowSeparator(.hidden)
             }
 
             if !model.showingSearch, let status = model.statusMessage.nonEmpty {
@@ -365,24 +383,16 @@ private struct MailListScreen: View {
                 .disabled(!model.canCompose)
             }
             ToolbarItem {
-                Button {
-                    showingAddAccount = true
-                } label: {
-                    Label("Add account", systemImage: "person.badge.plus")
-                }
-            }
-            ToolbarItem {
                 Menu {
                     Button("Search mail", systemImage: "magnifyingglass") { searchPresented = true }
                         .keyboardShortcut("f", modifiers: .command)
                     Button("Settings", systemImage: "gearshape") { showingSettings = true }
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh(force: true) } }
-                    Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right") {
                         Task { await model.signOut() }
                     }
-                    .foregroundStyle(.white)
                 } label: {
-                    Label("Account", systemImage: "person.crop.circle")
+                    Label("More", systemImage: "ellipsis")
                 }
             }
         }
@@ -481,7 +491,6 @@ private struct MailSearchStatus: View {
 private struct ThreadRowView: View {
     let model: MailModel
     let thread: ThreadRow
-    @State private var updating = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var unread: Bool { thread.facts?.unread == true }
@@ -511,7 +520,7 @@ private struct ThreadRowView: View {
                             if thread.facts?.attachment == true {
                                 Image(systemName: "paperclip").accessibilityLabel("Attachment")
                             }
-                            Text(mailDate(thread.facts?.date, clock: model.viewData?.clock))
+                            Text(mailDate(thread.facts?.date, clock: model.clock))
                                 .monospacedDigit()
                         }
                         .font(.pigeon(.footnote))
@@ -559,7 +568,6 @@ private struct ThreadRowView: View {
             archiveButton
             trashButton
         }
-        .disabled(updating)
     }
 
     private var readButton: some View {
@@ -570,11 +578,7 @@ private struct ThreadRowView: View {
 
     private var starButton: some View {
         Button(starred ? "Remove star" : "Star", systemImage: starred ? "star.slash" : "star") {
-            updating = true
-            Task {
-                await model.toggleStar(thread.key, currentValue: starred)
-                updating = false
-            }
+            Task { await model.toggleStar(thread.key, currentValue: starred) }
         }
     }
 
@@ -587,11 +591,7 @@ private struct ThreadRowView: View {
     }
 
     private func apply(_ action: MessageAction) {
-        updating = true
-        Task {
-            await model.applyAction(action, to: thread.key)
-            updating = false
-        }
+        Task { await model.applyAction(action, to: thread.key) }
     }
 }
 
@@ -599,7 +599,7 @@ struct SenderIcon: View {
     let model: MailModel
     let path: String?
     var unread = false
-    @ScaledMetric(relativeTo: .body) private var diameter = 40.0
+    @ScaledMetric(relativeTo: .body) private var diameter = 44.0
     @State private var iconData: Data?
     @State private var loadedPath: String?
 
@@ -610,7 +610,7 @@ struct SenderIcon: View {
             .overlay {
                 if loadedPath == path, let iconData, let image = senderPlatformImage(iconData) {
                     image.renderingMode(.original).resizable().scaledToFit()
-                        .padding(path == "/sender-icons/testflight.png" ? 0 : size * 0.11)
+                        .padding(path == "/sender-icons/testflight.png" ? 0 : size * 0.035)
                         .background(.white)
                 } else {
                     Image(systemName: "person.fill").foregroundStyle(.secondary)
@@ -626,9 +626,7 @@ struct SenderIcon: View {
             }
             .accessibilityHidden(true)
             .task(id: path) {
-                iconData = nil
-                loadedPath = nil
-                guard let path else { return }
+                guard let path, loadedPath != path || iconData == nil else { return }
                 let data = await model.senderIconData(path: path)
                 guard !Task.isCancelled else { return }
                 iconData = data
@@ -680,11 +678,17 @@ private struct DraftRowView: View {
     }
 }
 
+private struct ComposeSenderOption: Identifiable {
+    let account: AccountEntry
+    let address: String
+
+    var id: String { address.lowercased() }
+}
+
 private struct ComposeView: View {
     @Bindable var model: MailModel
     @Bindable var compose: ComposeDraft
     @Environment(\.scenePhase) private var scenePhase
-    @State private var confirmDiscard = false
     @State private var confirmExit = false
     @State private var showCopies: Bool
     @FocusState private var focusedField: String?
@@ -709,12 +713,51 @@ private struct ComposeView: View {
         return account?.identities?.filter(\.verified).map(\.address) ?? []
     }
 
+    private var newSenders: [ComposeSenderOption] {
+        let choices: [ComposeSenderOption] = model.accounts.filter { $0.info?.id != nil && $0.rights?.canSend == true }.flatMap { account in
+            (account.identities ?? []).filter { $0.verified && !$0.address.isEmpty }
+                .map { ComposeSenderOption(account: account, address: $0.address) }
+        }
+        let counts = Dictionary(grouping: choices, by: { $0.address.lowercased() }).mapValues(\.count)
+        return choices.filter { counts[$0.address.lowercased()] == 1 }
+            .sorted { $0.address.localizedCaseInsensitiveCompare($1.address) == .orderedAscending }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     let senders = self.senders
-                    if senders.count > 1, senders.contains(compose.fields.from) {
+                    if compose.data.mode == "New", !newSenders.isEmpty {
+                        Menu {
+                            ForEach(newSenders) { choice in
+                                let name = choice.address == choice.account.title ? choice.address : "\(choice.address) · \(choice.account.title)"
+                                Button {
+                                    compose.fields.from = choice.address
+                                } label: {
+                                    if compose.fields.from.caseInsensitiveCompare(choice.address) == .orderedSame {
+                                        Label(name, systemImage: "checkmark")
+                                    } else {
+                                        Text(name)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text("From").foregroundStyle(.secondary)
+                                Spacer()
+                                Text(compose.fields.from.nonEmpty ?? "Choose sender")
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.pigeon(.footnote))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .tint(.primary)
+                    } else if senders.count > 1, senders.contains(compose.fields.from) {
                         Picker("From", selection: $compose.fields.from) {
                             ForEach(senders, id: \.self) { Text($0) }
                         }
@@ -752,6 +795,25 @@ private struct ComposeView: View {
                             .textSelection(.enabled)
                     }
                 }
+                Section {
+                    Toggle("Track opens", systemImage: "eye", isOn: $compose.fields.trackOpens)
+                        .toggleStyle(.switch)
+                    if compose.fields.trackOpens {
+                        Text("Recipients see a tracking notice. Pigeon records the first image load. Mail apps can block the image or load it through a proxy.")
+                            .font(.pigeon(.footnote))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let error = compose.error.nonEmpty {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .font(.pigeon(.callout))
+                        if compose.hasChanges {
+                            Button("Review Draft Options") { confirmExit = true }
+                                .disabled(compose.saving != nil)
+                        }
+                    }
+                }
                 if let attachments = compose.data.attachments, !attachments.isEmpty {
                     Section("Attachments") {
                         ForEach(attachments, id: \.id) { attachment in
@@ -764,28 +826,6 @@ private struct ComposeView: View {
                 }
             }
             .defaultFocus($focusedField, compose.fields.to.isEmpty ? "To" : "Body")
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let error = compose.error.nonEmpty {
-                        Label(error, systemImage: "exclamationmark.circle").font(.pigeon(.callout))
-                        if compose.hasChanges {
-                            Button("Review Draft Options") { confirmExit = true }
-                                .disabled(compose.saving != nil)
-                        }
-                    }
-                    Toggle("Track opens", systemImage: "eye", isOn: $compose.fields.trackOpens)
-                        .toggleStyle(.switch)
-                    if compose.fields.trackOpens {
-                        Text("Recipients see a tracking notice. Pigeon records the first image load. Mail apps can block the image or load it through a proxy.")
-                            .font(.pigeon(.footnote))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal)
-                .padding(.vertical, 10)
-                .background(.bar)
-            }
             .disabled(compose.action != nil)
             .navigationTitle(title)
             #if os(iOS)
@@ -808,10 +848,9 @@ private struct ComposeView: View {
                             Task { await model.saveCompose(compose) }
                         }
                         .keyboardShortcut("s", modifiers: .command)
-                        Button("Discard Draft", systemImage: "trash", role: .destructive) {
-                            confirmDiscard = true
+                        Button("Discard Draft", systemImage: "trash") {
+                            Task { await model.finishCompose(compose, action: .discard) }
                         }
-                        .foregroundStyle(.white)
                     } label: {
                         Label("Draft options", systemImage: "ellipsis.circle")
                     }
@@ -827,14 +866,6 @@ private struct ComposeView: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(compose.action != nil)
                 }
-            }
-            .confirmationDialog("Discard this draft?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-                Button("Discard Draft", role: .destructive) {
-                    Task { await model.finishCompose(compose, action: .discard) }
-                }
-                Button("Keep Editing", role: .cancel) { }
-            } message: {
-                Text("This removes the draft from all your devices.")
             }
             .confirmationDialog("Unsaved changes", isPresented: $confirmExit, titleVisibility: .visible) {
                 Button("Retry Save and Close") {

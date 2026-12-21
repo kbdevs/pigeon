@@ -97,6 +97,7 @@ const mailPlugin = {
           if (account.address === "declined@example.com") throw new Error("fixture sign-in rejected")
         }
         export async function fetchInbox(account) {
+          if (globalThis.__testSyncDelay) await new Promise(resolve => setTimeout(resolve, globalThis.__testSyncDelay))
           const first = account.address === "first@example.com"
           const sender = first ? "Apple <noreply@apple.com>" : "Google <security@google.com>"
           const subject = first ? "First synthetic message" : "Second synthetic message"
@@ -191,6 +192,8 @@ function instrumentTestWorker(script) {
           if (legacy) this.sql.exec("UPDATE unlocked SET expires = ? WHERE id = ?", Date.now() + 43200000, legacy)
           const failures = ${request}.headers.get("x-test-decision-failures")
           if (failures) globalThis.__testDecisionFailures = Number(failures)
+          const syncDelay = ${request}.headers.get("x-test-sync-delay")
+          if (syncDelay) globalThis.__testSyncDelay = Number(syncDelay)
           const advance = Number(${request}.headers.get("x-test-advance-minutes"))
           if (advance) {
             const now = Date.now() + advance * 60000
@@ -401,6 +404,20 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.deepEqual(initialInbox.rows.map(row => row.Thread.facts.sender_icon).sort(),
     ["/sender-icons/apple.png", "/sender-icons/google.png"])
   const firstMessage = initialInbox.rows.find(row => row.Thread.facts.subject === "First synthetic message").Thread
+  await dbInfo({ "x-test-sync-delay": "100" })
+  const syncing = cmd(first, { CheckNow: null })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const [starAction, readAction] = await Promise.all([
+    cmd(first, { SubmitMail: { key: firstMessage.key, scope: "@inboxes", revision: initialInbox.revision, action: { Star: true } } }),
+    cmd(first, { SubmitMail: { key: firstMessage.key, scope: "@inboxes", revision: initialInbox.revision, action: { Read: true } } }),
+  ])
+  await syncing
+  assert.deepEqual([starAction.Action, readAction.Action], [0, 0], "flag actions wait for the same account sync")
+  const afterConcurrentActions = (await inbox(first, "all")).rows.find(row => row.Thread.key.id === firstMessage.key.id).Thread
+  assert.equal(afterConcurrentActions.facts.starred, true)
+  assert.equal(afterConcurrentActions.facts.unread, false, "simultaneous flag actions preserve each other")
+  await cmd(first, { SubmitMail: { key: firstMessage.key, scope: "@inboxes", revision: initialInbox.revision, action: { Read: false } } })
+  await dbInfo({ "x-test-sync-delay": "0" })
   const { ReaderWithBodies: appleReader } = await cmd(second, { ReaderWithBodies: { key: firstMessage.key, after: null, bodies: null } })
   assert.equal(appleReader.page.messages[0].header.sender_icon, "/sender-icons/apple.png")
   const secondMessage = initialInbox.rows.find(row => row.Thread.facts.subject === "Second synthetic message").Thread
@@ -583,6 +600,12 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
     from: "alias@icloud.example", fields } })
   assert.equal(aliasSaved.Draft.from, "alias@icloud.example")
   assert.equal((await cmd(second, { GetDraft: aliasDraft.id })).Draft.from, "alias@icloud.example")
+  const moved = await cmd(nativeSession, { SaveDraft: { id: aliasDraft.id, revision: aliasSaved.Draft.revision,
+    from: "first@example.com", fields } })
+  assert.equal(moved.Draft.id, aliasDraft.id)
+  assert.equal(moved.Draft.account, accounts.find(a => a.info.address === "first@example.com").info.id)
+  assert.equal((await cmd(first, { GetDraft: aliasDraft.id })).Draft.fields.body, fields.body)
+  assert.equal((await cmd(nativeSession, { SendDraft: { id: moved.Draft.id, revision: moved.Draft.revision } })).Submission.account, moved.Draft.account)
 
   const startOutlook = async session => {
     const response = await call("/api/outlook/start", session, {})
@@ -650,6 +673,10 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const { Draft: reply } = await cmd(first, { BeginDraft: { account: firstRow.key.account, mode: "ReplyAll", parent: firstRow.key.id } })
   assert.deepEqual(reply.fields.to, ["replies@example.net"])
   assert.deepEqual(reply.fields.cc, [])
+  const otherMailbox = accounts.find(a => a.info.id !== reply.account)
+  const changedReply = await call("/api/command", first, { command: { SaveDraft: { id: reply.id,
+    revision: reply.revision, from: otherMailbox.info.address, fields } } })
+  assert.ok((await changedReply.json()).fault)
   await cmd(first, { DiscardDraft: { id: reply.id, revision: reply.revision } })
 
   const other = await (await call("/auth/options", "", {})).json()

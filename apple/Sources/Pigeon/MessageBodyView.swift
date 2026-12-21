@@ -6,7 +6,9 @@ struct MessageBodyView: View {
     let plain: String
     @State private var rendered: MailBody?
     @State private var formatted: MailHTML?
-    @State private var loadImages = false
+    @AppStorage("loadMailImages") private var autoLoadImages = true
+    @State private var allowImages = false
+    private var loadImages: Bool { autoLoadImages || allowImages }
     @State private var failed = false
     @State private var height: CGFloat = 1
 
@@ -15,7 +17,7 @@ struct MessageBodyView: View {
             if let formatted, !failed {
                 VStack(alignment: .leading, spacing: 10) {
                     if formatted.hasRemoteImages && !loadImages {
-                        Button("Load images", systemImage: "photo") { loadImages = true }
+                        Button("Load images", systemImage: "photo") { allowImages = true }
                             .font(.pigeon(.subheadline))
                             .accessibilityHint("The sender may see that you opened this message.")
                     }
@@ -42,7 +44,7 @@ struct MessageBodyView: View {
             }
         }
         .font(.pigeon(.body))
-        .lineSpacing(4)
+        .lineSpacing(5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .task(id: [loadImages, failed]) {

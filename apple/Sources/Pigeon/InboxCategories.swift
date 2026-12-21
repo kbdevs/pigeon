@@ -16,26 +16,26 @@ struct InboxCategories: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            controls(compact: false)
-            controls(compact: true)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    controls(compact: false)
+            fullRow
+            // Reserve the same four icon targets regardless of the selected name.
+            HStack(spacing: 0) {
+                ForEach(tabs) { tab in
+                    categoryButton(tab, compact: true)
+                        .frame(width: selection == tab.id ? nil : 44)
                 }
-                .scrollIndicators(.hidden)
-                .onAppear { proxy.scrollTo(selection, anchor: .center) }
-                .onChange(of: selection) { _, value in proxy.scrollTo(value, anchor: .center) }
             }
+            .frame(maxWidth: .infinity)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
     }
 
-    private func controls(compact: Bool) -> some View {
+    private var fullRow: some View {
         FilterRow {
             ForEach(tabs) { category in
-                categoryButton(category, compact: compact).id(category.id)
+                categoryButton(category, compact: false)
             }
         }
     }
@@ -47,7 +47,7 @@ struct InboxCategories: View {
         return Button {
             selection = category.id
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: compact ? 4 : 6) {
                 Image(systemName: symbol(for: category.id))
                     .font(.body)
                     .overlay(alignment: .topTrailing) {
@@ -55,9 +55,13 @@ struct InboxCategories: View {
                             Circle().fill(Color.white).frame(width: 5, height: 5).offset(x: 5, y: -2)
                         }
                     }
-                if !compact || isSelected { Text(category.name) }
+                if !compact || isSelected {
+                    Text(category.name).lineLimit(1).minimumScaleFactor(0.76)
+                }
                 if unread > 0 && (isSelected || !compact) {
                     Text(unread.formatted())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .font(.pigeon(.caption, weight: .semibold))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
@@ -66,9 +70,9 @@ struct InboxCategories: View {
             }
             .font(.pigeon(.subheadline, weight: isSelected ? .semibold : .medium))
             .foregroundStyle(isSelected ? Color.white : Color(white: 0.68))
-            .padding(.horizontal, compact ? 10 : 11)
+            .padding(.horizontal, compact ? 6 : 11)
             .padding(.vertical, 8)
-            .fixedSize(horizontal: true, vertical: false)
+            .fixedSize(horizontal: !compact, vertical: false)
             .frame(minWidth: 44, maxWidth: .infinity, minHeight: 38)
             .background(isSelected ? Color(white: 0.22) : .clear, in: Capsule())
             .frame(minHeight: 44)
@@ -82,8 +86,7 @@ struct InboxCategories: View {
     }
 }
 
-// Preserve the label's natural width and share the remaining space between
-// tap targets. The row reports its minimum width so ViewThatFits can adapt.
+// Only show all labels when their natural widths fit.
 private struct FilterRow: Layout {
     private let spacing: CGFloat = 4
 

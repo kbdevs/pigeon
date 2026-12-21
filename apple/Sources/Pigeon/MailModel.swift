@@ -4,14 +4,52 @@ import CryptoKit
 import Observation
 
 enum MessageAction {
-    case archive, trash, read(Bool)
+    case archive, trash, read(Bool), star(Bool)
 
     var command: Any {
         switch self {
         case .archive: "Archive"
         case .trash: "Trash"
         case .read(let value): ["Read": value]
+        case .star(let value): ["Star": value]
         }
+    }
+}
+
+extension ViewData {
+    mutating func apply(_ action: MessageAction, to key: MailKey, starredOnly: Bool) {
+        guard let index = rows?.firstIndex(where: {
+            if case let .thread(row) = $0 { return row.key == key }
+            return false
+        }), case var .thread(row) = rows?[index] else { return }
+        let before = row.facts?.unread == true
+        var remove = false
+        switch action {
+        case .read(let read): row.facts?.unread = !read
+        case .star(let star):
+            row.facts?.starred = star
+            remove = starredOnly && !star
+        case .archive, .trash: remove = true
+        }
+        if remove {
+            rows?.remove(at: index)
+            // Pigeon uses an offset into the current result set.
+            if let next, let offset = Int(next) { self.next = String(max(0, offset - 1)) }
+        } else {
+            rows?[index] = .thread(row)
+        }
+        let after = !remove && row.facts?.unread == true
+        guard before != after, var tabs else { return }
+        for i in tabs.indices where tabs[i].id == "all" || tabs[i].id == (row.facts?.category?.lowercased() ?? activeTab) {
+            tabs[i].unread = max(0, (tabs[i].unread ?? 0) + (after ? 1 : -1))
+        }
+        self.tabs = tabs
+    }
+
+    mutating func appendPage(_ page: ViewData) {
+        var seen = Set((rows ?? []).map(\.id))
+        rows = (rows ?? []) + (page.rows ?? []).filter { seen.insert($0.id).inserted }
+        next = page.next == next || page.rows?.isEmpty != false ? nil : page.next
     }
 }
 
@@ -78,7 +116,8 @@ final class ComposeDraft: Identifiable {
         saved = nil
     }
 
-    func save(using write: @escaping @MainActor (DraftData, Fields) async throws -> SaveDraftResponse) async -> Bool {
+    func save(using write: @escaping @MainActor (DraftData, Fields) async throws -> SaveDraftResponse,
+              accounts: [AccountEntry] = []) async -> Bool {
         let requestedAction = action
         while let saving {
             guard await saving.value else { return false }
@@ -93,8 +132,9 @@ final class ComposeDraft: Identifiable {
             do {
                 let response = try await write(data, submitted)
                 guard let draft = response.draft ?? response.savedCopy?.draft,
-                      draft.account == data.account, let fields = draft.fields,
-                      draft.id == data.id || draft.id == response.savedCopy?.draft?.id else {
+                      let fields = draft.fields,
+                      draft.id == data.id || draft.id == response.savedCopy?.draft?.id,
+                      Self.savedAccountIsValid(draft.account, for: data, from: submitted.from, in: accounts) else {
                     throw MailClientError.invalidResponse
                 }
                 data = draft
@@ -120,17 +160,49 @@ final class ComposeDraft: Identifiable {
         saving = task
         return await task.value
     }
+
+    static func sendableOwner(of address: String, in accounts: [AccountEntry]) -> String? {
+        let owners = accounts.compactMap { account -> String? in
+            guard account.rights?.canSend == true,
+                  account.identities?.contains(where: {
+                      $0.verified && $0.address.caseInsensitiveCompare(address) == .orderedSame
+                  }) == true else { return nil }
+            return account.info?.id
+        }
+        return owners.count == 1 ? owners[0] : nil
+    }
+
+    private static func savedAccountIsValid(_ savedAccount: String, for data: DraftData,
+                                            from address: String, in accounts: [AccountEntry]) -> Bool {
+        guard data.mode == "New", let owner = sendableOwner(of: address, in: accounts) else {
+            return savedAccount == data.account
+        }
+        return savedAccount == owner
+    }
 }
 
 @Observable
 @MainActor
 final class MailModel {
+    private var groups = UserDefaults.standard.dictionary(forKey: "mailboxGroups") as? [String: String] ?? [:]
+
+    func group(for account: AccountEntry) -> MailboxGroup {
+        groups[account.id].flatMap(MailboxGroup.init(rawValue:)) ?? MailboxGroup.suggested(for: account.address)
+    }
+
+    func setGroup(_ group: MailboxGroup, for account: AccountEntry) {
+        groups[account.id] = group.rawValue
+        UserDefaults.standard.set(groups, forKey: "mailboxGroups")
+    }
+
     var enteringCredentials = false
     private(set) var screen: AppScreen = .loading
     private(set) var serverAddress: String
     private(set) var serverInfo: ServerInfo?
     private(set) var directory: DirectoryData?
     private var mailboxData: ViewData?
+    private var pendingActions: [MailKey: [MessageAction]] = [:]
+    @ObservationIgnored private var actionTasks: [MailKey: Task<Bool, Never>] = [:]
     private var searchResults: ViewData?
     private var searchTask: Task<Void, Never>?
     private(set) var searchFailure: MailSearchFailure?
@@ -174,7 +246,16 @@ final class MailModel {
     var showingSearch: Bool { searchText.nonEmpty != nil }
     var listIsLoading: Bool { showingSearch ? searchTask != nil : isLoading }
     // The list and the reader use the same order, including results from other inboxes.
-    var viewData: ViewData? { showingSearch ? searchResults : mailboxData }
+    var clock: ViewClock? { mailboxData?.clock }
+    var viewData: ViewData? {
+        var data = showingSearch ? searchResults : mailboxData
+        for (key, actions) in pendingActions {
+            for action in actions {
+                data?.apply(action, to: key, starredOnly: !showingSearch && scope == "@starred")
+            }
+        }
+        return data
+    }
 
     func start() async {
         guard !didStart else { return }
@@ -330,6 +411,8 @@ final class MailModel {
         scope = "@inboxes"
         tab = nil
         revision = 0
+        pendingActions = [:]
+        actionTasks = [:]
         isLoading = false
         loadingReader = false
         readerError = ""
@@ -348,7 +431,7 @@ final class MailModel {
     }
 
     func refresh(force: Bool = false) async {
-        guard screen == .mail, let client, !isRefreshing else { return }
+        guard screen == .mail, let client, !isRefreshing, !isLoading || force else { return }
         isRefreshing = true
         defer { isRefreshing = false }
         do {
@@ -480,7 +563,7 @@ final class MailModel {
             if let pageRevision = response.reader?.page?.revision { revision = max(revision, pageRevision) }
             loadingReader = false
             if response.reader?.page?.messages?.contains(where: { $0.header?.unread == true }) == true {
-                await submitMail(key: key, action: ["Read": true], opened: true, reloadList: true)
+                await submitMail(key: key, action: .read(true), opened: true)
             }
         } catch {
             guard self.client === client, generation == readerGeneration else { return }
@@ -507,12 +590,12 @@ final class MailModel {
     }
 
     func toggleStar(_ key: MailKey, currentValue: Bool) async {
-        await submitMail(key: key, action: ["Star": !currentValue], reloadList: true)
+        await submitMail(key: key, action: .star(!currentValue))
     }
 
     @discardableResult
     func applyAction(_ action: MessageAction, to key: MailKey) async -> Bool {
-        await submitMail(key: key, action: action.command, reloadList: true)
+        await submitMail(key: key, action: action)
     }
 
     private func beginDraft(account: String, mode: String, parent: String?) async throws -> DraftData {
@@ -557,13 +640,13 @@ final class MailModel {
     }
 
     private func save(_ draft: ComposeDraft) async -> Bool {
-        await draft.save { data, fields in
+        await draft.save(using: { data, fields in
             guard self.compose === draft else { throw CancellationError() }
             let payload = self.savePayload(for: data, fields: fields)
             return try await self.withClient {
                 try await $0.command(["SaveDraft": payload], as: SaveDraftResponse.self)
             }
-        }
+        }, accounts: accounts)
     }
 
     func saveCompose(_ draft: ComposeDraft, automatically: Bool = false) async {
@@ -585,7 +668,10 @@ final class MailModel {
     func finishCompose(_ draft: ComposeDraft, action: ComposeDraft.Action) async {
         guard let client, compose === draft, draft.action == nil else { return }
         if action == .send {
-            guard accounts.first(where: { $0.info?.id == draft.data.account })?.rights?.canSend == true else {
+            let account = draft.data.mode == "New"
+                ? ComposeDraft.sendableOwner(of: draft.fields.from, in: accounts) ?? draft.data.account
+                : draft.data.account
+            guard accounts.first(where: { $0.info?.id == account })?.rights?.canSend == true else {
                 draft.error = "Set up sending for this account, then try again."
                 return
             }
@@ -659,7 +745,12 @@ final class MailModel {
         case "@starred": return "Starred"
         case "@drafts": return "Drafts"
         default:
-            if let box = directory?.boxes?.first(where: { $0.id == scope }) { return box.title }
+            if let box = directory?.boxes?.first(where: { $0.id == scope }) {
+                if box.role == "inbox", let account = accounts.first(where: { $0.id == box.account }) {
+                    return account.address.nonEmpty ?? box.title
+                }
+                return box.title
+            }
             if let box = directory?.unified?.first(where: { $0.id == scope }) { return box.title }
             return mailboxData?.title ?? "Mail"
         }
@@ -705,17 +796,25 @@ final class MailModel {
             self.interruptedDraft = nil
         }
         guard generation == viewGeneration else { return }
-        let viewResponse = try await client.command(viewCommand(after: nil), as: ViewResponse.self)
+        // A periodic refresh must not replace a long, scrolled inbox with only page one.
+        let target = max(40, mailboxData?.rows?.count ?? 0)
+        var view = try await client.command(viewCommand(after: nil, limit: min(target, 100)), as: ViewResponse.self).view
+        while let cursor = view?.next, (view?.rows?.count ?? 0) < target {
+            guard self.client === client, generation == viewGeneration else { return }
+            let page = try await client.command(viewCommand(after: cursor, limit: min(100, target - (view?.rows?.count ?? 0))), as: ViewResponse.self)
+            guard let more = page.view else { throw MailClientError.invalidResponse }
+            view?.appendPage(more)
+        }
         let draftsResponse = try await client.command(
             ["DraftRows": ["account": NSNull(), "limit": 200]],
             as: DraftRowsResponse.self
         )
         guard self.client === client, generation == viewGeneration else { return }
-        mailboxData = viewResponse.view
+        mailboxData = view
         draftRows = draftsResponse.rows ?? []
         if let directoryRevision = directoryResponse.directory?.revision { revision = max(revision, directoryRevision) }
-        if let viewRevision = viewResponse.view?.revision { revision = max(revision, viewRevision) }
-        tab = viewResponse.view?.activeTab
+        if let viewRevision = view?.revision { revision = max(revision, viewRevision) }
+        tab = view?.activeTab
         errorMessage = ""
     }
 
@@ -732,8 +831,7 @@ final class MailModel {
             if let incomingRevision = incoming.revision { revision = max(revision, incomingRevision) }
             if cursor == nil { tab = incoming.activeTab }
             if cursor != nil, var current = mailboxData {
-                current.rows = (current.rows ?? []) + (incoming.rows ?? [])
-                current.next = incoming.next
+                current.appendPage(incoming)
                 mailboxData = current
             } else {
                 mailboxData = incoming
@@ -758,7 +856,7 @@ final class MailModel {
         }
     }
 
-    private func viewCommand(after cursor: String?) -> [String: Any] {
+    private func viewCommand(after cursor: String?, limit: Int = 40) -> [String: Any] {
         let routeScope: Any
         switch scope {
         case "@inboxes": routeScope = "Inboxes"
@@ -771,33 +869,50 @@ final class MailModel {
                 "route": ["scope": routeScope, "stack": NSNull(), "all": false, "tab": tab as Any? ?? NSNull(), "more": false, "open": []],
                 "epoch": viewEpoch,
                 "after": cursor as Any? ?? NSNull(),
-                "limit": 40,
+                "limit": limit,
                 "at_revision": NSNull(),
             ],
         ]
     }
 
     @discardableResult
-    private func submitMail(key: MailKey, action: Any, opened: Bool = false, reloadList: Bool) async -> Bool {
+    private func submitMail(key: MailKey, action: MessageAction, opened: Bool = false) async -> Bool {
         guard let client else { return false }
-        var payload: [String: Any] = [
-            "key": ["account": key.account, "id": key.id],
-            "scope": scope,
-            "revision": revision,
-            "action": action,
-        ]
-        if opened { payload["opened"] = true }
-        do {
-            let answer = try await client.command(["SubmitMail": payload], as: MailActionResult.self)
+        let previous = actionTasks[key]
+        let originalScope = scope
+        pendingActions[key, default: []].append(action)
+        let task = Task { @MainActor in
+            _ = await previous?.value
             guard self.client === client else { return false }
-            if answer.changed { revision += 1 }
-            if reloadList { await refresh() }
-            return true
-        } catch {
-            guard self.client === client else { return false }
-            handle(error)
-            return false
+            defer {
+                if self.client === client {
+                    pendingActions[key]?.removeFirst()
+                    if pendingActions[key]?.isEmpty == true {
+                        pendingActions[key] = nil
+                        actionTasks[key] = nil
+                    }
+                }
+            }
+            var payload: [String: Any] = [
+                "key": ["account": key.account, "id": key.id],
+                "scope": originalScope, "revision": revision, "action": action.command,
+            ]
+            if opened { payload["opened"] = true }
+            do {
+                let answer = try await client.command(["SubmitMail": payload], as: MailActionResult.self)
+                guard self.client === client else { return false }
+                if answer.changed { revision += 1 }
+                mailboxData?.apply(action, to: key, starredOnly: scope == "@starred")
+                searchResults?.apply(action, to: key, starredOnly: false)
+                return true
+            } catch {
+                guard self.client === client else { return false }
+                handle(error)
+                return false
+            }
         }
+        actionTasks[key] = task
+        return await task.value
     }
 
     private func savePayload(for data: DraftData, fields: ComposeDraft.Fields) -> [String: Any] {

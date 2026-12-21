@@ -122,6 +122,7 @@ export class MailStore {
     this.busy = busy
     this.env = env
     this.index = index
+    this.accountLocks = index.accountLocks ??= new Map()
   }
   static init(sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS vault(kind TEXT, id TEXT, box TEXT NOT NULL, PRIMARY KEY(kind,id))")
@@ -137,6 +138,18 @@ export class MailStore {
   }
   bump() { this.sql.exec("UPDATE mailbox_revision SET value=value+1") }
   get revision() { return this.sql.exec("SELECT value FROM mailbox_revision").one().value }
+  async withAccount(id, task) {
+    const previous = this.accountLocks.get(id)
+    let release
+    const current = new Promise(resolve => { release = resolve })
+    this.accountLocks.set(id, current)
+    if (previous) await previous
+    try { return await task() }
+    finally {
+      release()
+      if (this.accountLocks.get(id) === current) this.accountLocks.delete(id)
+    }
+  }
   async get(kind, id) {
     if (typeof id !== "string") return
     const row = this.sql.exec("SELECT box FROM vault WHERE kind=? AND id=?", kind, id).toArray()[0]
@@ -277,7 +290,15 @@ export class MailStore {
     writes.push(["body", id, await this.pack("body", id, content)])
     return content
   }
-  async sync(a) {
+  sync(a) {
+    // A second device can request the same sync while the first is in flight.
+    const syncing = this.index.syncing ??= new Map()
+    if (syncing.has(a.id)) return syncing.get(a.id)
+    const task = this.withAccount(a.id, () => this.syncAccount(a)).finally(() => syncing.delete(a.id))
+    syncing.set(a.id, task)
+    return task
+  }
+  async syncAccount(a) {
     if (this.index.batch?.account === a.id) await this.index.batch.finished
     if (this.busy.has(a.id)) return
     this.busy.add(a.id)
@@ -489,19 +510,22 @@ export class MailStore {
     return { ReaderWithBodies: { page: { earlier: null, failure: null, failed: 0, ready: 1, total: 1,
       key: { account, id }, title: subject, revision: this.revision, messages: [message] }, bodies: html ? [[id, rich]] : [] } }
   }
-  async change({ key, action }) {
-    if (this.index.batch?.account === key.account) await this.index.batch.finished
-    const row = await this.get("message", key.id)
-    if (!row || row.account !== key.account) return missing()
+  change(input) { return this.withAccount(input.key.account, () => this.changeAccount(input)) }
+  async changeAccount({ key, action }) {
     const changes = {}
     if (typeof action?.Read === "boolean") changes.unseen = !action.Read
     else if (typeof action?.Star === "boolean") changes.starred = action.Star
     else if (action === "Archive") changes.archive = true
     else if (action === "Trash") changes.trash = true
     else return fault("This action isn’t available.")
-    if (this.busy.has(row.account)) return fault("Mail is syncing. Try again in a moment.")
-    this.busy.add(row.account)
+    // Reserve the account before the asynchronous read, so a history batch
+    // cannot start between the row lookup and the provider update.
+    if (this.index.batch?.account === key.account) await this.index.batch.finished
+    if (this.busy.has(key.account)) return fault("Mail is syncing. Try again in a moment.")
+    this.busy.add(key.account)
     try {
+      const row = await this.get("message", key.id)
+      if (!row || row.account !== key.account) return missing()
       const a = await this.get("account", row.account)
       if (a.provider === "outlook") await updateOutlookFlags(await this.accessToken(a.id), row.uid, changes)
       else await updateFlags(connection(a, a.password), row.validity, row.uid, changes)
@@ -510,7 +534,7 @@ export class MailStore {
       this.bump()
       return { Action: 0 }
     } catch { return fault("The provider couldn’t update this message. Refresh and try again.") }
-    finally { this.busy.delete(row.account) }
+    finally { this.busy.delete(key.account) }
   }
   async begin({ mode, account, parent }) {
     const row = await this.get("account", account)
@@ -576,8 +600,11 @@ export class MailStore {
             (f.track_opens !== undefined && typeof f.track_opens !== "boolean"))
           return fault("Check the recipients and sender.")
         if (arg.from != null && arg.from !== d.from) {
-          const account = await this.get("account", d.account)
-          if (!account || !senders(account).includes(arg.from)) return fault("Choose a sender for this account.")
+          // Move the same draft and its revision together. Replies keep their source mailbox.
+          const account = (await this.all("account")).find(a => senders(a).includes(arg.from))
+          if (!account || (d.account !== account.id && (d.mode !== "New" || d.thread || d.attachments?.length)))
+            return fault("Choose a sender for this account.")
+          d.account = account.id
           d.from = arg.from
         }
         d.fields = { to: f.to, cc: f.cc, bcc: f.bcc, subject: f.subject, body: f.body }

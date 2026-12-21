@@ -80,7 +80,6 @@ struct MailHTML {
             // WebKit treats a style element as raw text. Never allow markup to close it.
             if let text = node.pointee.children?.pointee.content {
                 markup += "<style>" + String(cString: text).replacingOccurrences(of: "<", with: "\\3c ") + "</style>"
-                hasLayout = true
             }
             return
         }
@@ -124,7 +123,10 @@ struct MailHTML {
                 extra = " href=\"pigeon-link:\(links.count)\""
                 links.append(url)
             }
-            if !style.isEmpty || tag == "table" || tag == "font" || xmlHasProp(node, "bgcolor") != nil {
+            // Outlook and Gmail put font styles on ordinary letters. Only use
+            // WebKit for messages that need a designed layout or real images.
+            if tag == "table" || tag == "center" || style.contains(/(?i)(?:^|;)\s*(?:background-image|max-width|display\s*:\s*(?:flex|grid))\b/) ||
+                (tag == "a" && style.contains(/(?i)background|border-radius/)) {
                 hasLayout = true
             }
             markup += "<" + tag + extra

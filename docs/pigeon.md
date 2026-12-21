@@ -3,7 +3,7 @@
 ## Sign in and add an account
 
 1. Open [Pigeon](https://pigeon.karstenpalmer.com) or the Apple app. Select **Sign in with passkey**. Use the same synced passkey on all devices.
-2. Select **Add account** in the empty inbox. For another account, use Settings on the web or the person with a plus sign in the app.
+2. Select **Add account** in the empty inbox. For another account, choose **Settings → Add account**. On iPhone or Mac, open Settings from the three-dot menu.
 3. Enter the mailbox address and select Google, iCloud, Yahoo, Fastmail, AOL or Zoho. For Google Workspace, choose Google.
 4. Use your provider’s link to create an app password. Enter it in Pigeon and select **Add** or **Add account**. Your provider must permit IMAP and SMTP access. For an iCloud custom address that shares an inbox, enter the address as an alias on the iCloud account.
 
@@ -28,6 +28,10 @@ Your passkey provider and browser must support the WebAuthn PRF extension. This 
 On the web, use J and K to move, Return to open, R to reply, A to reply to all, F to forward, S to star, U to change read status and E to archive. Letter shortcuts are off while you type. Press ⌘Enter or Ctrl+Enter to send a draft.
 
 ## What syncs
+
+On iPhone and Mac, **Settings → Mailbox groups** lets you move accounts between Personal, Work and School. Each device saves its own groups. Select an address to open that inbox or select **Inbox** to see mail from all accounts. Scroll down to load older mail.
+
+For a new message, select **From** to change the sending account. Pigeon keeps the same draft when you switch. Replies and forwarded messages use the original account. **Discard Draft** removes the saved draft from all devices immediately.
 
 The Worker checks mail when a signed-in client requests the mailbox directory. Open clients refresh about once a minute. Automatic checks cover up to three accounts at a time, starting with the oldest check. **Check mail** requests all accounts. No Mac service or private tunnel is required.
 
@@ -70,13 +74,13 @@ The Worker keeps the request state, aggregate progress counts, update time and a
 
 ## Test recordings on iPhone
 
-The Debug and internal TestFlight builds include [Debuggah](https://github.com/kbdevs/debuggah). After sign-in, open **Account → Settings → Open Debuggah**, shake the phone or hold two fingers on the app for about a second. Select **Start recording** and approve the iOS prompts. Tap the timer to stop. Open Debuggah again to replay, share or delete a recording.
+The Debug and internal TestFlight builds include [Debuggah](https://github.com/kbdevs/debuggah). After sign-in, open **More → Settings → Open Debuggah**, shake the phone or hold two fingers on the app for about a second. Select **Start recording** and approve the iOS prompts. Tap the timer to stop. Open Debuggah again to replay, share or delete a recording.
 
 Use sample mail. A recording can contain everything visible on screen and nearby voices. The app keeps these videos on the phone, separate from the encrypted mail database. **Live review on Mac** is off by default. Enabling it lets a paired Mac copy clips for that take. Sign-in and account credential entry disable the recorder.
 
 ## Images and open tracking
 
-Pigeon keeps the sender’s colors, tables and buttons in formatted mail. It blocks scripts and remote pictures by default. **Load images** lets this message request pictures over HTTPS. The sender may learn that you opened the message. On iPhone or Mac, choose **Message options → Show plain text** to switch to the text version.
+Pigeon blocks scripts. On iPhone and Mac, the reader loads remote images over HTTPS by default. A sender may learn that you opened a message. Turn off **Settings → Load remote images** to load pictures only when you choose **Load images**. The web reader asks before loading remote pictures. On iPhone or Mac, choose **Message options → Show plain text** to switch to the text version.
 
 Embedded PNG, JPEG, GIF and WebP pictures up to 256 KiB each can appear without a network request to the sender. Messages synced before Pigeon saved the picture IDs can still show those pictures as attachments.
 

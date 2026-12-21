@@ -98,10 +98,11 @@ struct MailKey: Codable, Hashable, Sendable {
 struct ThreadFacts: Decodable {
     let subject: String?
     let date: Double?
-    let unread: Bool?
-    let starred: Bool?
+    var unread: Bool?
+    var starred: Bool?
     let attachment: Bool?
     let messages: Int?
+    let category: String?
     let sender: String?
     let senderAddress: String?
     let senderIcon: String?
@@ -114,7 +115,7 @@ struct ThreadFacts: Decodable {
         case starred
         case attachment
         case messages
-        case sender
+        case category, sender
         case senderAddress = "sender_address"
         case senderIcon = "sender_icon"
         case preview
@@ -123,7 +124,7 @@ struct ThreadFacts: Decodable {
 
 struct ThreadRow: Decodable, Identifiable {
     let key: MailKey
-    let facts: ThreadFacts?
+    var facts: ThreadFacts?
     let participants: String?
 
     var id: String { "\(key.account)\u{1f}\(key.id)" }
@@ -170,7 +171,7 @@ struct ViewData: Decodable {
     var next: String?
     let revision: Int?
     let count: CountPair?
-    let tabs: [ViewTab]?
+    var tabs: [ViewTab]?
     let activeTab: String?
     let title: String?
     let clock: ViewClock?
@@ -190,7 +191,7 @@ struct ViewData: Decodable {
 struct ViewTab: Decodable, Identifiable {
     let id: String
     let name: String
-    let unread: Int?
+    var unread: Int?
 }
 
 struct MailAddress: Decodable {

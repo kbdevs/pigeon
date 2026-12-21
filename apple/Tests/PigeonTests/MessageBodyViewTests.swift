@@ -78,7 +78,7 @@ struct MailHTMLTests {
     }
 
     @Test
-    func imagesRequireMessageConsentAndActiveContentIsRemoved() async throws {
+    func imagePreferenceAndActiveContentFiltering() async throws {
         let html = #"""
         <meta http-equiv="refresh" content="0;url=https://example.test">
         <script>bad()</script><iframe src="https://example.test"></iframe>
@@ -102,6 +102,22 @@ struct MailHTMLTests {
         for invalid in ["bad()", "<iframe", "srcset", "hit.gif", "insecure", "svg+xml", "refresh", "<form"] {
             #expect(!shown.markup.contains(invalid))
         }
+    }
+
+    @Test
+    func styledLettersUseNativeTextWithoutLosingQuotesOrLinks() async throws {
+        let html = """
+        <html><head><style>p.MsoNormal { color: black; }</style></head>
+        <body bgcolor="white"><p class="MsoNormal"><span style="font: 11pt Calibri">Hello!</span></p>
+        <p>Read <a href="https://example.test/notes">the notes</a></p>
+        <blockquote><font face="Arial">Earlier reply</font></blockquote></body></html>
+        """
+        #expect(await MailHTML.parse(html, loadImages: true) == nil)
+        let body = await MailBody.render(html: html, plain: "")
+        #expect(String(body.text.characters) == "Hello!\n\nRead the notes\n\nEarlier reply")
+        #expect(body.destination(for: URL(string: "pigeon-link:0")!)?.path == "/notes")
+        let message = try #require(await MailHTML.parse(#"<a href="https://example.test" style="background:#000;color:white">Get ticket</a>"#))
+        #expect(message.markup.contains("Get ticket"))
     }
 
     @Test

@@ -113,7 +113,7 @@ struct ReaderScreen: View {
     }
 
     private var conversation: some View {
-        LazyVStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 20) {
             Text(reader?.page?.title?.nonEmpty ?? "(No subject)")
                 .font(.pigeon(.title2, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
@@ -121,7 +121,7 @@ struct ReaderScreen: View {
                 .accessibilityAddTraits(.isHeader)
             ForEach(messages) { message in
                 if message.id != messages.first?.id { Divider() }
-                HStack {
+                HStack(alignment: .top) {
                     SenderHeader(model: model, header: message.header,
                                  account: account?.address.nonEmpty, clock: model.viewData?.clock)
                     if messages.count > 1, let id = message.header?.id {
@@ -135,6 +135,7 @@ struct ReaderScreen: View {
                         .disabled(!canReply)
                     }
                 }
+                Divider()
                 MessageBodyView(
                     html: plainText ? nil : reader?.bodies[message.id]?.html,
                     plain: message.text?.nonEmpty ?? message.header?.text?.nonEmpty ?? message.header?.preview ?? ""
@@ -263,27 +264,53 @@ private struct SenderHeader: View {
             .buttonStyle(.plain)
             .accessibilityHint(expanded ? "Hide message details" : "Show message details")
             if expanded {
-                Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 8) {
-                    detail("From", header?.from?.displayName)
-                    detail("To", header?.to?.map(\.displayName).joined(separator: ", ").nonEmpty)
-                    detail("Cc", header?.cc?.map(\.displayName).joined(separator: ", ").nonEmpty)
+                VStack(alignment: .leading, spacing: 12) {
+                    contacts("From", header?.from.map { [$0] } ?? [])
+                    contacts("To", header?.to ?? [])
+                    contacts("Cc", header?.cc ?? [])
                     if let date = header?.date, date > 0 {
-                        detail("Date", Date(timeIntervalSince1970: date / 1000).formatted(date: .long, time: .shortened))
+                        detail("Date") {
+                            Text(Date(timeIntervalSince1970: date / 1000).formatted(date: .long, time: .shortened))
+                        }
                     }
-                    detail("Account", account)
                 }
                 .font(.pigeon(.subheadline))
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func contacts(_ label: String, _ addresses: [MailAddress]) -> some View {
+        if !addresses.isEmpty {
+            detail(label) {
+                ForEach(addresses.indices, id: \.self) { index in
+                    let contact = addresses[index]
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let name = contact.name?.nonEmpty, name != contact.address {
+                            Text(name)
+                        }
+                        if let address = contact.address?.nonEmpty {
+                            Text(verbatim: address).foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
         }
     }
 
-    @ViewBuilder private func detail(_ label: String, _ value: String?) -> some View {
-        if let value {
-            GridRow {
-                Text(label).foregroundStyle(.secondary)
-                Text(value).fixedSize(horizontal: false, vertical: true)
-            }
+    private func detail<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+        return layout {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .frame(width: typeSize.isAccessibilitySize ? nil : 48, alignment: .leading)
+            VStack(alignment: .leading, spacing: 8) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

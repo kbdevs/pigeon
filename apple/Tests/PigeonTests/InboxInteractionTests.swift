@@ -1,0 +1,47 @@
+import Foundation
+import Testing
+@testable import Pigeon
+
+struct InboxInteractionTests {
+    private let key = MailKey(account: "one", id: "a")
+    private func view() throws -> ViewData {
+        let json = #"""
+        {"rows":[{"Thread":{"key":{"account":"one","id":"a"},"facts":{"unread":true,"starred":false,"category":"Transactions"}}}],
+         "next":"40","active_tab":"all","tabs":[
+         {"id":"primary","name":"Primary","unread":3},
+         {"id":"transactions","name":"Transactions","unread":1010},
+         {"id":"all","name":"All Mail","unread":1013}]}
+        """#
+        return try JSONDecoder().decode(ViewData.self, from: Data(json.utf8))
+    }
+
+    @Test func readingChangesOnlyItsCategoryAndAllMail() throws {
+        var page = try view()
+        page.apply(.read(true), to: key, starredOnly: false)
+        page.apply(.read(true), to: key, starredOnly: false)
+        #expect(page.tabs?.compactMap(\.unread) == [3, 1009, 1012])
+        page.apply(.star(true), to: key, starredOnly: false)
+        guard case let .thread(row) = page.rows?.first else { Issue.record("Missing row"); return }
+        #expect(row.facts?.unread == false && row.facts?.starred == true)
+        page.apply(.read(false), to: key, starredOnly: false)
+        #expect(page.tabs?.compactMap(\.unread) == [3, 1010, 1013])
+    }
+
+    @Test func removingRowsPreservesOffsetAndDuplicatePagesStop() throws {
+        var page = try view()
+        page.apply(.archive, to: key, starredOnly: false)
+        #expect(page.rows?.isEmpty == true && page.next == "39")
+        page = try view()
+        page.appendPage(try view())
+        #expect(page.rows?.count == 1 && page.next == nil)
+        page.apply(.star(false), to: key, starredOnly: true)
+        #expect(page.rows?.isEmpty == true)
+    }
+
+    @Test func suggestedGroups() {
+        #expect(MailboxGroup.suggested(for: "person@outlook.com") == .personal)
+        #expect(MailboxGroup.suggested(for: "name@office.example") == .work)
+        #expect(MailboxGroup.suggested(for: "student@college.edu") == .school)
+        #expect(MailboxGroup.suggested(for: "012345@district.org") == .school)
+    }
+}
