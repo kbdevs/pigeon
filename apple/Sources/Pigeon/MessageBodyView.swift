@@ -5,10 +5,27 @@ struct MessageBodyView: View {
     let html: String?
     let plain: String
     @State private var rendered: MailBody?
+    @State private var formatted: MailHTML?
+    @State private var loadImages = false
+    @State private var failed = false
+    @State private var height: CGFloat = 1
 
     var body: some View {
         Group {
-            if let rendered {
+            if let formatted, !failed {
+                VStack(alignment: .leading, spacing: 10) {
+                    if formatted.hasRemoteImages && !loadImages {
+                        Button("Load images", systemImage: "photo") { loadImages = true }
+                            .font(.pigeon(.subheadline))
+                            .accessibilityHint("The sender may see that you opened this message.")
+                    }
+                    HTMLMessageView(message: formatted, height: $height, failed: $failed)
+                        .id(formatted.loadImages)
+                        .frame(height: height)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay { if height == 1 { ProgressView() } }
+                }
+            } else if let rendered {
                 if rendered.text.characters.isEmpty {
                     Text("No readable text in this message.").foregroundStyle(.secondary)
                 } else {
@@ -28,16 +45,20 @@ struct MessageBodyView: View {
         .lineSpacing(4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .task(id: [html, plain]) {
-            let result = await MailBody.render(html: html, plain: plain)
-            guard !Task.isCancelled else { return }
-            rendered = result
+        .task(id: [loadImages, failed]) {
+            if let html, !failed, let message = await MailHTML.parse(html, loadImages: loadImages) {
+                guard !Task.isCancelled else { return }
+                formatted = message
+            } else {
+                let result = await MailBody.render(html: html, plain: plain)
+                guard !Task.isCancelled else { return }
+                rendered = result
+            }
         }
     }
 }
 
-// Parse mail as data. No browser, document importer, stylesheets or image loaders
-// see the original HTML. Only a link activation can resolve a destination.
+// Native text for simple mail and for messages WebKit cannot display.
 struct MailBody {
     private(set) var text = AttributedString()
     private var links: [URL] = []
@@ -60,7 +81,7 @@ struct MailBody {
         return links[index]
     }
 
-    private static func webURL(_ raw: String) -> URL? {
+    static func webURL(_ raw: String) -> URL? {
         guard raw.utf8.count <= 8192, !raw.contains("\\"),
               let url = URL(string: raw, encodingInvalidCharacters: false),
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
@@ -109,11 +130,12 @@ struct MailBody {
         text.append(AttributedString(source[cursor...], attributes: style))
     }
 
+    static let parserOptions = Int32(HTML_PARSE_NONET.rawValue | HTML_PARSE_NODEFDTD.rawValue | HTML_PARSE_NOERROR.rawValue
+        | HTML_PARSE_NOWARNING.rawValue | HTML_PARSE_IGNORE_ENC.rawValue)
+
     private mutating func readHTML(_ html: String) {
-        let options = HTML_PARSE_NONET.rawValue | HTML_PARSE_NODEFDTD.rawValue | HTML_PARSE_NOERROR.rawValue
-            | HTML_PARSE_NOWARNING.rawValue | HTML_PARSE_IGNORE_ENC.rawValue
         guard let length = Int32(exactly: html.utf8.count),
-              let document = htmlReadMemory(html, length, nil, "UTF-8", Int32(options)) else { return }
+              let document = htmlReadMemory(html, length, nil, "UTF-8", Self.parserOptions) else { return }
         defer { xmlFreeDoc(document) }
         if let root = xmlDocGetRootElement(document) {
             visit(root, style: AttributeContainer(), pre: false)

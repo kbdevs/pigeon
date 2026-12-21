@@ -4,6 +4,83 @@ export interface SanitizeResult {
   fragment: DocumentFragment
   blockedImages: number
   trackersRemoved: number
+  remoteImages: Map<HTMLImageElement, string>
+  styles: string[]
+  body: HTMLElement
+  designed: boolean
+}
+
+// Keep the inbox policy in place. Only an explicit click uses the separate,
+// empty document whose own policy permits HTTPS images.
+export const emailFrameDocument = `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer"></head><body></body></html>`
+
+export function renderHtmlFrame(clean: SanitizeResult, loadImages: boolean): HTMLIFrameElement {
+  const frame = document.createElement("iframe")
+  frame.className = "msg-html-frame"
+  frame.title = "Email message"
+  frame.setAttribute("sandbox", "allow-same-origin allow-popups allow-popups-to-escape-sandbox")
+  frame.referrerPolicy = "no-referrer"
+  if (loadImages) frame.src = "/mail-images"
+  else frame.srcdoc = emailFrameDocument
+  frame.addEventListener("load", () => {
+    const doc = frame.contentDocument
+    if (!doc?.body) return
+    const body = doc.body
+    const defaults = clean.designed ? "color-scheme: light; background:white; color:#181818" : "color-scheme:dark; color:#eee"
+    const style = doc.createElement("style")
+    style.textContent = `
+      html { ${defaults}; overflow: hidden; -webkit-text-size-adjust: 100% }
+      body { margin: 0; display: flow-root; font: 16px/1.5 system-ui,sans-serif; overflow-wrap: anywhere }
+      img { max-width: 100% !important; height: auto !important }
+      table { max-width: 100% !important; min-width: 0 !important }
+      pre { white-space: pre-wrap }
+      .img-chip { display: inline-flex; align-items: center; gap: 4px; font-size: .85em }
+    `
+    doc.head.appendChild(style)
+    for (const css of clean.styles) {
+      const sheet = doc.createElement("style")
+      sheet.textContent = css
+      doc.head.appendChild(sheet)
+    }
+    for (const name of ["dir", "bgcolor", "style", "class", "lang"]) {
+      const value = clean.body.getAttribute(name)
+      if (value) body.setAttribute(name, name === "style" ? safeInlineStyle(value) : value)
+    }
+    // Move the allowed nodes once. Never parse a sanitized message a second time.
+    body.replaceChildren(clean.fragment)
+    // A click in the email moves keyboard focus into the frame.
+    doc.addEventListener("keydown", event => {
+      if (!event.isTrusted || event.isComposing || event.key === "Enter") return
+      if (!frame.dispatchEvent(new KeyboardEvent("keydown", event))) event.preventDefault()
+    })
+    if (loadImages) {
+      for (const [image, src] of clean.remoteImages) image.src = src
+    }
+    const resize = () => {
+      const width = doc.documentElement.clientWidth
+      if (!width) return
+      body.style.zoom = "1"
+      if (body.scrollWidth > width + 1) {
+        for (const element of body.querySelectorAll<HTMLElement>("table, div, td, img")) {
+          if (element.offsetWidth > width) {
+            element.style.setProperty("min-width", "0", "important")
+            element.style.setProperty("width", "100%", "important")
+          }
+        }
+      }
+      const zoom = Math.min(1, width / Math.max(1, body.scrollWidth))
+      body.style.zoom = String(zoom)
+      const bounds = body.getBoundingClientRect()
+      const height = Math.ceil(Math.max(bounds.bottom, bounds.top + body.scrollHeight * zoom))
+      frame.style.height = `${Math.min(150000, Math.max(1, height))}px`
+    }
+    resize()
+    new ResizeObserver(resize).observe(body)
+    body.addEventListener("load", resize, true)
+  }, { once: true })
+  return frame
 }
 
 const ALLOWED_TAGS = new Set([
@@ -12,7 +89,7 @@ const ALLOWED_TAGS = new Set([
   "strong", "b", "em", "i", "u", "s", "del", "ins",
   "sub", "sup", "small", "mark", "code", "pre", "blockquote",
   "ul", "ol", "li", "dl", "dt", "dd",
-  "a", "img",
+  "a", "img", "font", "section", "header", "main", "footer", "article",
   "table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption",
   "figure", "figcaption", "abbr", "cite", "q", "address", "center",
 ])
@@ -38,6 +115,7 @@ function safeHref(raw: string | null): string | null {
     const u = new URL(trimmed, "https://invalid.local")
     if (trimmed.startsWith("mailto:") || /^tel:[+\d().\-\s;,#*]{3,64}$/i.test(trimmed)) return trimmed
     if (u.protocol === "http:" || u.protocol === "https:") {
+      if (u.username || u.password) return null
       // Reject relative URLs that got resolved against invalid.local
       if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith("//")) return null
       return u.href
@@ -52,6 +130,17 @@ function parseDim(val: string | null): number | null {
   if (!val) return null
   const m = val.trim().match(/^(\d+(?:\.\d+)?)\s*(?:px)?$/i)
   return m ? Number(m[1]) : null
+}
+
+export function safeInlineStyle(raw: string): string {
+  return raw.split(";").map((rule) => rule.trim()).filter((rule) => {
+    const colon = rule.indexOf(":")
+    if (colon <= 0) return false
+    const property = rule.slice(0, colon).trim().toLowerCase()
+    const value = rule.slice(colon + 1).trim()
+    return /^[a-z-]+$/.test(property) && !!value &&
+      !/(?:url\s*\(|expression\s*\(|@import|behavior\s*:|-moz-binding)/i.test(rule)
+  }).join(";")
 }
 
 function isHiddenStyle(style: string): boolean {
@@ -73,9 +162,14 @@ function isTrackingImage(el: Element, src: string): boolean {
   return false
 }
 
-export function sanitizeHtml(html: string): SanitizeResult {
-  const doc = new DOMParser().parseFromString(html, "text/html")
+export function sanitizeHtml(html: string, loadImages = false): SanitizeResult {
+  // A detached HTML document has no browsing context or resource loader.
+  const doc = document.implementation.createHTMLDocument("")
+  doc.documentElement.innerHTML = html
   const out = document.createDocumentFragment()
+  const remoteImages = new Map<HTMLImageElement, string>()
+  const styles = Array.from(doc.querySelectorAll("style"), sheet => sheet.textContent || "")
+  const designed = !!(styles.length || doc.querySelector("table, img, font, [bgcolor], [style]"))
   let blockedImages = 0
   let trackersRemoved = 0
 
@@ -91,8 +185,8 @@ export function sanitizeHtml(html: string): SanitizeResult {
     const tag = el.tagName.toLowerCase()
     if (DROP_SUBTREE.has(tag)) return
 
-    const style = el.getAttribute("style") || ""
-    if (style && (/display\s*:\s*none/i.test(style) || /visibility\s*:\s*hidden/i.test(style))) {
+    const rawStyle = el.getAttribute("style") || ""
+    if (rawStyle && (/display\s*:\s*none/i.test(rawStyle) || /visibility\s*:\s*hidden/i.test(rawStyle))) {
       // Check if hidden container holds a tracking pixel
       const imgs = el.querySelectorAll("img")
       for (const im of imgs) {
@@ -107,21 +201,34 @@ export function sanitizeHtml(html: string): SanitizeResult {
       const srcset = (el.getAttribute("srcset") || "").trim()
       const alt = (el.getAttribute("alt") || "").trim()
 
-      if (src && SAFE_DATA_IMAGE.test(src)) {
-        const img = document.createElement("img")
-        img.src = src
-        if (alt) img.alt = alt
-        img.loading = "lazy"
-        img.decoding = "async"
-        dstParent.appendChild(img)
+      const embedded = SAFE_DATA_IMAGE.test(src)
+      if (!embedded && isTrackingImage(el, src || srcset)) {
+        trackersRemoved += 1
         return
+      }
+      const remote = !embedded && safeHref(src)
+      if (embedded || (remote && remote.startsWith("https://"))) {
+        const img = document.createElement("img")
+        img.addEventListener("error", () => img.replaceWith(alt))
+        if (embedded) img.src = src
+        else if (remote) remoteImages.set(img, remote)
+        if (alt) img.alt = alt
+        img.className = el.getAttribute("class") || ""
+        for (const dimension of ["width", "height"] as const) {
+          const value = parseDim(el.getAttribute(dimension))
+          if (value !== null && value > 0 && value <= 4096) img.setAttribute(dimension, String(value))
+        }
+        const safeStyle = safeInlineStyle(el.getAttribute("style") || "")
+        if (safeStyle) img.setAttribute("style", safeStyle)
+        img.decoding = "async"
+        img.referrerPolicy = "no-referrer"
+        if (embedded || loadImages) {
+          dstParent.appendChild(img)
+          return
+        }
       }
 
       if (src || srcset) {
-        if (isTrackingImage(el, src || srcset)) {
-          trackersRemoved += 1
-          return
-        }
         blockedImages += 1
         if (alt.length >= 2) {
           const chip = document.createElement("span")
@@ -139,8 +246,17 @@ export function sanitizeHtml(html: string): SanitizeResult {
       return
     }
 
-    const outTag = tag === "center" ? "div" : tag
-    const dst = document.createElement(outTag)
+    const dst = document.createElement(tag)
+    for (const attr of ["class", "id", "dir", "lang", "align", "aria-label"]) {
+      const value = el.getAttribute(attr)
+      if (value) dst.setAttribute(attr, value)
+    }
+    if (tag === "font") {
+      for (const attr of ["face", "color", "size"]) {
+        const value = el.getAttribute(attr)
+        if (value) dst.setAttribute(attr, value)
+      }
+    }
 
     if (tag === "a") {
       const href = safeHref(el.getAttribute("href"))
@@ -161,15 +277,28 @@ export function sanitizeHtml(html: string): SanitizeResult {
       if (start && /^\d{1,5}$/.test(start)) dst.setAttribute("start", start)
     }
 
+    if (["table", "thead", "tbody", "tfoot", "tr", "th", "td"].includes(tag)) {
+      for (const attr of ["valign", "width", "height", "bgcolor", "border", "cellpadding", "cellspacing"]) {
+        const value = el.getAttribute(attr)?.trim()
+        if (!value || value.length > 32) continue
+        if (attr === "valign" && /^(top|middle|bottom|baseline)$/i.test(value)) dst.setAttribute(attr, value)
+        else if ((attr === "width" || attr === "height") && /^(?:\d{1,4}(?:px)?|\d{1,3}%)$/i.test(value)) dst.setAttribute(attr, value)
+        else if (attr === "bgcolor" && /^[#a-z0-9(),.%\s-]+$/i.test(value)) dst.setAttribute(attr, value)
+        else if (["border", "cellpadding", "cellspacing"].includes(attr) && /^\d{1,3}$/.test(value)) dst.setAttribute(attr, value)
+      }
+    }
+
     const title = el.getAttribute("title")
     if (title && title.length <= 240) dst.setAttribute("title", title)
+    const safeStyle = safeInlineStyle(rawStyle)
+    if (safeStyle) dst.setAttribute("style", safeStyle)
 
     for (const child of Array.from(el.childNodes)) walk(child, dst)
     dstParent.appendChild(dst)
   }
 
   for (const child of Array.from(doc.body.childNodes)) walk(child, out)
-  return { fragment: out, blockedImages, trackersRemoved }
+  return { fragment: out, blockedImages, trackersRemoved, remoteImages, styles, body: doc.body, designed }
 }
 
 const URL_RE = /\b(https?:\/\/[^\s<>"')\]]+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g

@@ -151,8 +151,16 @@ function instrumentTestWorker(script) {
             globalThis.__testNewMail[newUID] = [{ uid: 3, unseen: true, starred: false, raw:
               "From: Store <orders@shop.sample-store.net>\\r\\nReply-To: replies@example.net\\r\\nTo: " + newUID +
               "\\r\\nDate: Tue, 10 Dec 2024 13:00:00 +0000\\r\\nMessage-ID: <new-order@sample-store.net>\\r\\n" +
-              "Subject: New synthetic order\\r\\nMIME-Version: 1.0\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n" +
-              "Your synthetic order is ready for collection.\\r\\n" }]
+              "Subject: New synthetic order\\r\\nMIME-Version: 1.0\\r\\nContent-Type: multipart/related; boundary=inline-boundary\\r\\n\\r\\n" +
+              "--inline-boundary\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\nYour synthetic order is ready for collection.\\r\\n" +
+              "--inline-boundary\\r\\nContent-Type: text/html; charset=UTF-8\\r\\n\\r\\n" +
+              '<img src=cid:pic><img src="cid:pic"><img data-src="cid:pic" src="https://example.test/logo.png">' + Array(30).fill('<img src=cid:big>').join('') + '\\r\\n' +
+              "--inline-boundary\\r\\nContent-Type: image/png\\r\\nContent-ID: <pic>\\r\\nContent-Disposition: inline; filename=picture.png\\r\\n" +
+              "Content-Transfer-Encoding: base64\\r\\n\\r\\nAQID\\r\\n" +
+              "--inline-boundary\\r\\nContent-Type: application/pdf\\r\\nContent-Disposition: attachment; filename=report.pdf\\r\\n" +
+              "Content-Transfer-Encoding: base64\\r\\n\\r\\nUERG\\r\\n" +
+              "--inline-boundary\\r\\nContent-Type: image/png\\r\\nContent-ID: <big>\\r\\nContent-Disposition: inline; filename=big.png\\r\\n" +
+              "Content-Transfer-Encoding: base64\\r\\n\\r\\n" + "AQID".repeat(21846) + "\\r\\n--inline-boundary--\\r\\n" }]
           }
           if (${request}.headers.get("x-test-await")) await globalThis.__testBackground
           return Response.json({
@@ -195,6 +203,12 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   assert.equal((await call("/api/info")).status, 401)
+  const frame = await call("/mail-images")
+  assert.equal(frame.status, 200)
+  assert.match(frame.headers.get("content-security-policy"), /default-src 'none'; img-src data: https:/)
+  assert.equal(frame.headers.get("referrer-policy"), "no-referrer")
+  assert.match(frame.headers.get("cache-control"), /no-transform/)
+  assert.match(await frame.text(), /<body><\/body>/)
   const association = await call("/.well-known/apple-app-site-association")
   assert.deepEqual((await association.json()).webcredentials.apps, ["7P5XQ4V7S5.com.sonjawohlgemuth.pigeon"])
   const firstInput = { provider: "gmail", address: "first@example.com", password: "first example only" }
@@ -402,6 +416,18 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const { ReaderWithBodies: newReader } = await cmd(second, { ReaderWithBodies: {
     key: promotions.rows[0].Thread.key, after: null, bodies: null,
   } })
+  const inlineBody = newReader.bodies[0][1].html
+  assert.equal(inlineBody.match(/data:image\/png;base64,AQID(?=["'>])/g)?.length, 2)
+  assert.match(inlineBody, /data-src="cid:pic"/)
+  assert.ok(new TextEncoder().encode(inlineBody).byteLength <= 2 * 1024 * 1024)
+  assert.ok((inlineBody.match(/data:image\/png;base64/g) || []).length < 32)
+  assert.deepEqual(newReader.page.messages[0].header.attachments.map(file => file.name), ["report.pdf"])
+  assert.equal(newReader.page.messages[0].header.attachments[0].mime, "application/pdf")
+  const persistedBody = sorted.rows.find(row => row.kind === "body" && row.id === promotions.rows[0].Thread.key.id)
+  assert.ok(persistedBody)
+  assert.ok(persistedBody.box.length < 16 * 1024)
+  const { RichBody } = await cmd(first, { RichBody: { key: promotions.rows[0].Thread.key } })
+  assert.equal(RichBody.html === inlineBody, true)
   assert.equal(newReader.page.messages[0].header.sender_icon, "/api/sender-icon/" + promotions.rows[0].Thread.key.id)
   assert.equal((await call("/api/sender-icon/" + promotions.rows[0].Thread.key.id)).status, 401)
   assert.ok(await cmd(first, { CheckNow: null }))

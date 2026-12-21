@@ -609,7 +609,7 @@ struct SenderIcon: View {
             .fill(Color(white: 0.2))
             .overlay {
                 if loadedPath == path, let iconData, let image = senderPlatformImage(iconData) {
-                    image.resizable().scaledToFit().grayscale(1)
+                    image.renderingMode(.original).resizable().scaledToFit()
                         .padding(path == "/sender-icons/testflight.png" ? 0 : size * 0.11)
                         .background(.white)
                 } else {

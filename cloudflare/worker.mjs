@@ -24,6 +24,16 @@ export default {
     if (url.pathname === "/.well-known/apple-app-site-association" && request.method === "GET") {
       return Response.json({ webcredentials: { apps: ["7P5XQ4V7S5.com.sonjawohlgemuth.pigeon"] } })
     }
+    // Blank sandbox for a message whose reader opted into remote images.
+    // The rest of the app retains its stricter, same-origin image policy.
+    if (url.pathname === "/mail-images" && !url.search && request.method === "GET") {
+      return new Response("<!doctype html><html><head></head><body></body></html>", { headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store, no-transform",
+        "Content-Security-Policy": "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+        "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+      } })
+    }
     // Strip all request metadata before the durable object sees an image load.
     if (pixelPath.test(url.pathname) && !url.search && ["GET", "HEAD"].includes(request.method)) {
       if (request.method === "GET") {

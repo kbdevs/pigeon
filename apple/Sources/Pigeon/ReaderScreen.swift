@@ -139,6 +139,7 @@ struct ReaderScreen: View {
                     html: plainText ? nil : reader?.bodies[message.id]?.html,
                     plain: message.text?.nonEmpty ?? message.header?.text?.nonEmpty ?? message.header?.preview ?? ""
                 )
+                .id(plainText ? nil : reader?.bodies[message.id]?.html)
                 if message.header?.clipped == true {
                     Label("Open this message with your mail provider to read the rest.", systemImage: "scissors")
                         .font(.pigeon(.footnote))

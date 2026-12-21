@@ -23,6 +23,10 @@ const preview = text => text.replace(/\s+/g, " ").trim().slice(0, 170)
 const asCount = rows => ({ total: rows.length, unread: rows.filter(r => r.unseen).length })
 const fault = reason => ({ fault: { reason } })
 const missing = () => fault("This item changed. Refresh and try again.")
+const inlineImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+const maxInlineImage = 256 * 1024
+const maxInlineImages = 1024 * 1024
+const maxRichBodyBytes = 2 * 1024 * 1024
 const box = (id, name, role, count, account = "") =>
   ({ id, name, role, count, account, leaf: name, depth: 0, hidden: false, parent: null })
 
@@ -48,21 +52,63 @@ function addresses(items = []) {
   return items.flatMap(a => a.group ? addresses(a.group) : [{ name: a.name || "", address: a.address || "" }])
 }
 
+const cidKey = value => {
+  const id = String(value || "").trim().replace(/^<|>$/g, "")
+  try { return decodeURIComponent(id) } catch { return "" }
+}
+
+// Store each picture once. Expand only img sources when the user opens mail.
+// The same part may appear many times, so count every insertion against the limit.
+async function restoreInlineImages(html, attachments, getFile) {
+  if (!html || !/cid:/i.test(html) || !attachments.some(a => a.contentId)) return html
+  const images = new Map()
+  for (const file of attachments) {
+    if (!file.contentId || !file.fileID) continue
+    images.set(file.contentId, images.has(file.contentId) ? null : file)
+  }
+  const loaded = new Map()
+  let remaining = maxInlineImages, space = maxRichBodyBytes - encode(html).length
+  const rewrite = new HTMLRewriter().on("img[src]", {
+    async element(tag) {
+      const src = tag.getAttribute("src").trim()
+      if (!/^cid:/i.test(src)) return
+      const file = images.get(cidKey(src.slice(4)))
+      if (!file) return
+      if (!loaded.has(file)) {
+        if (file.size > remaining) return
+        const data = await getFile(file.fileID)
+        if (!data) return
+        remaining -= file.size
+        loaded.set(file, "data:" + file.mime + ";base64," + data)
+      }
+      const uri = loaded.get(file)
+      if (uri.length + 2 > space) return
+      tag.setAttribute("src", uri)
+      space -= uri.length + 2
+      file.inline = true
+    },
+  })
+  return rewrite.transform(new Response(html)).text()
+}
+
 async function parseMessage(raw) {
   const mail = await PostalMime.parse(raw)
   const text = (mail.text || "").slice(0, 200000)
-  const html = (mail.html || "").slice(0, 300000)
+  const originalHtml = mail.html || ""
+  const html = originalHtml.slice(0, 300000)
   const from = addresses(mail.from ? [mail.from] : [])[0] || { name: "", address: "" }
   const files = []
   const attachments = mail.attachments.map((a, i) => {
     const data = new Uint8Array(a.content)
     const downloadable = data.length <= 1024 * 1024
     if (downloadable) files.push([String(i), data])
+    const contentId = a.related && inlineImageTypes.has(a.mimeType) && data.length && data.length <= maxInlineImage
+      ? cidKey(a.contentId) : null
     return { id: String(i), name: (a.filename || "Attachment").slice(0, 250), mime: a.mimeType, size: data.length,
-      downloadable, cached: downloadable, too_large: !downloadable, inline: false }
+      downloadable, cached: downloadable, too_large: !downloadable, inline: false, ...(contentId ? { contentId } : {}) }
   })
   const content = { from, to: addresses(mail.to), cc: addresses(mail.cc), replyTo: addresses(mail.replyTo), text, html, attachments,
-    messageID: mail.messageId || null, clipped: text.length < (mail.text || "").length || html.length < (mail.html || "").length }
+    messageID: mail.messageId || null, clipped: text.length < (mail.text || "").length || originalHtml.length > 300000 }
   return { content, files, subject: (mail.subject || "").slice(0, 998), date: Date.parse(mail.date) || Date.now() }
 }
 
@@ -327,15 +373,16 @@ export class MailStore {
     if (!row || row.account !== arg.key.account) return missing()
     const { id, account, date, subject, snippet } = row
     const { html, messageID, ...body } = await this.get("body", id)
-    const rich = { html, inline_images: [], legacy_metadata: false }
     if (name === "Attachment") {
       const file = body.attachments.find(a => a.id === arg.part && a.downloadable)
       if (!file || arg.message !== id) return missing()
       const data = await this.get("attachment", file.fileID)
       return { Attachment: { name: file.name, mime: file.mime, bytes: file.size, data } }
     }
+    const formatted = await restoreInlineImages(html || "", body.attachments || [], fileID => this.get("attachment", fileID))
+    const rich = { html: formatted, inline_images: [], legacy_metadata: false }
     if (name === "RichBody") return { RichBody: rich }
-    const header = { ...body, id, date, sender_icon: senderIcon(row), preview: snippet, quoted: null, parts: [], mailboxes: [account + "/inbox"],
+    const header = { ...body, attachments: (body.attachments || []).filter(file => !file.inline), id, date, sender_icon: senderIcon(row), preview: snippet, quoted: null, parts: [], mailboxes: [account + "/inbox"],
       mime: html ? "text/html" : "text/plain", fetchable: false, unread: !!row.unseen, starred: !!row.starred,
       images_allowed: false, images_guarded: true, automated: null, problem: null, arrived_at: null }
     const message = { header, text: body.text, text_cut: null, content: "Loaded", from_raw: row.address, from_me: false, impostor: null }

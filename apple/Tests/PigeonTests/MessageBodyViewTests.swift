@@ -54,3 +54,62 @@ struct MessageBodyViewTests {
         }
     }
 }
+
+struct MailHTMLTests {
+    @Test
+    func newsletterKeepsLayoutButtonsAndEmbeddedPictures() async throws {
+        let html = #"""
+        <html><head><style>@media (max-width:480px){.button{color:blue}}</style></head>
+        <body bgcolor="#fff"><table width="640" cellpadding="16"><tr><td align="center">
+        <img src="data:image/png;base64,AQID" width="80" alt="Logo">
+        <a class="button" style="background:#fff" href="https://example.test/ticket?a=1&amp;b=2">Get ticket</a>
+        </td></tr></table></body></html>
+        """#
+        let mail = try #require(await MailHTML.parse(html))
+        #expect(mail.markup.contains("@media (max-width:480px)"))
+        #expect(mail.markup.contains(#"<table width="640" cellpadding="16">"#))
+        #expect(mail.markup.contains(#"class="button" style="background:#fff""#))
+        #expect(mail.markup.contains("data:image/png;base64,AQID"))
+        #expect(!mail.hasRemoteImages)
+        #expect(mail.markup.contains("pigeon-link:0"))
+        #expect(!mail.markup.contains("example.test"))
+        #expect(mail.destination(for: URL(string: "pigeon-link:0")!)?.absoluteString == "https://example.test/ticket?a=1&b=2")
+        #expect(mail.destination(for: URL(string: "pigeon-link:1")!) == nil)
+    }
+
+    @Test
+    func imagesRequireMessageConsentAndActiveContentIsRemoved() async throws {
+        let html = #"""
+        <meta http-equiv="refresh" content="0;url=https://example.test">
+        <script>bad()</script><iframe src="https://example.test"></iframe>
+        <table><tr><td onclick="bad()">Order details
+        <form action="https://example.test"><input></form>
+        <img src="https://example.test/banner.png" alt="Banner" onerror="bad()" srcset="https://example.test/x">
+        <img src="https://example.test/hit.gif" width="1">
+        <img src="http://example.test/insecure"><img src="data:image/svg+xml;base64,AA">
+        <a href="javascript:bad()">Bad</a><a href="pigeon-mail://auth">Bad</a>
+        <a href="https://user@example.test">Bad</a></td></tr></table>
+        """#
+        let blocked = try #require(await MailHTML.parse(html))
+        #expect(blocked.hasRemoteImages)
+        #expect(blocked.document.contains("img-src data:;"))
+        #expect(!blocked.document.contains("example.test"))
+        #expect(blocked.markup.contains("Banner"))
+        let shown = try #require(await MailHTML.parse(html, loadImages: true))
+        #expect(shown.document.contains("img-src data: https:;"))
+        #expect(shown.markup.contains("https://example.test/banner.png"))
+        #expect(shown.links.isEmpty)
+        for invalid in ["bad()", "<iframe", "srcset", "hit.gif", "insecure", "svg+xml", "refresh", "<form"] {
+            #expect(!shown.markup.contains(invalid))
+        }
+    }
+
+    @Test
+    func textAndImageOnlyFallbacks() async throws {
+        #expect(await MailHTML.parse("<p>Hello <b>Joe</b></p>") == nil)
+        #expect(await MailHTML.parse("<style>body{color:black}</style><script>bad()</script>") == nil)
+        let image = try #require(await MailHTML.parse(#"<img src="https://example.test/receipt.png">"#))
+        #expect(image.hasRemoteImages)
+        #expect(!image.markup.contains("receipt.png"))
+    }
+}

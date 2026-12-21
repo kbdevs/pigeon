@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { mailPreview, validSenderIconPath } from "./mailDisplay.ts"
+import { emailFrameDocument, safeInlineStyle } from "../sanitize.ts"
 
 test("sender icon paths accept only local icon paths", () => {
   expect(validSenderIconPath("/sender-icons/apple.png")).toBe(true)
@@ -25,4 +26,21 @@ test("previews shorten web addresses and preserve nearby text", () => {
     .toBe("See (docs.example.org/…), then example.org/….")
   const short = "Send https://example.org/help to lee@example.org."
   expect(mailPreview(short)).toBe(short)
+})
+
+test("inline message styles keep formatting and reject resource loads", () => {
+  expect(safeInlineStyle("color: #333; font-size: 18px; text-align: center"))
+    .toBe("color: #333;font-size: 18px;text-align: center")
+  expect(safeInlineStyle("background-image: url(https://tracker.test/pixel); color: red"))
+    .toBe("color: red")
+  expect(safeInlineStyle("width: expression(alert(1)); behavior: url(x); -moz-binding: url(x)"))
+    .toBe("")
+})
+
+test("email frame policy blocks remote content and scripts but keeps embedded images", () => {
+  const doc = emailFrameDocument
+  expect(doc).toContain("default-src 'none'")
+  expect(doc).toContain("img-src data:")
+  expect(doc).not.toContain("https:")
+  expect(doc).not.toContain("script-src")
 })

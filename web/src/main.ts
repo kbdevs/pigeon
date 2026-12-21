@@ -653,6 +653,7 @@ async function openConversation(key: ConvKey): Promise<void> {
     expanded: new Set(),
     copiedCode: null,
     showQuoted: new Set(),
+    imagesAllowed: new Set(),
     downloading: new Set(),
   }
   render(getSkin(state.prefs.layout).hasSplitPane ? { list: true } : false)

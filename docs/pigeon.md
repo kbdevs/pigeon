@@ -66,6 +66,10 @@ Use sample mail. A recording can contain everything visible on screen and nearby
 
 ## Images and open tracking
 
+Pigeon keeps the sender’s colors, tables and buttons in formatted mail. It blocks scripts and remote pictures by default. **Load images** lets this message request pictures over HTTPS. The sender may learn that you opened the message. On iPhone or Mac, choose **Message options → Show plain text** to switch to the text version.
+
+Embedded PNG, JPEG, GIF and WebP pictures up to 256 KiB each can appear without a network request to the sender. Messages synced before Pigeon saved the picture IDs can still show those pictures as attachments.
+
 Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For other eligible domains, the Worker requests an icon from Google’s favicon service using the base domain. Personal addresses at common shared mail providers use a neutral icon. A logo does not verify the sender’s identity.
 
 **Track opens** is off by default. When enabled on a draft, it adds a small remote image to the HTML copy. **Tracked mail** shows the first image load, which can come from a mail proxy. A reader can also block images. This signal cannot confirm that a person read the message. Pigeon stores up to 200 records and does not save the viewer’s IP address or user agent in them. Stop tracking a message to delete its record and ignore later loads.

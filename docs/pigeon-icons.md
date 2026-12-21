@@ -2,7 +2,7 @@
 
 These files contain the Apple, Google, and TestFlight marks for sender identification.
 The PNG files are 160 × 160 pixels on white backgrounds. They have no baked-in
-rounded corners. Mail clients can apply grayscale and corner styling.
+rounded corners. Pigeon shows each icon in its original colors.
 
 | File | Source |
 | --- | --- |

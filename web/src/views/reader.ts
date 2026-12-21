@@ -2,7 +2,7 @@ import type { Actions } from "../actions"
 import { el, keycaps } from "../dom"
 import { fmtAddress, fmtBytes, fmtMessageDate } from "../format"
 import { icon } from "../icons"
-import { extractOtpCode, renderPlainText, sanitizeHtml } from "../sanitize"
+import { extractOtpCode, renderHtmlFrame, renderPlainText, sanitizeHtml } from "../sanitize"
 import type { AppState, MailAddress, ReaderMessage } from "../types"
 import { compactMessageLinks, mailPreview, senderIcon } from "./mailDisplay"
 
@@ -88,16 +88,20 @@ function renderMessage(
 
   const richHtml = r.bodies.get(h.id)
   const loadingBody = r.loadingBodies.has(h.id)
+  const loadImages = r.imagesAllowed.has(h.id)
+  let canLoadImages = false
   let blockedImages = 0
   let trackersRemoved = 0
   const bodyEl = el("div", { class: "msg-body" })
 
   if (richHtml !== undefined && richHtml.trim().length > 0) {
-    const clean = sanitizeHtml(richHtml)
+    const clean = sanitizeHtml(richHtml, loadImages)
+    canLoadImages = clean.remoteImages.size > 0 && !loadImages
     blockedImages = clean.blockedImages
     trackersRemoved = clean.trackersRemoved
     if (clean.fragment.textContent?.trim() || clean.fragment.querySelector("img")) {
-      bodyEl.appendChild(compactMessageLinks(clean.fragment))
+      compactMessageLinks(clean.fragment)
+      bodyEl.appendChild(renderHtmlFrame(clean, loadImages))
     }
   }
 
@@ -126,6 +130,16 @@ function renderMessage(
       "div",
       { class: "privacy-bar" },
       el("span", { class: "privacy-bar-text" }, icon("shield", 14), el("span", null, bits.join(" · "))),
+      canLoadImages && richHtml ? el("button", {
+        class: "key-btn", type: "button", title: "The sender may see that you opened this message.",
+        onClick: () => {
+          r.imagesAllowed.add(h.id)
+          const clean = sanitizeHtml(richHtml, true)
+          compactMessageLinks(clean.fragment)
+          bodyEl.replaceChildren(renderHtmlFrame(clean, true))
+          privacyEl?.remove()
+        },
+      }, "Load images") : null,
     )
   }
 
