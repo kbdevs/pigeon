@@ -3,6 +3,18 @@ import AuthenticationServices
 import CryptoKit
 import Observation
 
+enum MessageAction {
+    case archive, trash, read(Bool)
+
+    var command: Any {
+        switch self {
+        case .archive: "Archive"
+        case .trash: "Trash"
+        case .read(let value): ["Read": value]
+        }
+    }
+}
+
 enum AppScreen: Equatable {
     case loading
     case signIn
@@ -12,27 +24,101 @@ enum AppScreen: Equatable {
 @Observable
 @MainActor
 final class ComposeDraft: Identifiable {
-    let id: String
-    var data: DraftData
-    var to: String
-    var cc: String
-    var bcc: String
-    var subject: String
-    var body: String
-    var from: String
-    var error = ""
-    var isSaving = false
-    var isSending = false
+    struct Fields: Equatable {
+        var to, cc, bcc, subject, body, from: String
+        var trackOpens: Bool
 
-    init(_ draft: DraftData) {
+        init(_ draft: DraftData) {
+            to = draft.fields?.to?.joined(separator: ", ") ?? ""
+            cc = draft.fields?.cc?.joined(separator: ", ") ?? ""
+            bcc = draft.fields?.bcc?.joined(separator: ", ") ?? ""
+            subject = draft.fields?.subject ?? ""
+            body = draft.fields?.body ?? ""
+            from = draft.from ?? ""
+            trackOpens = draft.fields?.trackOpens == true
+        }
+    }
+
+    enum Action { case close, discard, send, copy }
+
+    let id: String
+    private(set) var data: DraftData
+    var fields: Fields
+    private var saved: Fields?
+    private(set) var saving: Task<Bool, Never>?
+    var action: Action?
+    var error = ""
+    var hasChanges: Bool { fields != saved }
+
+    init(_ draft: DraftData, restoring: Bool = false) {
         id = draft.id
         data = draft
-        to = draft.fields?.to?.joined(separator: ", ") ?? ""
-        cc = draft.fields?.cc?.joined(separator: ", ") ?? ""
-        bcc = draft.fields?.bcc?.joined(separator: ", ") ?? ""
-        subject = draft.fields?.subject ?? ""
-        body = draft.fields?.body ?? ""
-        from = draft.from ?? ""
+        let initial = Fields(draft)
+        saved = initial
+        fields = initial
+        if !restoring { fields.trackOpens = false }
+    }
+
+    func resume(in accounts: [AccountEntry]) -> ComposeDraft? {
+        guard accounts.contains(where: { $0.info?.id == data.account }) else { return nil }
+        // Keep the edits, but never resume an old session's send or discard.
+        let resumed = ComposeDraft(data, restoring: true)
+        resumed.fields = fields
+        resumed.saved = saving == nil ? saved : nil
+        return resumed
+    }
+
+    func moveEdits(to copy: DraftData) throws {
+        guard copy.account == data.account, copy.id != data.id, data.attachments?.isEmpty != false else {
+            throw MailClientError.invalidResponse
+        }
+        // A new message has no reply thread. Keep the original quote as plain text.
+        if let quote = data.quote, !quote.isEmpty { fields.body += "\n\n" + quote }
+        data = copy
+        saved = nil
+    }
+
+    func save(using write: @escaping @MainActor (DraftData, Fields) async throws -> SaveDraftResponse) async -> Bool {
+        let requestedAction = action
+        while let saving {
+            guard await saving.value else { return false }
+        }
+        guard !Task.isCancelled, requestedAction == action else { return false }
+        guard hasChanges else { return true }
+
+        // Cancelling the debounce must never cancel a write that may have reached the server.
+        let submitted = fields
+        let task = Task {
+            defer { saving = nil }
+            do {
+                let response = try await write(data, submitted)
+                guard let draft = response.draft ?? response.savedCopy?.draft,
+                      draft.account == data.account, let fields = draft.fields,
+                      draft.id == data.id || draft.id == response.savedCopy?.draft?.id else {
+                    throw MailClientError.invalidResponse
+                }
+                data = draft
+                guard (fields.trackOpens ?? false) == submitted.trackOpens else {
+                    throw MailClientError.serverFault("Pigeon couldn’t save your tracking choice. Try again before you send.")
+                }
+                guard fields.to ?? [] == RecipientList.parse(submitted.to),
+                      fields.cc ?? [] == RecipientList.parse(submitted.cc),
+                      fields.bcc ?? [] == RecipientList.parse(submitted.bcc),
+                      fields.subject ?? "" == submitted.subject, fields.body ?? "" == submitted.body,
+                      draft.from ?? "" == submitted.from else {
+                    throw MailClientError.invalidResponse
+                }
+                saved = submitted
+                error = ""
+                return true
+            } catch {
+                saved = nil
+                self.error = error.localizedDescription
+                return false
+            }
+        }
+        saving = task
+        return await task.value
     }
 }
 
@@ -43,13 +129,24 @@ final class MailModel {
     private(set) var serverAddress: String
     private(set) var serverInfo: ServerInfo?
     private(set) var directory: DirectoryData?
-    private(set) var viewData: ViewData?
+    private var mailboxData: ViewData?
+    private var searchResults: ViewData?
+    private var searchTask: Task<Void, Never>?
+    private(set) var searchFailure: MailSearchFailure?
+    var searchText = "" {
+        didSet {
+            guard searchText.nonEmpty != oldValue.nonEmpty else { return }
+            searchResults = nil
+            search(debounce: true)
+        }
+    }
     private(set) var draftRows: [DraftRow] = []
     private(set) var reader: ReaderWithBodies?
     private(set) var readerKey: MailKey?
     private(set) var readerError = ""
     private(set) var loadingReader = false
     private(set) var compose: ComposeDraft?
+    private var interruptedDraft: ComposeDraft?
     private(set) var isLoading = false
     private(set) var isRefreshing = false
     private(set) var errorMessage = ""
@@ -62,6 +159,7 @@ final class MailModel {
     private let keychain = SessionKeychain()
     private var didStart = false
     private var viewGeneration = 0
+    private var readerGeneration = 0
     private var viewEpoch = 0
     private var revision = 0
 
@@ -72,6 +170,10 @@ final class MailModel {
     var accounts: [AccountEntry] { directory?.accounts ?? [] }
     var canCompose: Bool { accounts.contains(where: \.canDraft) }
     var readerMessages: [ReaderMessage] { reader?.page?.messages ?? [] }
+    var showingSearch: Bool { searchText.nonEmpty != nil }
+    var listIsLoading: Bool { showingSearch ? searchTask != nil : isLoading }
+    // The list and the reader use the same order, including results from other inboxes.
+    var viewData: ViewData? { showingSearch ? searchResults : mailboxData }
 
     func start() async {
         guard !didStart else { return }
@@ -171,15 +273,37 @@ final class MailModel {
 
     #endif
 
-    func addAccount(provider: String, address: String, password: String) async throws {
+    private func withClient<T>(_ action: (MailClient) async throws -> T) async throws -> T {
         guard let client else { throw MailClientError.unauthorized }
         do {
-            try await client.addAccount(provider: provider, address: address, password: password)
+            let result = try await action(client)
+            guard self.client === client else { throw CancellationError() }
+            return result
         } catch {
-            _ = handleUnauthorized(error)
+            if self.client === client { handleUnauthorized(error) }
             throw error
         }
+    }
+
+    func addAccount(provider: String, address: String, password: String, alias: String? = nil) async throws {
+        try await withClient {
+            try await $0.addAccount(provider: provider, address: address, password: password, alias: alias)
+        }
         await refresh()
+    }
+
+    func trackedMail() async throws -> [TrackedMessage] {
+        try await withClient { try await $0.trackedMail() }
+    }
+
+    func stopTracking(id: String) async throws {
+        try await withClient { try await $0.stopTracking(id: id) }
+    }
+
+    func senderIconData(path: String) async -> Data? {
+        guard let client else { return nil }
+        let data = await client.senderIconData(path: path)
+        return self.client === client ? data : nil
     }
 
     func signOut() async {
@@ -191,7 +315,12 @@ final class MailModel {
         } catch { errorMessage = error.localizedDescription }
     }
 
-    private func resetSession() {
+    private func resetSession(expired: Bool = false) {
+        if !expired {
+            interruptedDraft = nil
+        } else if let compose, compose.hasChanges || compose.saving != nil {
+            interruptedDraft = compose
+        }
         viewGeneration += 1
         scope = "@inboxes"
         tab = nil
@@ -202,7 +331,8 @@ final class MailModel {
         client = endpoint.map { MailClient(endpoint: $0) }
         serverInfo = nil
         directory = nil
-        viewData = nil
+        searchText = ""
+        mailboxData = nil
         draftRows = []
         reader = nil
         readerKey = nil
@@ -212,23 +342,32 @@ final class MailModel {
         statusMessage = ""
     }
 
-    func refresh() async {
+    func refresh(force: Bool = false) async {
         guard screen == .mail, let client, !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
         do {
-            serverInfo = try await client.fetchInfo()
+            if force {
+                try await client.performCommand(["CheckNow": NSNull()])
+                guard self.client === client else { return }
+            }
+            if showingSearch, searchTask == nil || force { search() }
+            let info = try await client.fetchInfo()
+            guard self.client === client else { return }
+            serverInfo = info
             try await loadSnapshot()
         } catch {
-            handle(error)
+            if self.client === client { handle(error) }
         }
+        await searchTask?.value
     }
 
     func selectScope(_ newScope: String) async {
+        searchText = ""
         guard newScope != scope else { return }
         scope = newScope
         tab = nil
-        viewData = nil
+        mailboxData = nil
         statusMessage = ""
         await loadView()
         if isDraftsScope { await loadDraftRows() }
@@ -241,14 +380,86 @@ final class MailModel {
     }
 
     func loadMore() async {
-        guard let cursor = viewData?.next, !isLoading else { return }
-        await loadView(after: cursor)
+        guard let cursor = viewData?.next, !listIsLoading else { return }
+        if showingSearch {
+            search(after: cursor)
+            await searchTask?.value
+        } else {
+            await loadView(after: cursor)
+        }
+    }
+
+    func search(after cursor: String? = nil, debounce: Bool = false) {
+        searchTask?.cancel()
+        searchTask = nil
+        searchFailure = nil
+        guard let text = searchText.nonEmpty, screen == .mail else { return }
+        // SearchMail truncates text after 512 UTF-16 code units.
+        guard text.utf16.count <= 512 else {
+            searchFailure = .tooLong
+            return
+        }
+        searchTask = Task {
+            defer { if !Task.isCancelled { searchTask = nil } }
+            do {
+                if debounce { try await Task.sleep(for: .milliseconds(300)) }
+                try Task.checkCancellation()
+                try await loadSearch(text, after: cursor)
+            } catch {
+                guard !Task.isCancelled else { return }
+                searchFailure = .request(after: cursor)
+            }
+        }
+    }
+
+    private func loadSearch(_ text: String, after cursor: String?) async throws {
+        let previous = searchResults?.rows ?? []
+        var rows = cursor == nil ? [] : previous
+        // Refresh every loaded page without dropping the message the user is reading.
+        let target = cursor == nil ? max(40, previous.count) : previous.count + 40
+        var next = cursor
+        var appending = cursor != nil
+        var page: MailSearchResponse.Page
+        while true {
+            let parameters: [String: Any] = [
+                "text": text, "scope": "@live", "after": next as Any? ?? NSNull(),
+                "limit": min(100, target - rows.count),
+            ]
+            let response = try await withClient {
+                try await $0.command(["SearchMail": parameters], as: MailSearchResponse.self)
+            }
+            try Task.checkCancellation()
+            page = response.page
+            // SearchMail uses offsets. Rebuild once if mail moved between page requests.
+            if appending, page.revision != searchResults?.revision {
+                appending = false
+                rows.removeAll()
+                next = nil
+                continue
+            }
+            if cursor == nil, next == nil, page.revision == searchResults?.revision,
+               page.more, previous.count > page.hits.count { return }
+            next = page.more ? page.next : nil
+            rows += page.hits.map { .thread($0.row) }
+            if next == nil || rows.count >= target || page.hits.isEmpty { break }
+        }
+
+        // A new arrival can shift the server's offsets between pages.
+        var seen = Set<String>()
+        rows = rows.filter { seen.insert($0.id).inserted }
+        revision = max(revision, page.revision)
+        searchResults = ViewData(
+            rows: rows, next: next, revision: page.revision, count: nil,
+            tabs: nil, activeTab: nil, title: nil, clock: mailboxData?.clock
+        )
     }
 
     func openReader(_ key: MailKey) async {
         guard let client else { return }
+        readerGeneration += 1
+        let generation = readerGeneration
+        if readerKey != key { reader = nil }
         readerKey = key
-        reader = nil
         readerError = ""
         loadingReader = true
         do {
@@ -256,7 +467,10 @@ final class MailModel {
                 ["ReaderWithBodies": ["key": ["account": key.account, "id": key.id], "after": NSNull(), "bodies": NSNull()]],
                 as: ReaderResponse.self
             )
-            guard readerKey == key else { return }
+            guard self.client === client, generation == readerGeneration else { return }
+            if let responseKey = response.reader?.page?.key, responseKey != key {
+                throw MailClientError.invalidResponse
+            }
             reader = response.reader
             if let pageRevision = response.reader?.page?.revision { revision = max(revision, pageRevision) }
             loadingReader = false
@@ -264,111 +478,161 @@ final class MailModel {
                 await submitMail(key: key, action: ["Read": true], opened: true, reloadList: true)
             }
         } catch {
+            guard self.client === client, generation == readerGeneration else { return }
             loadingReader = false
+            guard !Task.isCancelled else { return }
             handle(error, reader: true)
         }
+    }
+
+    func downloadAttachment(_ request: AttachmentRequest) async throws -> AttachmentFile {
+        guard readerKey == request.key else { throw CancellationError() }
+        guard request.part.unavailableReason == nil, request.message.nonEmpty != nil else {
+            throw MailClientError.invalidResponse
+        }
+        let response = try await withClient {
+            try await $0.command(["Attachment": [
+                "key": ["account": request.key.account, "id": request.key.id],
+                "message": request.message, "part": request.part.id,
+            ]], as: AttachmentResponse.self)
+        }
+        try Task.checkCancellation()
+        guard readerKey == request.key else { throw CancellationError() }
+        return try response.file(for: request.part)
     }
 
     func toggleStar(_ key: MailKey, currentValue: Bool) async {
         await submitMail(key: key, action: ["Star": !currentValue], reloadList: true)
     }
 
+    @discardableResult
+    func applyAction(_ action: MessageAction, to key: MailKey) async -> Bool {
+        await submitMail(key: key, action: action.command, reloadList: true)
+    }
+
+    private func beginDraft(account: String, mode: String, parent: String?) async throws -> DraftData {
+        let response = try await withClient {
+            try await $0.command(
+                ["BeginDraft": ["from": NSNull(), "account": account, "mode": mode, "parent": parent.map { $0 as Any } ?? NSNull()]],
+                as: DraftResponse.self
+            )
+        }
+        guard let draft = response.draft, draft.account == account else { throw MailClientError.invalidResponse }
+        return draft
+    }
+
     func startDraft(mode: String = "New", account requestedAccount: String? = nil, parent: String? = nil) async {
-        guard let client else { return }
-        let account = requestedAccount ?? defaultDraftAccount
-        guard let account else {
+        guard let client, compose == nil else { return }
+        guard let account = requestedAccount ?? defaultDraftAccount else {
             errorMessage = "No account can save drafts. Add an account to continue."
             return
         }
         do {
-            let response = try await client.command(
-                ["BeginDraft": ["from": NSNull(), "account": account, "mode": mode, "parent": parent.map { $0 as Any } ?? NSNull()]],
-                as: DraftResponse.self
-            )
-            guard let draft = response.draft else { throw MailClientError.invalidResponse }
-            guard self.client === client else { return }
+            let draft = try await beginDraft(account: account, mode: mode, parent: parent)
+            guard self.client === client, compose == nil else { return }
             compose = ComposeDraft(draft)
             errorMessage = ""
         } catch {
-            handle(error)
+            if self.client === client { handle(error) }
         }
     }
 
     func openDraft(_ row: DraftRow) async {
-        guard let client else { return }
+        guard let client, compose == nil else { return }
         do {
             let response = try await client.command(["GetDraft": row.id], as: DraftResponse.self)
-            guard let draft = response.draft else { throw MailClientError.invalidResponse }
-            guard self.client === client else { return }
-            compose = ComposeDraft(draft)
+            guard let draft = response.draft, draft.account == row.account, draft.id == row.id else {
+                throw MailClientError.invalidResponse
+            }
+            guard self.client === client, compose == nil else { return }
+            compose = ComposeDraft(draft, restoring: true)
         } catch {
-            handle(error)
+            if self.client === client { handle(error) }
         }
     }
 
-    func saveCompose() async -> Bool {
-        guard let client, let compose, !compose.isSaving else { return false }
-        compose.isSaving = true
-        compose.error = ""
-        defer { compose.isSaving = false }
-        do {
-            let response = try await client.command(["SaveDraft": savePayload(for: compose)], as: SaveDraftResponse.self)
-            guard let draft = response.draft ?? response.savedCopy?.draft else {
-                throw MailClientError.invalidResponse
+    private func save(_ draft: ComposeDraft) async -> Bool {
+        await draft.save { data, fields in
+            guard self.compose === draft else { throw CancellationError() }
+            let payload = self.savePayload(for: data, fields: fields)
+            return try await self.withClient {
+                try await $0.command(["SaveDraft": payload], as: SaveDraftResponse.self)
             }
-            compose.data = draft
+        }
+    }
+
+    func saveCompose(_ draft: ComposeDraft, automatically: Bool = false) async {
+        guard compose === draft, draft.action == nil else { return }
+        if await save(draft), !automatically, compose === draft, !draft.hasChanges {
             statusMessage = "Draft saved"
-            await loadDraftRows()
-            return true
-        } catch {
-            compose.error = error.localizedDescription
-            handleUnauthorized(error)
-            return false
         }
     }
 
     func closeCompose() async {
-        guard compose != nil, await saveCompose() else { return }
+        if let compose { await finishCompose(compose, action: .close) }
+    }
+
+    func closeWithoutSaving(_ draft: ComposeDraft) {
+        guard compose === draft, draft.action == nil, draft.saving == nil else { return }
         compose = nil
     }
 
-    func sendCompose() async {
-        guard let client, let compose, !compose.isSending else { return }
-        guard accounts.first(where: { $0.info?.id == compose.data.account })?.rights?.canSend == true else {
-            compose.error = "Set up sending for this account, then try again."
-            return
+    func finishCompose(_ draft: ComposeDraft, action: ComposeDraft.Action) async {
+        guard let client, compose === draft, draft.action == nil else { return }
+        if action == .send {
+            guard accounts.first(where: { $0.info?.id == draft.data.account })?.rights?.canSend == true else {
+                draft.error = "Set up sending for this account, then try again."
+                return
+            }
+            guard !RecipientList.parse(draft.fields.to).isEmpty else {
+                draft.error = "Add at least one recipient in To."
+                return
+            }
         }
-        guard !RecipientList.parse(compose.to).isEmpty else {
-            compose.error = "Add at least one recipient in To."
-            return
-        }
-        compose.isSending = true
-        defer { compose.isSending = false }
-        guard await saveCompose() else { return }
-        do {
-            let response = try await client.command(
-                ["SendDraft": ["id": compose.data.id, "revision": compose.data.revision]],
-                as: SubmissionResponse.self
-            )
-            guard let submission = response.submission else { throw MailClientError.invalidResponse }
-            self.compose = nil
-            statusMessage = submission.state == "failed" ? "Could not send this message. Check the outbox." : "Message queued"
-            await refresh()
-        } catch {
-            compose.error = error.localizedDescription
-            handleUnauthorized(error)
-        }
-    }
 
-    func discardCompose() async {
-        guard let client, let compose, !compose.isSending else { return }
+        draft.action = action
+        defer { draft.action = nil }
+        let selected = draft.fields
+        if action == .close || action == .send {
+            guard await save(draft), !draft.hasChanges else { return }
+        } else if let saving = draft.saving {
+            _ = await saving.value
+        }
+        guard self.client === client, compose === draft, draft.fields == selected else { return }
+
+        let version = ["id": draft.data.id, "revision": draft.data.revision] as [String: Any]
         do {
-            try await client.performCommand(["DiscardDraft": ["id": compose.data.id, "revision": compose.data.revision]])
-            self.compose = nil
-            statusMessage = "Draft discarded"
-            await loadDraftRows()
+            switch action {
+            case .close:
+                compose = nil
+                await loadDraftRows()
+            case .discard:
+                try await client.performCommand(["DiscardDraft": version])
+                guard self.client === client, compose === draft else { return }
+                compose = nil
+                statusMessage = "Draft discarded"
+                await loadDraftRows()
+            case .send:
+                let response = try await client.command(["SendDraft": version], as: SubmissionResponse.self)
+                guard self.client === client, compose === draft else { return }
+                guard let submission = response.submission else { throw MailClientError.invalidResponse }
+                compose = nil
+                switch submission.state {
+                case "sent": statusMessage = selected.trackOpens ? "Message sent. Check Tracked mail for image loads." : "Message sent"
+                case "failed": statusMessage = "Could not send this message. Check the outbox."
+                default: statusMessage = "Message queued"
+                }
+                await refresh()
+            case .copy:
+                guard draft.data.attachments?.isEmpty != false else { return }
+                let data = try await beginDraft(account: draft.data.account, mode: "New", parent: nil)
+                guard self.client === client, compose === draft else { return }
+                try draft.moveEdits(to: data)
+                if await save(draft), compose === draft { statusMessage = "Draft saved as a new message" }
+            }
         } catch {
-            compose.error = error.localizedDescription
+            guard self.client === client, compose === draft else { return }
+            draft.error = error.localizedDescription
             handleUnauthorized(error)
         }
     }
@@ -392,7 +656,7 @@ final class MailModel {
         default:
             if let box = directory?.boxes?.first(where: { $0.id == scope }) { return box.title }
             if let box = directory?.unified?.first(where: { $0.id == scope }) { return box.title }
-            return viewData?.title ?? "Mail"
+            return mailboxData?.title ?? "Mail"
         }
     }
 
@@ -431,6 +695,10 @@ final class MailModel {
         let directoryResponse = try await client.command("Directory", as: DirectoryResponse.self)
         guard self.client === client else { return }
         directory = directoryResponse.directory
+        if compose == nil, let resumed = interruptedDraft?.resume(in: accounts) {
+            compose = resumed
+            self.interruptedDraft = nil
+        }
         guard generation == viewGeneration else { return }
         let viewResponse = try await client.command(viewCommand(after: nil), as: ViewResponse.self)
         let draftsResponse = try await client.command(
@@ -438,11 +706,11 @@ final class MailModel {
             as: DraftRowsResponse.self
         )
         guard self.client === client, generation == viewGeneration else { return }
-        viewData = viewResponse.view
+        mailboxData = viewResponse.view
         draftRows = draftsResponse.rows ?? []
         if let directoryRevision = directoryResponse.directory?.revision { revision = max(revision, directoryRevision) }
         if let viewRevision = viewResponse.view?.revision { revision = max(revision, viewRevision) }
-        if scope == "@inboxes", tab == nil { tab = viewResponse.view?.activeTab }
+        tab = viewResponse.view?.activeTab
         errorMessage = ""
     }
 
@@ -457,13 +725,13 @@ final class MailModel {
             let response = try await client.command(viewCommand(after: cursor), as: ViewResponse.self)
             guard generation == viewGeneration, let incoming = response.view else { return }
             if let incomingRevision = incoming.revision { revision = max(revision, incomingRevision) }
-            if cursor == nil, scope == "@inboxes", tab == nil { tab = incoming.activeTab }
-            if cursor != nil, var current = viewData {
+            if cursor == nil { tab = incoming.activeTab }
+            if cursor != nil, var current = mailboxData {
                 current.rows = (current.rows ?? []) + (incoming.rows ?? [])
                 current.next = incoming.next
-                viewData = current
+                mailboxData = current
             } else {
-                viewData = incoming
+                mailboxData = incoming
             }
             errorMessage = ""
         } catch {
@@ -481,7 +749,7 @@ final class MailModel {
             guard self.client === client else { return }
             draftRows = response.rows ?? []
         } catch {
-            handleUnauthorized(error)
+            if self.client === client { handleUnauthorized(error) }
         }
     }
 
@@ -495,7 +763,7 @@ final class MailModel {
         return [
             "View": [
                 "preset": "splits",
-                "route": ["scope": routeScope, "stack": NSNull(), "all": false, "tab": scope == "@inboxes" ? (tab as Any? ?? NSNull()) : NSNull(), "more": false, "open": []],
+                "route": ["scope": routeScope, "stack": NSNull(), "all": false, "tab": tab as Any? ?? NSNull(), "more": false, "open": []],
                 "epoch": viewEpoch,
                 "after": cursor as Any? ?? NSNull(),
                 "limit": 40,
@@ -504,8 +772,9 @@ final class MailModel {
         ]
     }
 
-    private func submitMail(key: MailKey, action: [String: Any], opened: Bool = false, reloadList: Bool) async {
-        guard let client else { return }
+    @discardableResult
+    private func submitMail(key: MailKey, action: Any, opened: Bool = false, reloadList: Bool) async -> Bool {
+        guard let client else { return false }
         var payload: [String: Any] = [
             "key": ["account": key.account, "id": key.id],
             "scope": scope,
@@ -515,33 +784,38 @@ final class MailModel {
         if opened { payload["opened"] = true }
         do {
             let answer = try await client.command(["SubmitMail": payload], as: MailActionResult.self)
+            guard self.client === client else { return false }
             if answer.changed { revision += 1 }
-            if reloadList { await loadView() }
+            if reloadList { await refresh() }
+            return true
         } catch {
+            guard self.client === client else { return false }
             handle(error)
+            return false
         }
     }
 
-    private func savePayload(for compose: ComposeDraft) -> [String: Any] {
+    private func savePayload(for data: DraftData, fields: ComposeDraft.Fields) -> [String: Any] {
         var payload: [String: Any] = [
-            "from": compose.from.nonEmpty.map { $0 as Any } ?? NSNull(),
-            "id": compose.data.id,
-            "revision": compose.data.revision,
+            "from": fields.from.nonEmpty.map { $0 as Any } ?? NSNull(),
+            "id": data.id,
+            "revision": data.revision,
             "fields": [
                 "request_read_receipt": false,
-                "to": RecipientList.parse(compose.to),
-                "cc": RecipientList.parse(compose.cc),
-                "bcc": RecipientList.parse(compose.bcc),
-                "subject": compose.subject,
-                "body": compose.body,
+                "track_opens": fields.trackOpens,
+                "to": RecipientList.parse(fields.to),
+                "cc": RecipientList.parse(fields.cc),
+                "bcc": RecipientList.parse(fields.bcc),
+                "subject": fields.subject,
+                "body": fields.body,
             ],
         ]
         if directory?.keepDraftCopy == true {
             payload["preserve"] = [
-                "account": compose.data.account,
-                "from": compose.from.nonEmpty.map { $0 as Any } ?? NSNull(),
-                "files": compose.data.attachments?.map(\.id) ?? [],
-                "quote": compose.data.quote ?? "",
+                "account": data.account,
+                "from": fields.from.nonEmpty.map { $0 as Any } ?? NSNull(),
+                "files": data.attachments?.map(\.id) ?? [],
+                "quote": data.quote ?? "",
             ]
         }
         return payload
@@ -556,10 +830,30 @@ final class MailModel {
     @discardableResult
     private func handleUnauthorized(_ error: Error) -> Bool {
         guard let clientError = error as? MailClientError, case .unauthorized = clientError else { return false }
-        resetSession()
-        errorMessage = "Your session has expired. Sign in again."
+        resetSession(expired: true)
+        errorMessage = interruptedDraft == nil
+            ? "Your session has expired. Sign in again."
+            : "Sign in again to resume your draft. Keep Pigeon open until you save your changes."
         return true
     }
+}
+
+enum MailSearchFailure {
+    case tooLong
+    case request(after: String?)
+}
+
+private struct MailSearchResponse: Decodable {
+    struct Page: Decodable {
+        struct Hit: Decodable { let row: ThreadRow }
+        let revision: Int
+        let hits: [Hit]
+        let next: String?
+        let more: Bool
+    }
+
+    let page: Page
+    enum CodingKeys: String, CodingKey { case page = "SearchPage" }
 }
 
 private enum MailActionResult: Decodable {

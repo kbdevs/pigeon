@@ -2,6 +2,7 @@ import type { Actions } from "../actions"
 import { el } from "../dom"
 import { fmtUnread } from "../format"
 import { icon } from "../icons"
+import { renderCategoryTabs } from "./categoryTabs"
 import type { AppState, DraftMode } from "../types"
 
 const COMPOSE_TITLES: Record<DraftMode, string> = {
@@ -195,28 +196,7 @@ export function renderBand(state: AppState, actions: Actions): HTMLElement {
     suffix ? el("span", { class: "band-lead-sub" }, `· ${suffix}`) : null,
   )
 
-  const tabs = state.view?.tabs ?? []
-  const activeTabId = state.tab ?? state.view?.active_tab ?? tabs[0]?.id ?? null
-  let tabsEl: HTMLElement | null = null
-  if (tabs.length > 0) {
-    tabsEl = el(
-      "nav",
-      { class: "tabs-track", role: "tablist", "aria-label": "Inbox sections" },
-      ...tabs.map((t) =>
-        el(
-          "button",
-          {
-            class: `tab-btn${t.id === activeTabId ? " is-active" : ""}`,
-            type: "button",
-            role: "tab",
-            "aria-selected": t.id === activeTabId ? "true" : "false",
-            onClick: () => actions.selectTab(t.id),
-          },
-          t.name,
-        ),
-      ),
-    )
-  }
+  const tabsEl = renderCategoryTabs(state, actions, "tabs-track", "tab-btn")
 
   return el(
     "header",

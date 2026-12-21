@@ -118,3 +118,18 @@ test("messages outside the latest window stay until the provider removes them", 
   assert.equal(messages[1].unseen, false)
   assert.match(socket.writes[4], /UID FETCH 2,1 \(UID FLAGS\)/)
 })
+
+test("a burst of mail resumes from the first new UID, even when UIDs have gaps", async () => {
+  const socket = fakeSocket("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 7] valid\r\n* 5 EXISTS\r\nA3 OK selected\r\n" +
+    "* 4 FETCH (UID 28 FLAGS () RFC822.SIZE 1)\r\n* 5 FETCH (UID 31 FLAGS () RFC822.SIZE 1)\r\nA4 OK latest\r\n" +
+    "* 2 FETCH (UID 17)\r\nA5 OK probe\r\n* 1 FETCH (UID 5)\r\nA6 OK probe\r\n" +
+    "* 2 FETCH (UID 17 FLAGS () RFC822.SIZE 1)\r\n* 3 FETCH (UID 23 FLAGS () RFC822.SIZE 1)\r\nA7 OK next\r\n" +
+    "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\nA8 OK old\r\n" +
+    "* 2 FETCH (UID 17 BODY[] {1}\r\na)\r\n* 3 FETCH (UID 23 BODY[] {1}\r\nb)\r\nA9 OK bodies\r\n")
+  const adapter = createImapAdapter(async () => socket)
+  const { messages } = await adapter.fetchInbox(account, 2, [{ uid: 5, validity: "7" }], { uid: 10, validity: "7" })
+  assert.deepEqual(messages.map(m => m.uid), [23, 17, 5])
+  assert.match(socket.writes[6], /FETCH 2:3 \(UID FLAGS RFC822\.SIZE\)/)
+  assert.match(socket.writes[8], /UID FETCH 23,17 \(UID BODY\.PEEK\[\]\)/)
+})

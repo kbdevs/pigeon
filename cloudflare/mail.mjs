@@ -2,6 +2,12 @@ import { seal, open } from "./vault.mjs"
 import PostalMime from "postal-mime"
 import { verifyImap, fetchInbox, updateFlags } from "./imap.mjs"
 import { verifySmtp, sendSmtp } from "./smtp.mjs"
+import { validEmail } from "./address.mjs"
+import { senderIcon } from "./sender-icons.mjs"
+import { categoryView, classify } from "./categories.mjs"
+import { refreshOutlook } from "./outlook.mjs"
+import { prepareTracking } from "./tracking.mjs"
+import { fetchOutlookInbox, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
 import { error, noStore } from "./passkeys.mjs"
 
 const providers = new Map([
@@ -20,15 +26,18 @@ const missing = () => fault("This item changed. Refresh and try again.")
 const box = (id, name, role, count, account = "") =>
   ({ id, name, role, count, account, leaf: name, depth: 0, hidden: false, parent: null })
 
-function connection({ provider, address }, password) {
+const senders = a => a.alias ? [a.address, a.alias] : [a.address]
+const overlaps = (a, b) => senders(a).some(x => senders(b).some(y => x.toLowerCase() === y.toLowerCase()))
+
+function connection({ provider, address, alias }, password) {
   const [imapHost, smtpHost, smtpPort] = providers.get(provider)
-  return { provider, address, password, imapHost, smtpHost, smtpPort }
+  return { provider, address, alias, password, imapHost, smtpHost, smtpPort }
 }
 
 function thread(row) {
   const { id, account, date, subject, sender, address, snippet, attachment } = row
   const key = { id, account }
-  const facts = { ...key, subject, date, category: "Personal", team: false, unread: !!row.unseen,
+  const facts = { ...key, subject, date, category: row.category ?? null, sender_icon: senderIcon(row), team: false, unread: !!row.unseen,
     starred: !!row.starred, attachment: !!attachment, invite: false, messages: 1, sender, preview: snippet,
     sender_address: address, unread_count: Number(row.unseen), draft: false }
   return { key, facts, participants: sender || address, people: [{ name: sender, address, me: false, sender: true }],
@@ -52,7 +61,7 @@ async function parseMessage(raw) {
     return { id: String(i), name: (a.filename || "Attachment").slice(0, 250), mime: a.mimeType, size: data.length,
       downloadable, cached: downloadable, too_large: !downloadable, inline: false }
   })
-  const content = { from, to: addresses(mail.to), cc: addresses(mail.cc), text, html, attachments,
+  const content = { from, to: addresses(mail.to), cc: addresses(mail.cc), replyTo: addresses(mail.replyTo), text, html, attachments,
     messageID: mail.messageId || null, clipped: text.length < (mail.text || "").length || html.length < (mail.html || "").length }
   return { content, files, subject: (mail.subject || "").slice(0, 998), date: Date.parse(mail.date) || Date.now() }
 }
@@ -60,11 +69,12 @@ async function parseMessage(raw) {
 // Only random entity IDs, record classes and a revision are indexed. Addresses,
 // subjects, provider IDs, flags, dates and content are encrypted together.
 export class MailStore {
-  constructor(storage, key, busy) {
+  constructor(storage, key, busy, env) {
     this.storage = storage
     this.sql = storage.sql
     this.key = key
     this.busy = busy
+    this.env = env
   }
   static init(sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS vault(kind TEXT, id TEXT, box TEXT NOT NULL, PRIMARY KEY(kind,id))")
@@ -87,18 +97,19 @@ export class MailStore {
     this.sql.exec("INSERT INTO vault VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET box=excluded.box", kind, id, box)
   }
   remove(kind, id) { this.sql.exec("DELETE FROM vault WHERE kind=? AND id=?", kind, id) }
-  async add(input) {
-    if (!input || Object.keys(input).length !== 3 || !providers.has(input.provider) ||
-        typeof input.address !== "string" || input.address.length > 320 ||
-        !/^[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+\.[^\s@\x00-\x1f\x7f]+$/u.test(input.address) ||
+  async add(input, valid) {
+    if (!input || Object.keys(input).some(k => !["provider", "address", "password", "alias"].includes(k)) ||
+        !providers.has(input.provider) || !validEmail(input.address) ||
+        (input.alias !== undefined && (input.provider !== "icloud" || !validEmail(input.alias) ||
+          input.alias.toLowerCase() === input.address.toLowerCase())) ||
         typeof input.password !== "string" || !input.password.trim() || input.password.length > 256 ||
         /[\x00-\x1f\x7f]/u.test(input.password)) return error(400, "Check the provider, email address and app password.")
     if (this.busy.has("add")) return error(409, "Another account is being added. Try again in a moment.")
     this.busy.add("add")
     try {
-      const { provider, address } = input
+      const { provider, address, alias } = input
       const accounts = await this.all("account")
-      if (accounts.some(a => a.address.toLowerCase() === address.toLowerCase())) return error(409, "This address is already in Pigeon.")
+      if (accounts.some(a => overlaps(a, input))) return error(409, "This address is already in Pigeon.")
       if (accounts.length >= 32) return error(409, "Pigeon already has 32 accounts.")
       const password = provider === "gmail" ? input.password.replaceAll(" ", "") : input.password
       const account = connection(input, password)
@@ -109,11 +120,46 @@ export class MailStore {
         return error(422, "Pigeon couldn’t connect to incoming and outgoing mail. Check the provider, address and app password.")
       }
       const id = crypto.randomUUID()
-      const row = { id, provider, address, password, checked: 0, trouble: null }
-      this.put("account", id, await this.pack("account", id, row))
+      const row = { id, provider, address, alias, password, checked: 0, trouble: null }
+      const box = await this.pack("account", id, row)
+      if (!valid()) return error(401, "Sign in again to connect this account.")
+      this.put("account", id, box)
       this.bump()
       return Response.json({ ok: true }, { headers: noStore })
     } finally { this.busy.delete("add") }
+  }
+  async addOutlook({ msID, address }, tokens, valid) {
+    if (!validEmail(address)) return error(400, "Check the Outlook address.")
+    if (this.busy.has("add")) return error(409, "Another account is being added.")
+    this.busy.add("add")
+    try {
+      const accounts = await this.all("account")
+      const existing = accounts.find(a => a.provider === "outlook" && a.msID === msID)
+      if (accounts.some(a => a !== existing && overlaps(a, { address }))) return error(409, "This address is already in Pigeon.")
+      if (!existing && accounts.length >= 32) return error(409, "Pigeon already has 32 accounts.")
+      const id = existing?.id || crypto.randomUUID()
+      const row = { id, provider: "outlook", msID, address, checked: 0, trouble: null }
+      const account = await this.pack("account", id, row)
+      const auth = await this.pack("oauth", id, tokens)
+      if (!valid()) return error(401, "Sign in again to connect Outlook.")
+      if (this.busy.has(id)) return error(409, "Mail is syncing. Try again in a moment.")
+      this.storage.transactionSync(() => {
+        this.put("account", id, account)
+        this.put("oauth", id, auth)
+        this.bump()
+      })
+      return Response.json({ ok: true }, { headers: noStore })
+    } finally { this.busy.delete("add") }
+  }
+  // Call only while holding the account lock. Store refresh tokens separately
+  // so writes to sync status cannot restore a token after rotation.
+  async accessToken(id) {
+    let tokens = await this.get("oauth", id)
+    if (tokens.expires <= Date.now() + 60000) {
+      tokens = await refreshOutlook(this.env, tokens.refreshToken)
+      this.put("oauth", id, await this.pack("oauth", id, tokens))
+    }
+    return tokens.accessToken
   }
   deleteMessage(row) {
     this.remove("message", row.id)
@@ -125,8 +171,14 @@ export class MailStore {
     this.busy.add(a.id)
     try {
       const known = (await this.all("message")).filter(m => m.account === a.id)
-      const { uidValidity, messages } = await fetchInbox(connection(a, a.password), 40, known)
+      const baseline = a.uidValidity ?? known[0]?.validity
+      const previousUID = a.lastUID ?? known.reduce((max, row) => typeof row.uid === "number" ? Math.max(max, row.uid) : max, 0)
+      const { uidValidity, messages, partial } = a.provider === "outlook"
+        ? await fetchOutlookInbox(await this.accessToken(a.id), known)
+        : await fetchInbox(connection(a, a.password), 40, known, { validity: baseline, uid: previousUID })
       const seen = new Set(), writes = []
+      // Do not upload the initial mailbox import or a rebuilt UID namespace.
+      const established = baseline ? baseline === uidValidity : !!a.checked && !a.trouble
       for (const msg of messages) {
         const old = known.find(m => m.uid === msg.uid && m.validity === uidValidity)
         const id = old?.id || crypto.randomUUID()
@@ -143,6 +195,10 @@ export class MailStore {
           }
           Object.assign(row, { date, subject, sender: content.from.name, address: content.from.address,
             snippet: preview(content.text), attachment: !!content.attachments.length })
+          if (this.env.OPENROUTER_API_KEY && established && (a.provider === "outlook" || msg.uid > previousUID)) {
+            row.category = "Primary"
+            row.sortAttempts = 0
+          }
           for (const [part, data] of files) {
             const fileID = crypto.randomUUID()
             row.files.push(fileID)
@@ -153,13 +209,15 @@ export class MailStore {
         }
         writes.push(["message", id, await this.pack("message", id, row)])
       }
-      const expired = known.filter(m => !seen.has(m.id))
+      const expired = partial ? [] : known.filter(m => !seen.has(m.id))
       this.storage.transactionSync(() => {
         for (const old of expired) this.deleteMessage(old)
         for (const write of writes) this.put(...write)
         if (expired.length || writes.length || a.trouble || !a.checked) this.bump()
       })
       a.trouble = null
+      a.uidValidity = uidValidity
+      if (a.provider !== "outlook") a.lastUID = messages.reduce((max, msg) => Math.max(max, msg.uid), established ? previousUID : 0)
     } catch {
       a.trouble = "Couldn’t sync mail"
       this.bump()
@@ -169,6 +227,42 @@ export class MailStore {
         this.put("account", a.id, await this.pack("account", a.id, a))
       } finally { this.busy.delete(a.id) }
     }
+  }
+  async sortPending() {
+    const key = this.env.OPENROUTER_API_KEY
+    if (!key || this.busy.has("sort")) return false
+    this.busy.add("sort")
+    try {
+      let changed = false
+      const pending = (await this.all("message")).filter(m => Number.isInteger(m.sortAttempts) &&
+        (!m.retryAfter || m.retryAfter <= Date.now())).slice(0, 24)
+      const sort = async row => {
+        if (this.busy.has(row.account)) return
+        let category
+        try { category = await classify(row, key) } catch { /* Keep it visible in Primary. */ }
+        // Read the current flags after the remote call. Never undo a concurrent move or edit.
+        const current = this.sql.exec("SELECT box FROM vault WHERE kind='message' AND id=?", row.id).toArray()[0]
+        if (!current) return
+        const message = await open(this.key, "message/" + row.id, current.box)
+        if (category) message.category = category
+        if (category || message.sortAttempts >= 2) {
+          delete message.sortAttempts
+          delete message.retryAfter
+        } else {
+          message.sortAttempts++
+          message.retryAfter = Date.now() + 60000 * message.sortAttempts
+        }
+        const next = await this.pack("message", row.id, message)
+        if (this.busy.has(row.account)) return
+        const result = this.sql.exec("UPDATE vault SET box=? WHERE kind='message' AND id=? AND box=?", next, row.id, current.box)
+        if (result.rowsWritten && category && category !== row.category) {
+          this.bump()
+          changed = true
+        }
+      }
+      for (let i = 0; i < pending.length; i += 4) await Promise.all(pending.slice(i, i + 4).map(sort))
+      return changed
+    } finally { this.busy.delete("sort") }
   }
   async syncDue(force = false) {
     const due = (await this.all("account")).filter(a => force || Date.now() - a.checked > 90000)
@@ -187,8 +281,9 @@ export class MailStore {
     const drafts = this.sql.exec("SELECT count(*) AS n FROM vault WHERE kind='draft'").one().n
     return { keep_draft_copy: true, repairing: false, network: "Online", download_anyway: false, auto_images: false,
       revision: this.revision, auto_archive_signin: false, inbox, starred,
-      accounts: accounts.map(({ id, address, trouble, checked }) => ({
-        info: { id, address, name: address, kind: "pigeon", owner: id }, identities: [{ address, name: "", default: true, verified: true }],
+      accounts: accounts.map(({ id, address, alias, trouble, checked }) => ({
+        info: { id, address, name: address, kind: "pigeon", owner: id },
+        identities: senders({ address, alias }).map((address, index) => ({ address, name: "", default: index === 0, verified: true })),
         sender_aliases: [], rights: { can_draft: true, can_send: true, open: true, mark: "Remote", star: "Remote",
           archive: "Remote", trash: "Remote", remote_writes: true }, trouble, sync: checked ? "Idle" : "Syncing",
       })),
@@ -200,11 +295,18 @@ export class MailStore {
   async view(arg, search) {
     const scope = arg.route?.scope
     const text = String(arg.text || "").slice(0, 512).toLowerCase()
-    const rows = (await this.all("message")).filter(row => {
+    let rows = (await this.all("message")).filter(row => {
       if (search) return [row.subject, row.sender, row.address, row.snippet].some(s => s.toLowerCase().includes(text))
       if (scope === "Starred") return row.starred
       return scope === "Inboxes" || scope?.Mailbox === row.account + "/inbox"
     }).sort((a, b) => b.date - a.date || a.id.localeCompare(b.id))
+    let tabs = [], active_tab = null
+    if (!search && (scope === "Inboxes" || (typeof scope?.Mailbox === "string" && scope.Mailbox.endsWith("/inbox")))) {
+      const view = categoryView(rows, arg.route?.tab)
+      rows = view.rows
+      tabs = view.tabs
+      active_tab = view.active_tab
+    }
     const start = Math.max(0, Number(arg.after) || 0)
     const limit = Math.max(1, Math.min(Number(arg.limit) || 40, 100))
     const page = rows.slice(start, start + limit).map(thread)
@@ -212,7 +314,7 @@ export class MailStore {
     if (search) return { SearchPage: { revision: this.revision, top: start, total: rows.length, next, more: !!next, hits: page.map(row => ({ row })) } }
     return { View: { first_ordinal: start, first_conversation: start, revision: this.revision, epoch: arg.epoch,
       clock: { now_ms: Date.now(), offset_s: 0, zone: "UTC", hour12: true }, title: "Mail", count: asCount(rows),
-      rows_total: rows.length, rows: page.map(Thread => ({ Thread })), next, tabs: [], active_tab: null } }
+      rows_total: rows.length, rows: page.map(Thread => ({ Thread })), next, tabs, active_tab } }
   }
   async read(name, arg) {
     const row = await this.get("message", arg.key?.id)
@@ -227,7 +329,7 @@ export class MailStore {
       return { Attachment: { name: file.name, mime: file.mime, bytes: file.size, data } }
     }
     if (name === "RichBody") return { RichBody: rich }
-    const header = { ...body, id, date, preview: snippet, quoted: null, parts: [], mailboxes: [account + "/inbox"],
+    const header = { ...body, id, date, sender_icon: senderIcon(row), preview: snippet, quoted: null, parts: [], mailboxes: [account + "/inbox"],
       mime: html ? "text/html" : "text/plain", fetchable: false, unread: !!row.unseen, starred: !!row.starred,
       images_allowed: false, images_guarded: true, automated: null, problem: null, arrived_at: null }
     const message = { header, text: body.text, text_cut: null, content: "Loaded", from_raw: row.address, from_me: false, impostor: null }
@@ -247,7 +349,8 @@ export class MailStore {
     this.busy.add(row.account)
     try {
       const a = await this.get("account", row.account)
-      await updateFlags(connection(a, a.password), row.validity, row.uid, changes)
+      if (a.provider === "outlook") await updateOutlookFlags(await this.accessToken(a.id), row.uid, changes)
+      else await updateFlags(connection(a, a.password), row.validity, row.uid, changes)
       if (changes.archive || changes.trash) this.deleteMessage(row)
       else this.put("message", row.id, await this.pack("message", row.id, { ...row, ...changes }))
       this.bump()
@@ -264,15 +367,22 @@ export class MailStore {
     if (mode !== "New") {
       const source = await this.get("message", parent)
       if (!source || source.account !== account) return missing()
-      const { from, to, cc, text, messageID } = await this.get("body", parent)
+      const { from, to, cc, replyTo = [], text, messageID } = await this.get("body", parent)
       const forward = mode === "Forward"
       const prefix = forward ? "Fwd: " : "Re: "
       fields.subject = source.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? source.subject : prefix + source.subject
       if (!forward) {
-        fields.to = [from.address].filter(Boolean)
+        if (row.alias && [...to, ...cc].some(a => a.address.toLowerCase() === row.alias.toLowerCase())) draft.from = row.alias
+        const exclude = new Set(senders(row).map(v => v.toLowerCase()))
+        const unique = recipients => recipients.map(a => a.address).filter(address => {
+          if (!validEmail(address) || exclude.has(address.toLowerCase())) return false
+          exclude.add(address.toLowerCase())
+          return true
+        })
+        fields.to = unique(replyTo.length ? replyTo : [from])
+        if (!fields.to.length && senders(row).some(a => a.toLowerCase() === from.address.toLowerCase())) fields.to = unique(to)
         if (mode === "ReplyAll") {
-          const exclude = new Set([from.address.toLowerCase(), row.address.toLowerCase()])
-          fields.cc = [...new Set([...to, ...cc].map(a => a.address).filter(a => a && !exclude.has(a.toLowerCase())))]
+          fields.cc = unique([...to, ...cc])
         }
         draft.parent_id = messageID
         draft.refs = messageID ? [messageID] : []
@@ -300,13 +410,22 @@ export class MailStore {
       if (!d) return missing()
       if (name === "GetDraft") return { Draft: d }
       if (arg.revision !== d.revision) return fault("This draft changed on another device. Reopen it to see the latest version.")
+      const uncertain = "Delivery is uncertain. Check Sent before you discard this draft or start a new message."
+      if (d.sending && name !== "DiscardDraft") return fault(uncertain)
       if (name === "SaveDraft") {
         const f = arg.fields
         if (!f || ![f.to, f.cc, f.bcc].every(list => Array.isArray(list) && list.length <= 100 &&
             list.every(v => typeof v === "string" && v.length <= 320)) ||
-            typeof f.subject !== "string" || typeof f.body !== "string" || (arg.from && arg.from !== d.from))
+            typeof f.subject !== "string" || typeof f.body !== "string" ||
+            (f.track_opens !== undefined && typeof f.track_opens !== "boolean"))
           return fault("Check the recipients and sender.")
+        if (arg.from != null && arg.from !== d.from) {
+          const account = await this.get("account", d.account)
+          if (!account || !senders(account).includes(arg.from)) return fault("Choose a sender for this account.")
+          d.from = arg.from
+        }
         d.fields = { to: f.to, cc: f.cc, bcc: f.bcc, subject: f.subject, body: f.body }
+        if (f.track_opens === true) d.fields.track_opens = true
         d.revision++
         d.updated = Date.now()
         if (encode(JSON.stringify(d)).length > 1000000) return fault("This draft is too large to save.")
@@ -316,14 +435,35 @@ export class MailStore {
       }
       if (name === "SendDraft") {
         const a = await this.get("account", d.account)
+        const outlook = a.provider === "outlook"
+        if (outlook && this.busy.has(a.id)) return fault("Mail is syncing. Try again in a moment.")
+        if (outlook) this.busy.add(a.id)
+        let saveTracking
         try {
-          if (d.quote) d.fields.body += "\n\n" + d.quote
-          await sendSmtp(connection(a, a.password), d)
-        } catch { return fault("Pigeon couldn’t confirm delivery. Check Sent before you try again.") }
+          const outgoing = structuredClone(d)
+          if (d.quote) outgoing.fields.body += "\n\n" + d.quote
+          if (d.fields.track_opens === true) saveTracking = await prepareTracking(this, outgoing)
+          const token = outlook ? await this.accessToken(a.id) : null
+          // Persist before contacting the provider. A restart must not enable a second delivery.
+          this.put("draft", id, await this.pack("draft", id, { ...d, sending: true }))
+          if (outlook) await sendOutlook(token, outgoing)
+          else await sendSmtp(connection(a, a.password), outgoing)
+        } catch (error) {
+          if (error.uncertain) return fault(uncertain)
+          this.put("draft", id, await this.pack("draft", id, d))
+          return fault("Pigeon couldn’t send this message. Check the sender and recipients, then try again.")
+        } finally { if (outlook) this.busy.delete(a.id) }
+        this.remove("draft", id)
+        this.bump()
+        // A tracking failure after acceptance must never offer a retry.
+        if (saveTracking) {
+          try { this.storage.transactionSync(saveTracking) } catch {}
+        }
+        return { Submission: { id: this.revision, account: d.account, state: "sent", due_ms: null, waiting: null, failure: null } }
       }
       this.remove("draft", id)
       this.bump()
-      return name === "SendDraft" ? { Submission: { id: this.revision, account: d.account, state: "sent", due_ms: null, waiting: null, failure: null } } : "Removed"
+      return "Removed"
     } finally { this.busy.delete(id) }
   }
   async command(name, arg) {

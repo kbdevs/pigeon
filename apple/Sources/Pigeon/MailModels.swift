@@ -36,6 +36,7 @@ struct AccountInfo: Decodable {
 
 struct AccountEntry: Decodable, Identifiable {
     let info: AccountInfo?
+    let identities: [DraftIdentity]?
     let rights: AccountRights?
     let trouble: String?
 
@@ -103,6 +104,7 @@ struct ThreadFacts: Decodable {
     let messages: Int?
     let sender: String?
     let senderAddress: String?
+    let senderIcon: String?
     let preview: String?
 
     enum CodingKeys: String, CodingKey {
@@ -114,6 +116,7 @@ struct ThreadFacts: Decodable {
         case messages
         case sender
         case senderAddress = "sender_address"
+        case senderIcon = "sender_icon"
         case preview
     }
 }
@@ -208,12 +211,28 @@ struct ReaderMessageHeader: Decodable {
     let id: String?
     let date: Double?
     let from: MailAddress?
+    let senderIcon: String?
     let to: [MailAddress]?
     let cc: [MailAddress]?
     let text: String?
     let preview: String?
     let unread: Bool?
     let starred: Bool?
+    let clipped: Bool?
+    let attachments: [ReaderAttachment]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, date, from, to, cc, text, preview, unread, starred, clipped, attachments
+        case senderIcon = "sender_icon"
+    }
+}
+
+struct ReaderAttachment: Decodable, Identifiable {
+    let id: String
+    let name: String?
+    let size: Int64?
+    let inline: Bool?
+    let downloadable: Bool?
 }
 
 struct ReaderMessage: Decodable, Identifiable {
@@ -221,7 +240,9 @@ struct ReaderMessage: Decodable, Identifiable {
     let text: String?
     let content: String?
 
-    var id: String { header?.id ?? UUID().uuidString }
+    private enum CodingKeys: CodingKey { case header, text, content }
+    private let fallbackID = UUID().uuidString
+    var id: String { header?.id ?? fallbackID }
 }
 
 struct ReaderPage: Decodable {
@@ -233,6 +254,34 @@ struct ReaderPage: Decodable {
 
 struct ReaderWithBodies: Decodable {
     let page: ReaderPage?
+    var bodies: [String: RichBody] = [:]
+}
+
+struct RichBody: Decodable {
+    let html: String
+}
+
+extension ReaderWithBodies {
+    private enum CodingKeys: CodingKey { case page, bodies }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        page = try container.decodeIfPresent(ReaderPage.self, forKey: .page)
+        // Each entry is [message ID, rich body or null]. Keep the plain text if one fails.
+        guard var entries = try? container.nestedUnkeyedContainer(forKey: .bodies) else { return }
+        while !entries.isAtEnd {
+            let entry = try entries.superDecoder()
+            guard var pair = try? entry.unkeyedContainer(),
+                  let id = try? pair.decode(String.self),
+                  let body = try? pair.decode(RichBody.self) else { continue }
+            bodies[id] = body
+        }
+    }
+}
+
+struct DraftIdentity: Decodable {
+    let address: String
+    let verified: Bool
 }
 
 struct DraftFields: Decodable {
@@ -241,6 +290,12 @@ struct DraftFields: Decodable {
     let bcc: [String]?
     let subject: String?
     let body: String?
+    let trackOpens: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case to, cc, bcc, subject, body
+        case trackOpens = "track_opens"
+    }
 }
 
 struct DraftData: Decodable {

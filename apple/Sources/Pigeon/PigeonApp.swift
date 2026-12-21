@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 @main
 struct PigeonApp: App {
@@ -88,13 +93,14 @@ private struct MailWorkspace: View {
     @Bindable var model: MailModel
     @State private var selection: String? = "@inboxes"
     @State private var column: NavigationSplitViewColumn = .detail
+    @State private var path: [MailKey] = []
 
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $column) {
             MailSidebar(model: model, selection: $selection)
                 .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 320)
         } detail: {
-            NavigationStack {
+            NavigationStack(path: $path) {
                 MailListScreen(model: model)
                     .navigationDestination(for: MailKey.self) { key in
                         ReaderScreen(model: model, key: key)
@@ -108,6 +114,7 @@ private struct MailWorkspace: View {
             Task { await model.selectScope(newValue) }
         }
         .onChange(of: model.scope) { _, newValue in
+            path.removeAll()
             selection = newValue
         }
     }
@@ -129,6 +136,7 @@ private struct MailSidebar: View {
                 Label("Drafts", systemImage: "doc")
                     .tag("@drafts")
                     .badge(model.draftRows.count)
+                TrackedMailButton(model: model)
             }
 
             let common = (model.directory?.unified ?? [])
@@ -145,6 +153,15 @@ private struct MailSidebar: View {
 
             ForEach(model.accounts) { account in
                 Section(account.title) {
+                    if let trouble = account.trouble?.nonEmpty {
+                        Button {
+                            Task { await model.refresh(force: true) }
+                        } label: {
+                            Label("\(trouble). Retry", systemImage: "arrow.clockwise")
+                                .font(.subheadline)
+                        }
+                        .disabled(model.isRefreshing)
+                    }
                     ForEach((model.directory?.boxes ?? []).filter {
                         $0.account == account.info?.id && !$0.isHidden && $0.role != "all" && $0.role != "flagged"
                     }) { box in
@@ -157,6 +174,10 @@ private struct MailSidebar: View {
         }
         .listStyle(.sidebar)
         .navigationTitle("Pigeon")
+        #if os(iOS)
+        .toolbarTitleDisplayMode(.inlineLarge)
+        .contentMargins(.top, 10, for: .scrollContent)
+        #endif
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -185,25 +206,28 @@ private struct MailSidebar: View {
 private struct MailListScreen: View {
     @Bindable var model: MailModel
     @State private var showingAddAccount = false
+    @State private var searchPresented = false
+
+    private var searchPlacement: SearchFieldPlacement {
+        #if os(iOS)
+        .navigationBarDrawer(displayMode: .always)
+        #else
+        .toolbar
+        #endif
+    }
 
     var body: some View {
         List {
-            if model.scope == "@inboxes", let tabs = model.viewData?.tabs, !tabs.isEmpty {
-                Section {
-                    Picker("Inbox", selection: tabBinding) {
-                        ForEach(tabs) { tab in
-                            Text(tab.name).tag(tab.id)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+            if !model.showingSearch, !model.accounts.isEmpty, let tabs = model.viewData?.tabs, !tabs.isEmpty {
+                InboxCategories(tabs: tabs, selection: tabBinding)
+                    .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
-                }
             }
 
-            if model.isDraftsScope {
+            if model.isDraftsScope && !model.showingSearch {
                 let drafts = model.draftsForCurrentScope()
-                if drafts.isEmpty && threadRows.isEmpty {
+                if drafts.isEmpty && !hasThreads {
                     emptyState("No drafts", detail: "Messages you start and save appear here.")
                 } else if !drafts.isEmpty {
                     Section("Saved Drafts") {
@@ -217,10 +241,8 @@ private struct MailListScreen: View {
                         }
                     }
                 }
-            } else if threadRows.isEmpty {
-                if model.isLoading {
-                    ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
-                }
+            } else if !model.showingSearch && !hasThreads && model.isLoading {
+                ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
             }
 
             ForEach(model.viewData?.rows ?? []) { row in
@@ -232,34 +254,30 @@ private struct MailListScreen: View {
                         .padding(.top, 8)
                         .listRowSeparator(.hidden)
                 case let .thread(thread):
-                    NavigationLink(value: thread.key) {
-                        ThreadRowView(thread: thread, clock: model.viewData?.clock)
-                    }
-                    .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
+                    ThreadRowView(model: model, thread: thread)
+                        .listRowInsets(EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 16))
                 }
             }
 
-            if model.viewData?.next != nil {
+            if model.viewData?.next != nil && model.searchFailure == nil {
                 Button {
                     Task { await model.loadMore() }
                 } label: {
                     HStack {
                         Spacer()
-                        if model.isLoading { ProgressView() } else { Text("Load more") }
+                        if model.listIsLoading {
+                            ProgressView().accessibilityLabel("Loading more messages")
+                        } else {
+                            Text("Load more")
+                        }
                         Spacer()
                     }
                 }
-                .disabled(model.isLoading)
+                .disabled(model.listIsLoading)
                 .listRowSeparator(.hidden)
             }
 
-            if let error = model.errorMessage.nonEmpty {
-                Text(error)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .listRowSeparator(.hidden)
-            }
-            if let status = model.statusMessage.nonEmpty {
+            if !model.showingSearch, let status = model.statusMessage.nonEmpty {
                 Text(status)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -267,12 +285,46 @@ private struct MailListScreen: View {
             }
         }
         .listStyle(.plain)
+        .safeAreaInset(edge: .bottom) {
+            if case let .request(after) = model.searchFailure, hasThreads {
+                HStack {
+                    Text(after == nil ? "Couldn’t refresh results." : "Couldn’t load more results.")
+                        .font(.callout)
+                    Spacer()
+                    Button("Try again") { model.search(after: after) }
+                }
+                .padding()
+                .background(.bar)
+            } else if let error = model.errorMessage.nonEmpty {
+                HStack {
+                    Text(error).font(.callout)
+                    Spacer()
+                    Button("Refresh") { Task { await model.refresh(force: true) } }
+                        .disabled(model.isRefreshing)
+                }
+                .padding()
+                .background(.bar)
+            }
+        }
         .overlay {
-            if !model.isDraftsScope && threadRows.isEmpty && !model.isLoading && model.errorMessage.isEmpty {
+            if model.showingSearch && !hasThreads {
+                MailSearchStatus(model: model)
+            } else if !model.isDraftsScope && !hasThreads && !model.isLoading && model.errorMessage.isEmpty {
                 mailboxEmptyState
             }
         }
-        .navigationTitle(model.title(for: model.scope))
+        .navigationTitle(model.showingSearch ? "Synced inboxes" : model.title(for: model.scope))
+        .searchable(text: $model.searchText, isPresented: $searchPresented,
+                    placement: searchPlacement, prompt: "Search synced inboxes")
+        .autocorrectionDisabled()
+        .onSubmit(of: .search) {
+            if model.viewData == nil { model.search() }
+        }
+        .onChange(of: model.scope) { searchPresented = false }
+        #if os(iOS)
+        .textInputAutocapitalization(.never)
+        .toolbarTitleDisplayMode(.inlineLarge)
+        #endif
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -292,7 +344,9 @@ private struct MailListScreen: View {
             }
             ToolbarItem {
                 Menu {
-                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+                    Button("Search mail", systemImage: "magnifyingglass") { searchPresented = true }
+                        .keyboardShortcut("f", modifiers: .command)
+                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh(force: true) } }
                     Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         Task { await model.signOut() }
                     }
@@ -302,7 +356,7 @@ private struct MailListScreen: View {
                 }
             }
         }
-        .refreshable { await model.refresh() }
+        .refreshable { await model.refresh(force: true) }
         .sheet(isPresented: $showingAddAccount) {
             AddAccountView(model: model)
         }
@@ -311,9 +365,9 @@ private struct MailListScreen: View {
         }
     }
 
-    private var threadRows: [ThreadRow] {
-        (model.viewData?.rows ?? []).compactMap {
-            if case let .thread(thread) = $0 { thread } else { nil }
+    private var hasThreads: Bool {
+        (model.viewData?.rows ?? []).contains {
+            if case .thread = $0 { true } else { false }
         }
     }
 
@@ -338,6 +392,16 @@ private struct MailListScreen: View {
                 .buttonStyle(.borderedProminent)
             }
             .padding(.horizontal, 24)
+        } else if let selected = model.tab, selected != "all",
+                  let tab = model.viewData?.tabs?.first(where: { $0.id == selected }) {
+            ContentUnavailableView {
+                Label("No mail in \(tab.name)", systemImage: "tray")
+            } description: {
+                Text("Pigeon sorts new mail as it arrives. Earlier messages are in All.")
+            } actions: {
+                Button("Show all mail") { Task { await model.selectTab("all") } }
+            }
+            .padding(.horizontal, 24)
         } else {
             ContentUnavailableView("No mail here", systemImage: "tray", description: Text("Pull down to refresh this mailbox."))
                 .padding(.horizontal, 24)
@@ -351,63 +415,213 @@ private struct MailListScreen: View {
     }
 }
 
-private struct ThreadRowView: View {
-    let thread: ThreadRow
-    let clock: ViewClock?
+private struct MailSearchStatus: View {
+    let model: MailModel
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Circle()
-                .fill(thread.facts?.unread == true ? Color.white : Color.clear)
-                .frame(width: 8, height: 8)
-                .padding(.top, 6)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(thread.sender)
-                        .fontWeight(thread.facts?.unread == true ? .semibold : .regular)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text(dateLabel(thread.facts?.date, clock: clock))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                }
-                HStack(spacing: 6) {
-                    Text(thread.title)
-                        .font(.body.weight(thread.facts?.unread == true ? .semibold : .regular))
-                        .lineLimit(1)
-                    if thread.facts?.starred == true {
-                        Image(systemName: "star.fill").font(.caption2).foregroundStyle(.white)
-                    }
-                    if thread.facts?.attachment == true {
-                        Image(systemName: "paperclip").font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                if let preview = thread.facts?.preview?.nonEmpty {
-                    Text(preview)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
+        switch model.searchFailure {
+        case .tooLong:
+            ContentUnavailableView("Search text is too long", systemImage: "magnifyingglass",
+                                   description: Text("Try a shorter name or phrase."))
+        case .request:
+            ContentUnavailableView {
+                Label("Couldn’t search synced inboxes", systemImage: "magnifyingglass")
+            } actions: {
+                Button("Try again") { model.search() }
+            }
+        case nil:
+            if model.listIsLoading {
+                ProgressView("Searching synced inboxes…")
+            } else {
+                ContentUnavailableView("No matches in synced inboxes", systemImage: "magnifyingglass",
+                                       description: Text("Try a different sender, subject, or phrase from a message preview."))
             }
         }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ThreadRowView: View {
+    let model: MailModel
+    let thread: ThreadRow
+    @State private var updating = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var unread: Bool { thread.facts?.unread == true }
+    private var starred: Bool { thread.facts?.starred == true }
+
+    var body: some View {
+        NavigationLink(value: thread.key) {
+            HStack(alignment: .top, spacing: 12) {
+                SenderIcon(model: model, path: thread.facts?.senderIcon, unread: unread)
+                VStack(alignment: .leading, spacing: 3) {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                        : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+                    layout {
+                        Text(thread.sender)
+                            .font(.body.weight(unread ? .bold : .medium))
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: 6) {
+                            if let count = thread.facts?.messages, count > 1 {
+                                Text("\(count)").accessibilityLabel("\(count) messages")
+                            }
+                            if starred {
+                                Image(systemName: "star.fill").foregroundStyle(.primary)
+                                    .accessibilityLabel("Starred")
+                            }
+                            if thread.facts?.attachment == true {
+                                Image(systemName: "paperclip").accessibilityLabel("Attachment")
+                            }
+                            Text(mailDate(thread.facts?.date, clock: model.viewData?.clock))
+                                .monospacedDigit()
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                    }
+                    Text(thread.title)
+                        .font(.subheadline.weight(unread ? .semibold : .regular))
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    if let preview = thread.facts?.preview?.nonEmpty {
+                        Text(MailBody.preview(preview))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(model.accounts.count > 1 ? 1 : 2)
+                    }
+                    if model.accounts.count > 1,
+                       let account = model.accounts.first(where: { $0.info?.id == thread.key.account }) {
+                        Label(account.address.nonEmpty ?? account.title, systemImage: "tray")
+                            .labelStyle(.titleAndIcon)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.top, 1)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(unread ? "Unread" : "Read")
+        }
+        .navigationLinkIndicatorVisibility(.hidden)
+        .swipeActions(edge: .leading) {
+            readButton
+            starButton
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            archiveButton
+            trashButton
+        }
+        .contextMenu {
+            readButton
+            starButton
+            Divider()
+            archiveButton
+            trashButton
+        }
+        .disabled(updating)
     }
 
-    private func dateLabel(_ value: Double?, clock: ViewClock?) -> String {
-        guard let value, value > 0 else { return "" }
-        let date = Date(timeIntervalSince1970: value / 1000)
-        let now = clock?.nowMS.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
-        if Calendar.current.isDate(date, inSameDayAs: now) {
-            return date.formatted(date: .omitted, time: .shortened)
+    private var readButton: some View {
+        Button(unread ? "Mark as read" : "Mark as unread", systemImage: unread ? "envelope.open" : "envelope") {
+            apply(.read(unread))
         }
-        if Calendar.current.isDate(date, equalTo: now, toGranularity: .year) {
-            return date.formatted(.dateTime.month(.abbreviated).day())
-        }
-        return date.formatted(.dateTime.month(.abbreviated).day().year())
     }
+
+    private var starButton: some View {
+        Button(starred ? "Remove star" : "Star", systemImage: starred ? "star.slash" : "star") {
+            updating = true
+            Task {
+                await model.toggleStar(thread.key, currentValue: starred)
+                updating = false
+            }
+        }
+    }
+
+    private var archiveButton: some View {
+        Button("Archive", systemImage: "archivebox") { apply(.archive) }
+    }
+
+    private var trashButton: some View {
+        Button("Move to Trash", systemImage: "trash", role: .destructive) { apply(.trash) }
+    }
+
+    private func apply(_ action: MessageAction) {
+        updating = true
+        Task {
+            await model.applyAction(action, to: thread.key)
+            updating = false
+        }
+    }
+}
+
+struct SenderIcon: View {
+    let model: MailModel
+    let path: String?
+    var unread = false
+    @ScaledMetric(relativeTo: .body) private var diameter = 40.0
+    @State private var iconData: Data?
+    @State private var loadedPath: String?
+
+    var body: some View {
+        let size = min(diameter, 52)
+        Circle()
+            .fill(Color(white: 0.2))
+            .overlay {
+                if loadedPath == path, let iconData, let image = senderPlatformImage(iconData) {
+                    image.resizable().scaledToFit().grayscale(1)
+                        .padding(path == "/sender-icons/testflight.png" ? 0 : size * 0.11)
+                        .background(.white)
+                } else {
+                    Image(systemName: "person.fill").foregroundStyle(.secondary)
+                }
+            }
+            .clipShape(Circle())
+            .frame(width: size, height: size)
+            .overlay(alignment: .topLeading) {
+                if unread {
+                    Circle().fill(.white).frame(width: 9, height: 9)
+                        .background(.black, in: Circle().inset(by: -2))
+                }
+            }
+            .accessibilityHidden(true)
+            .task(id: path) {
+                iconData = nil
+                loadedPath = nil
+                guard let path else { return }
+                let data = await model.senderIconData(path: path)
+                guard !Task.isCancelled else { return }
+                iconData = data
+                loadedPath = path
+            }
+    }
+}
+
+private func senderPlatformImage(_ data: Data) -> Image? {
+    #if canImport(UIKit)
+    guard let image = UIImage(data: data) else { return nil }
+    return Image(uiImage: image)
+    #elseif canImport(AppKit)
+    guard let image = NSImage(data: data) else { return nil }
+    return Image(nsImage: image)
+    #else
+    return nil
+    #endif
+}
+
+func mailDate(_ value: Double?, clock: ViewClock?) -> String {
+    guard let value, value > 0 else { return "" }
+    let date = Date(timeIntervalSince1970: value / 1000)
+    let now = clock?.nowMS.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
+    if Calendar.current.isDate(date, inSameDayAs: now) {
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+    if Calendar.current.isDate(date, equalTo: now, toGranularity: .year) {
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+    return date.formatted(.dateTime.month(.abbreviated).day().year())
 }
 
 private struct DraftRowView: View {
@@ -428,113 +642,67 @@ private struct DraftRowView: View {
     }
 }
 
-private struct ReaderScreen: View {
-    @Bindable var model: MailModel
-    let key: MailKey
-
-    var body: some View {
-        ScrollView {
-            if model.loadingReader {
-                ProgressView().padding(.top, 36)
-            } else if let error = model.readerError.nonEmpty {
-                ContentUnavailableView("Couldn’t open this message", systemImage: "exclamationmark.mail", description: Text(error))
-            } else if model.readerMessages.isEmpty {
-                ContentUnavailableView("No message content", systemImage: "envelope")
-            } else {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(model.readerMessages) { message in
-                        MessageCard(message: message)
-                    }
-                }
-                .frame(maxWidth: 860, alignment: .leading)
-                .padding()
-                .frame(maxWidth: .infinity)
-            }
-        }
-        .navigationTitle(model.reader?.page?.title ?? "Message")
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    Task { await model.toggleStar(key, currentValue: model.isStarred(key)) }
-                } label: {
-                    Label(model.isStarred(key) ? "Remove Star" : "Star", systemImage: model.isStarred(key) ? "star.fill" : "star")
-                }
-                Menu {
-                    Button("Reply", systemImage: "arrowshape.turn.up.left") { reply("Reply") }
-                    Button("Reply All", systemImage: "arrowshape.turn.up.left.2") { reply("ReplyAll") }
-                    Button("Forward", systemImage: "arrowshape.turn.up.right") { reply("Forward") }
-                } label: {
-                    Label("Reply", systemImage: "arrowshape.turn.up.left")
-                }
-            }
-        }
-        .task(id: key.id) { await model.openReader(key) }
-        .refreshable { await model.openReader(key) }
-    }
-
-    private func reply(_ mode: String) {
-        let parent = model.readerMessages.last?.header?.id
-        Task { await model.startDraft(mode: mode, account: key.account, parent: parent) }
-    }
-}
-
-private struct MessageCard: View {
-    let message: ReaderMessage
-
-    var body: some View {
-        let header = message.header
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(header?.from?.displayName ?? "Unknown sender")
-                    .font(.headline)
-                if let to = header?.to, !to.isEmpty {
-                    Text("To: \(to.map(\.displayName).joined(separator: ", "))")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                if let cc = header?.cc, !cc.isEmpty {
-                    Text("Cc: \(cc.map(\.displayName).joined(separator: ", "))")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                if let date = header?.date, date > 0 {
-                    Text(Date(timeIntervalSince1970: date / 1000).formatted(date: .long, time: .shortened))
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            Divider()
-            Text(header?.text?.nonEmpty ?? header?.preview ?? "No readable text in this message.")
-                .font(.body)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(18)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.quaternary, lineWidth: 1)
-        }
-    }
-}
-
 private struct ComposeView: View {
     @Bindable var model: MailModel
     @Bindable var compose: ComposeDraft
+    @Environment(\.scenePhase) private var scenePhase
     @State private var confirmDiscard = false
+    @State private var confirmExit = false
+    @State private var showCopies: Bool
+    @FocusState private var focusedField: String?
+
+    init(model: MailModel, compose: ComposeDraft) {
+        self.model = model
+        self.compose = compose
+        _showCopies = State(initialValue: !compose.fields.cc.isEmpty || !compose.fields.bcc.isEmpty)
+    }
+
+    private var title: String {
+        switch compose.data.mode {
+        case "Reply": "Reply"
+        case "ReplyAll": "Reply All"
+        case "Forward": "Forward"
+        default: "New Message"
+        }
+    }
+
+    private var senders: [String] {
+        let account = model.accounts.first { $0.info?.id == compose.data.account }
+        return account?.identities?.filter(\.verified).map(\.address) ?? []
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Recipients") {
-                    if !compose.from.isEmpty { LabeledContent("From", value: compose.from) }
-                    TextField("To", text: $compose.to)
-                    TextField("Cc", text: $compose.cc)
-                    TextField("Bcc", text: $compose.bcc)
+                Section {
+                    let senders = self.senders
+                    if senders.count > 1, senders.contains(compose.fields.from) {
+                        Picker("From", selection: $compose.fields.from) {
+                            ForEach(senders, id: \.self) { Text($0) }
+                        }
+                    } else if !compose.fields.from.isEmpty {
+                        LabeledContent("From", value: compose.fields.from)
+                    }
+                    HStack {
+                        recipient("To", text: $compose.fields.to)
+                        if !showCopies {
+                            Button("Cc/Bcc") {
+                                showCopies = true
+                                focusedField = "Cc"
+                            }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Show Cc and Bcc")
+                        }
+                    }
+                    if showCopies {
+                        recipient("Cc", text: $compose.fields.cc)
+                        recipient("Bcc", text: $compose.fields.bcc)
+                    }
                 }
                 Section {
-                    TextField("Subject", text: $compose.subject)
-                    TextEditor(text: $compose.body)
+                    TextField("Subject", text: $compose.fields.subject)
+                    TextEditor(text: $compose.fields.body)
+                        .focused($focusedField, equals: "Body")
                         .frame(minHeight: 230)
                         .accessibilityLabel("Message body")
                 }
@@ -556,22 +724,52 @@ private struct ComposeView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                if let error = compose.error.nonEmpty {
-                    Text(error).font(.callout).foregroundStyle(.secondary)
-                }
             }
-            .disabled(compose.isSending || compose.isSaving)
-            .navigationTitle(compose.data.mode == "Reply" ? "Reply" : compose.data.mode == "Forward" ? "Forward" : "New Message")
+            .defaultFocus($focusedField, compose.fields.to.isEmpty ? "To" : "Body")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let error = compose.error.nonEmpty {
+                        Label(error, systemImage: "exclamationmark.circle").font(.callout)
+                        if compose.hasChanges {
+                            Button("Review Draft Options") { confirmExit = true }
+                                .disabled(compose.saving != nil)
+                        }
+                    }
+                    Toggle("Track opens", systemImage: "eye", isOn: $compose.fields.trackOpens)
+                        .toggleStyle(.switch)
+                    if compose.fields.trackOpens {
+                        Text("Recipients see a tracking notice. Pigeon records the first image load. Mail apps can block the image or load it through a proxy.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+                .background(.bar)
+            }
+            .disabled(compose.action != nil)
+            .navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { Task { await model.closeCompose() } }
-                        .disabled(compose.isSaving || compose.isSending)
+                    Button("Close") {
+                        if compose.hasChanges && !compose.error.isEmpty && compose.saving == nil {
+                            confirmExit = true
+                        } else {
+                            Task { await model.finishCompose(compose, action: .close) }
+                        }
+                    }
+                    .disabled(compose.action != nil)
                 }
                 ToolbarItem {
                     Menu {
                         Button("Save Draft", systemImage: "square.and.arrow.down") {
-                            Task { _ = await model.saveCompose() }
+                            Task { await model.saveCompose(compose) }
                         }
+                        .keyboardShortcut("s", modifiers: .command)
                         Button("Discard Draft", systemImage: "trash", role: .destructive) {
                             confirmDiscard = true
                         }
@@ -579,26 +777,93 @@ private struct ComposeView: View {
                     } label: {
                         Label("Draft options", systemImage: "ellipsis.circle")
                     }
-                    .disabled(compose.isSaving || compose.isSending)
+                    .disabled(compose.action != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        Task { await model.sendCompose() }
+                        Task { await model.finishCompose(compose, action: .send) }
                     } label: {
-                        if compose.isSending { ProgressView().controlSize(.small) }
+                        if compose.action == .send { ProgressView().controlSize(.small) }
                         else { Text("Send") }
                     }
-                    .disabled(compose.isSaving || compose.isSending)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(compose.action != nil)
                 }
             }
             .confirmationDialog("Discard this draft?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-                Button("Discard Draft", role: .destructive) { Task { await model.discardCompose() } }
-                    .foregroundStyle(.white)
+                Button("Discard Draft", role: .destructive) {
+                    Task { await model.finishCompose(compose, action: .discard) }
+                }
                 Button("Keep Editing", role: .cancel) { }
             } message: {
                 Text("This removes the draft from all your devices.")
             }
+            .confirmationDialog("Unsaved changes", isPresented: $confirmExit, titleVisibility: .visible) {
+                Button("Retry Save and Close") {
+                    Task { await model.finishCompose(compose, action: .close) }
+                }
+                if compose.data.attachments?.isEmpty != false {
+                    Button("Save as New Message") {
+                        Task { await model.finishCompose(compose, action: .copy) }
+                    }
+                }
+                Button("Close Without Saving", role: .destructive) { model.closeWithoutSaving(compose) }
+                    .disabled(compose.saving != nil)
+                Button("Keep Editing", role: .cancel) { }
+            } message: {
+                Text("If you close without saving, you lose your unsaved changes. The draft on the server stays as it is.")
+            }
         }
         .interactiveDismissDisabled()
+        .task(id: compose.fields) {
+            guard compose.hasChanges || compose.saving != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+            await model.saveCompose(compose, automatically: true)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard compose.hasChanges || compose.saving != nil else { return }
+            if phase == .background {
+                saveInBackground()
+            } else if phase == .active {
+                Task { await model.saveCompose(compose, automatically: true) }
+            }
+        }
+    }
+
+    private func saveInBackground() {
+        #if os(iOS)
+        let app = UIApplication.shared
+        var identifier = UIBackgroundTaskIdentifier.invalid
+        func finish() {
+            guard identifier != .invalid else { return }
+            app.endBackgroundTask(identifier)
+            identifier = .invalid
+        }
+        identifier = app.beginBackgroundTask(withName: "Save draft") { finish() }
+        #endif
+        Task {
+            if compose.action != nil {
+                _ = await compose.saving?.value
+            } else {
+                await model.saveCompose(compose, automatically: true)
+            }
+            #if os(iOS)
+            finish()
+            #endif
+        }
+    }
+
+    private func recipient(_ label: String, text: Binding<String>) -> some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("", text: text)
+                .focused($focusedField, equals: label)
+                .accessibilityLabel(label)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                #endif
+        }
     }
 }

@@ -5,6 +5,7 @@ import { composeTitle, renderReaderActions } from "../views/band"
 import { renderCompose } from "../views/compose"
 import { draftCursorId, renderList, threadCursorId } from "../views/list"
 import { renderReader } from "../views/reader"
+import { renderCategoryTabs } from "../views/categoryTabs"
 import {
   activePlaceTitle,
   canCompose,
@@ -22,27 +23,7 @@ function renderCompactTabs(
   actions: Actions,
   className: string,
 ): HTMLElement | null {
-  if (state.searchQuery !== null) return null
-  const tabs = state.view?.tabs ?? []
-  if (tabs.length === 0) return null
-  const activeTabId = state.tab ?? state.view?.active_tab ?? tabs[0]?.id ?? null
-  return el(
-    "nav",
-    { class: `classic-tabs ${className}`.trim(), role: "tablist", "aria-label": "Inbox sections" },
-    ...tabs.map((t) =>
-      el(
-        "button",
-        {
-          class: `classic-tab${t.id === activeTabId ? " is-active" : ""}`,
-          type: "button",
-          role: "tab",
-          "aria-selected": t.id === activeTabId ? "true" : "false",
-          onClick: () => actions.selectTab(t.id),
-        },
-        t.name,
-      ),
-    ),
-  )
+  return renderCategoryTabs(state, actions, `classic-tabs ${className}`.trim(), "classic-tab")
 }
 
 export const classicSkin: UiSkin = {

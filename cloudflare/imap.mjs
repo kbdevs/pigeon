@@ -149,15 +149,34 @@ const fetchEntries = rows => {
   })).filter(row => Number.isSafeInteger(row.uid) && row.uid > 0)
 }
 
+// When a burst exceeds the window, find the oldest new sequence number.
+// UIDs can have gaps. A bounded binary search avoids downloading a whole folder.
+async function inboxWindow(imap, limit, cursor) {
+  const first = Math.max(1, imap.exists - limit + 1)
+  const metadata = async range => fetchEntries(await imap.command(`FETCH ${range} (UID FLAGS RFC822.SIZE)`))
+    .sort((a, b) => b.sequence - a.sequence)
+  const latest = await metadata(first + ":*")
+  if (first === 1 || cursor?.validity !== imap.uidValidity || !Number.isSafeInteger(cursor.uid) ||
+      !latest.length || latest.at(-1).uid <= cursor.uid + 1) return latest
+  let low = 1, high = first
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    const row = fetchEntries(await imap.command(`FETCH ${mid} (UID)`)).find(r => r.sequence === mid)
+    if (!row) throw cleanError()
+    if (row.uid <= cursor.uid) low = mid + 1
+    else high = mid
+  }
+  return low === first ? latest : metadata(`${low}:${low + limit - 1}`)
+}
+
 export const createImapAdapter = connector => ({
   verifyImap: account => create(account, connector, async () => true),
-  fetchInbox: (account, limit = 40, known = []) => create(account, connector, async imap => {
+  fetchInbox: (account, limit = 40, known = [], cursor) => create(account, connector, async imap => {
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_MESSAGES) throw cleanError()
     if (!Array.isArray(known)) throw cleanError()
     const exists = imap.exists || 0
     if (!exists) return { uidValidity: imap.uidValidity, messages: [] }
-    const first = Math.max(1, exists - limit + 1)
-    const metadata = fetchEntries(await imap.command(`FETCH ${first}:* (UID FLAGS RFC822.SIZE)`)).sort((a, b) => b.sequence - a.sequence)
+    const metadata = await inboxWindow(imap, limit, cursor)
     const knownUids = new Set(known.filter(x => x?.validity === imap.uidValidity).map(x => Number(x.uid)))
     // A sequence window moving forward says nothing about older UIDs. Ask
     // the provider about the cached UIDs outside this window before pruning.
@@ -222,5 +241,5 @@ export const createImapAdapter = connector => ({
 
 const production = createImapAdapter(defaultConnector)
 export const verifyImap = account => production.verifyImap(account)
-export const fetchInbox = (account, limit = 40, known = []) => production.fetchInbox(account, limit, known)
+export const fetchInbox = (account, limit = 40, known = [], cursor) => production.fetchInbox(account, limit, known, cursor)
 export const updateFlags = (account, uidValidity, uid, changes) => production.updateFlags(account, uidValidity, uid, changes)

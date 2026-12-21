@@ -24,7 +24,7 @@ struct PigeonCommands: Commands {
                 .keyboardShortcut("2", modifiers: .command)
             Button("Drafts") { Task { await model.selectScope("@drafts") } }
                 .keyboardShortcut("3", modifiers: .command)
-            Button("Refresh") { Task { await model.refresh() } }
+            Button("Refresh") { Task { await model.refresh(force: true) } }
                 .keyboardShortcut("r", modifiers: .command)
             Divider()
             Button("Add Account…") {
@@ -69,7 +69,7 @@ struct CommandPalette: View {
                 NotificationCenter.default.post(name: .pigeonShowAddAccount, object: nil)
             },
             CommandAction(title: "Refresh", detail: "Sync mail", symbol: "arrow.clockwise") {
-                Task { await model.refresh() }
+                Task { await model.refresh(force: true) }
             }
         ]
         if !model.canCompose { result.removeFirst() }

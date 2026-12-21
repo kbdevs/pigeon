@@ -3,6 +3,7 @@ import { el, keycaps, modSymbol } from "../dom"
 import { fmtCount, fmtRowTime } from "../format"
 import { icon } from "../icons"
 import type { AppState, ConvKey, DraftRowData, ThreadRow } from "../types"
+import { mailPreview, senderIcon } from "./mailDisplay"
 
 export function threadCursorId(key: ConvKey): string {
   return `${key.account}\x1f${key.id}`
@@ -16,7 +17,7 @@ let lastPointerX = -1
 let lastPointerY = -1
 
 function onRowPointerMove(ev: PointerEvent, id: string, actions: Actions): void {
-  if (ev.clientX === lastPointerX && ev.clientY === lastPointerY) return
+  if (ev.pointerType === "touch" || (ev.clientX === lastPointerX && ev.clientY === lastPointerY)) return
   lastPointerX = ev.clientX
   lastPointerY = ev.clientY
   actions.setCursor(id)
@@ -28,90 +29,88 @@ export interface RenderListOptions {
   tag?: "main" | "section" | "div"
 }
 
-function buildThreadRow(
-  thread: ThreadRow,
+function buildRow(
+  item: ThreadRow | DraftRowData,
   state: AppState,
   actions: Actions,
   activeKey: string | null,
+  showAccount: boolean,
 ): HTMLElement {
-  const id = threadCursorId(thread.key)
-  const f = thread.facts
-  const senderLabel = thread.participants || f.sender || f.sender_address || "(No sender)"
-  const subjectLabel = f.subject || "(No subject)"
-  const previewLabel = f.preview || ""
+  const isThread = "facts" in item
+  const facts = isThread ? item.facts : null
+  const id = isThread ? threadCursorId(item.key) : draftCursorId(item.id)
+  const data = isThread ? item.facts : item
+  const accountId = isThread ? item.key.account : item.account
+  const account = state.dir?.accounts.find((a) => a.info.id === accountId)
+  const address = account?.info.address || facts?.arrived_at || account?.info.name
+  const sender = isThread
+    ? item.participants || item.facts.sender || item.facts.sender_address
+    : item.to.join(", ") || "Draft"
+  const senderLabel = sender || "(No sender)"
+  const subject = data.subject || "(No subject)"
   const isCursor = state.cursorKey === id
-  const isReading = activeKey !== null && activeKey === id
-
-  const flags: Node[] = []
-  if (f.attachment) flags.push(icon("paperclip", 13))
-  if (f.starred) flags.push(icon("starFilled", 13))
-
-  const row = el(
-    "div",
-    {
-      class: `mail-row${f.unread ? " is-unread" : ""}${isCursor ? " is-cursor" : ""}${isReading ? " is-reading" : ""}`,
-      role: "option",
-      "aria-selected": isCursor ? "true" : "false",
-      "aria-current": isReading ? "true" : undefined,
-      dataset: { cursorId: id },
-      onPointermove: (ev: PointerEvent) => onRowPointerMove(ev, id, actions),
-      onClick: () => actions.openThread(thread),
-    },
-    f.unread ? el("span", { class: "unread-dot", "aria-label": "Unread" }) : null,
-    el(
-      "div",
-      { class: "row-sender" },
-      el("span", { class: "row-sender-name" }, senderLabel),
-      f.messages > 1 ? el("span", { class: "row-count" }, String(f.messages)) : null,
-    ),
-    el(
-      "div",
-      { class: "row-main" },
-      el("span", { class: "row-subject" }, subjectLabel),
-      previewLabel ? el("span", { class: "row-preview" }, previewLabel) : null,
-    ),
-    el("div", { class: "row-flags" }, ...flags),
-    el("div", { class: "row-time" }, fmtRowTime(f.date, state.view?.clock ?? null)),
-  )
-  return row
-}
-
-function buildDraftRow(
-  draft: DraftRowData,
-  state: AppState,
-  actions: Actions,
-  activeKey: string | null,
-): HTMLElement {
-  const id = draftCursorId(draft.id)
-  const isCursor = state.cursorKey === id
-  const isReading = activeKey !== null && activeKey === id
-  const toLabel = draft.to.length > 0 ? draft.to.join(", ") : "Draft"
-  const subjectLabel = draft.subject || "(No subject)"
+  const isReading = activeKey === id
+  const tools: HTMLElement[] = []
+  if (isThread && account && !item.facts.draft && state.screen !== "compose" && !isDraftsScope(state)) {
+    if (account.rights.star !== "Refused") {
+      const label = item.facts.starred ? "Unstar" : "Star"
+      tools.push(el("button", {
+        type: "button", class: "icon-btn", title: `${label} (S)`, "aria-label": label,
+        onClick: () => actions.toggleStar(item.key, item.facts.starred),
+      }, icon(item.facts.starred ? "starFilled" : "star")))
+    }
+    if (account.rights.archive !== "Refused") {
+      tools.push(el("button", {
+        type: "button", class: "icon-btn", title: "Mark done (E)", "aria-label": "Mark done",
+        onClick: () => actions.archiveKey(item.key, isReading),
+      }, icon("check")))
+    }
+  }
 
   return el(
     "div",
     {
-      class: `mail-row${isCursor ? " is-cursor" : ""}${isReading ? " is-reading" : ""}`,
-      role: "option",
-      "aria-selected": isCursor ? "true" : "false",
+      class: `mail-row${facts?.unread ? " is-unread" : ""}${isCursor ? " is-cursor" : ""}${isReading ? " is-reading" : ""}`,
+      role: "row",
+      "aria-selected": String(isCursor),
       "aria-current": isReading ? "true" : undefined,
       dataset: { cursorId: id },
       onPointermove: (ev: PointerEvent) => onRowPointerMove(ev, id, actions),
-      onClick: () => actions.openDraftRow(draft),
+      onFocusin: () => actions.setCursor(id),
+      onClick: () => isThread ? actions.openThread(item) : actions.openDraftRow(item),
     },
+    senderIcon(facts?.sender_icon),
     el(
       "div",
-      { class: "row-sender" },
-      el("span", { class: "row-sender-name" }, toLabel),
+      { class: "row-sender", role: "gridcell" },
+      facts?.unread ? el("span", { class: "unread-dot" }, el("span", { class: "sr-only" }, "Unread")) : null,
+      el("button", {
+        class: "row-sender-name", type: "button", dir: "auto", title: facts?.sender_address || senderLabel,
+        "aria-label": `Open ${subject} · ${senderLabel}`,
+      }, senderLabel),
+      facts && facts.messages > 1 ? el("span", { class: "row-count" }, String(facts.messages)) : null,
     ),
     el(
       "div",
-      { class: "row-main" },
-      el("span", { class: "row-subject" }, subjectLabel),
-      draft.preview ? el("span", { class: "row-preview" }, draft.preview) : null,
+      { class: "row-main", role: "gridcell" },
+      el("span", { class: "row-subject", title: subject, dir: "auto" }, mailPreview(subject)),
+      data.preview ? el("span", { class: "row-preview", dir: "auto" }, mailPreview(data.preview)) : null,
     ),
-    el("div", { class: "row-flags" }),
-    el("div", { class: "row-time" }, fmtRowTime(draft.date, state.view?.clock ?? null)),
+    showAccount && address
+      ? el("div", { class: "row-account", title: address, role: "gridcell" },
+          icon("inbox", 13), el("bdi", { dir: "ltr" }, address))
+      : null,
+    el(
+      "div",
+      { class: "row-end", role: "gridcell" },
+      facts?.attachment ? el("span", { role: "img", "aria-label": "Attachment" }, icon("paperclip", 13)) : null,
+      facts?.starred ? el("span", { role: "img", "aria-label": "Starred" }, icon("starFilled", 13)) : null,
+      el("span", { class: "row-time" }, fmtRowTime(data.date, state.view?.clock ?? null)),
+      tools.length ? el("div", {
+        class: "row-tools",
+        onClick: (ev: MouseEvent) => ev.stopPropagation(),
+      }, ...tools) : null,
+    ),
   )
 }
 
@@ -215,12 +214,23 @@ export function renderList(
 
   const scroll = el("div", {
     class: "list-scroll",
-    role: "listbox",
+    role: "grid",
     "aria-label": "Conversations",
+    onKeydown: (ev: KeyboardEvent) => {
+      // Let Enter activate a focused row button before the global cursor handler.
+      if (!(ev.target instanceof HTMLButtonElement)) return
+      if (ev.key === "Enter") ev.stopPropagation()
+      if (["j", "k", "ArrowUp", "ArrowDown"].includes(ev.key)) ev.target.blur()
+    },
     onClick: (ev: MouseEvent) => {
       if (ev.target === scroll) actions.setCursor(null)
     },
   })
+
+  const showAccount = (state.dir?.accounts.length ?? 0) > 1 &&
+    (state.searchQuery !== null || !state.dir?.boxes.some((b) => b.id === state.scope))
+  const appendRow = (item: ThreadRow | DraftRowData) =>
+    scroll.appendChild(buildRow(item, state, actions, activeKey, showAccount))
 
   if (state.searchQuery !== null) {
     if (state.searchHits.length === 0) {
@@ -235,7 +245,7 @@ export function renderList(
       return tray
     }
     for (const hit of state.searchHits) {
-      scroll.appendChild(buildThreadRow(hit.row, state, actions, activeKey))
+      appendRow(hit.row)
     }
     if (state.searchNext) {
       scroll.appendChild(
@@ -271,11 +281,11 @@ export function renderList(
     } else {
       if (localDrafts.length > 0) {
         scroll.appendChild(el("div", { class: "day-heading" }, "Saved drafts"))
-        for (const d of localDrafts) scroll.appendChild(buildDraftRow(d, state, actions, activeKey))
+        for (const d of localDrafts) appendRow(d)
       }
       if (indexedThreads.length > 0) {
         if (localDrafts.length > 0) scroll.appendChild(el("div", { class: "day-heading" }, "Synced drafts"))
-        for (const r of indexedThreads) scroll.appendChild(buildThreadRow(r.Thread, state, actions, activeKey))
+        for (const r of indexedThreads) appendRow(r.Thread)
       }
       tray.appendChild(scroll)
     }
@@ -304,7 +314,7 @@ export function renderList(
         if ("Heading" in row) {
           scroll.appendChild(el("div", { class: "day-heading" }, row.Heading.label))
         } else if ("Thread" in row) {
-          scroll.appendChild(buildThreadRow(row.Thread, state, actions, activeKey))
+          appendRow(row.Thread)
         }
       }
       if (state.nextCursor) {

@@ -5,7 +5,7 @@
 1. Open [Pigeon](https://pigeon.karstenpalmer.com) or the Apple app. Select **Sign in with passkey**. Use the same synced passkey on all devices.
 2. Select **Add account** in the empty inbox. For another account, use Settings on the web or the person with a plus sign in the app.
 3. Enter the mailbox address and select Google, iCloud, Yahoo, Fastmail, AOL or Zoho. For Google Workspace, choose Google.
-4. Use your provider’s link to create an app password. Enter it in Pigeon and select **Add** or **Add account**. Your provider must permit IMAP and SMTP access. Each address needs its own setup.
+4. Use your provider’s link to create an app password. Enter it in Pigeon and select **Add** or **Add account**. Your provider must permit IMAP and SMTP access. For an iCloud custom address that shares an inbox, enter the address as an alias on the iCloud account.
 
 One person owns the mailbox. Each signed-in device can read and send mail from all connected accounts. Sign out on a device to end its session. Pigeon allows 32 sessions, each for up to 12 hours.
 
@@ -29,7 +29,21 @@ On the web, use J and K to move, Return to open, R to reply, A to reply to all, 
 
 The Worker checks mail when a signed-in client requests the mailbox directory. Open clients refresh about once a minute. Automatic checks cover up to three accounts at a time, starting with the oldest check. **Check mail** requests all accounts. No Mac service or private tunnel is required.
 
-The first sync reads the newest 40 messages in each inbox. Later syncs retain cached messages while the provider still has them in the inbox. A sync can miss messages if more than 40 arrive between checks. Pigeon does not import the full folder history. Search covers the cached sender, subject and preview. Messages over 1 MiB or beyond the 5 MiB download budget for a check show headers only. Open these in the provider’s mail app. Pigeon stores drafts in its own database. Sending uses the provider’s SMTP server.
+The first IMAP sync reads the newest 40 messages in each inbox. Later checks keep cached messages while they remain in the inbox. If more than 40 messages arrive, Pigeon reads them in batches on successive checks. Search covers the cached sender, subject and preview. Messages over 1 MiB or beyond the 5 MiB download budget for a check show headers only. Open these in the provider’s mail app. Pigeon stores drafts in its own database and sends through the provider.
+
+## Inbox categories
+
+Select **All** for the complete synced inbox. **Primary** includes personal mail and direct requests. **Transactions** includes orders, payments and bookings. **Updates** includes alerts and routine notices. **Promotions** includes offers and sales. Each tab shows the unread count for the current inbox. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
+
+To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All**. While a decision is pending, the message also appears in **Primary**. It stays there if retries fail.
+
+For each decision, the Worker sends the sender’s base domain, up to 150 characters of the subject and up to 170 characters of the preview. It filters links, email addresses and common codes. The remaining text can still contain sensitive information. Pigeon uses `liquid/d1.3-ultra`, requires zero data retention, and disables data collection and fallback providers. It encrypts the result with the mail record.
+
+## Images and open tracking
+
+Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For other eligible domains, the Worker requests an icon from Google’s favicon service using the base domain. Personal addresses at common shared mail providers use a neutral icon. A logo does not verify the sender’s identity.
+
+**Track opens** is off by default. When enabled on a draft, it adds a small remote image to the HTML copy. **Tracked mail** shows the first image load, which can come from a mail proxy. A reader can also block images. This signal cannot confirm that a person read the message. Pigeon stores up to 200 records and does not save the viewer’s IP address or user agent in them. Stop tracking a message to delete its record and ignore later loads.
 
 ## Encryption
 
@@ -49,3 +63,5 @@ The first sync reads the newest 40 messages in each inbox. Later syncs retain ca
 6. Run the test script in [the Worker package](../cloudflare/package.json). Tests use simulated providers and a synthetic passkey. They never send mail.
 
 For Apple builds, generate the project with XcodeGen from [project.yml](../apple/project.yml). Select Pigeon-macOS or Pigeon-iOS. Enable Associated Domains for the iOS App ID. Check that the webcredentials entry on the website matches the signed application identifier. Archive Pigeon-iOS to upload it to the matching App Store Connect app.
+
+For Outlook on the web, [register a Microsoft Entra application](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app) that accepts personal Microsoft accounts. Use the HTTPS root of your Pigeon domain, including the trailing slash, for the web redirect URI. Request delegated access for `offline_access`, `User.Read`, `Mail.ReadWrite` and `Mail.Send`. Set the Worker secrets `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`. The Outlook option appears when both secrets are present.

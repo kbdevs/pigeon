@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@simplewebauthn/server": "13",
-    "postal-mime": "4.2.1"
+    "postal-mime": "4.2.1",
+    "tldts": "7.6.10"
   }
 }

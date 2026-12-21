@@ -26,6 +26,21 @@ struct PigeonTests {
     }
 
     @Test
+    func acceptsOnlySenderIconPaths() {
+        for path in ["/sender-icons/a.png", "/sender-icons/a-9.png",
+                     "/api/sender-icon/12345678-1234-abcd-9876-1234567890ab"] {
+            #expect(MailClient.isValidSenderIconPath(path))
+        }
+        for path in ["https://pigeon.karstenpalmer.com/sender-icons/a.png", "//evil.test/sender-icons/a.png",
+                     "/sender-icons/A.png", "/sender-icons/a.PNG", "/sender-icons/a.svg",
+                     "/sender-icons/a/b.png", "/sender-icons/\(String(repeating: "a", count: 65)).png",
+                     "/api/sender-icon/12345678-1234-ABCD-9876-1234567890ab",
+                     "/api/sender-icon/{12345678-1234-abcd-9876-1234567890ab}"] {
+            #expect(!MailClient.isValidSenderIconPath(path))
+        }
+    }
+
+    @Test
     func decodesTheServerThreadTag() throws {
         let json = #"{"Thread":{"key":{"account":"mailbox-1","id":"thread-9"},"facts":{"subject":"A note","unread":true},"participants":"Ada"}}"#
         let row = try JSONDecoder().decode(ViewRow.self, from: Data(json.utf8))

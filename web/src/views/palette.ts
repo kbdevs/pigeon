@@ -369,7 +369,18 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
     { title: "Inbox", keywords: "important mail home", run: () => actions.openScope("@inboxes", null) },
     { title: "Starred", keywords: "flagged favorites", run: () => actions.openScope("@starred") },
     { title: "Drafts", keywords: "saved unsent", run: () => actions.openScope("@drafts") },
+    { title: "Tracked mail", keywords: "tracking opens image loads pixel", run: () => actions.openSettings("tracking") },
   )
+  const inboxScope = state.scope === "@inboxes" || state.dir?.boxes.some((box) => box.id === state.scope && box.role === "inbox")
+  if (inboxScope) {
+    for (const tab of state.view?.tabs ?? []) {
+      commands.push({
+        title: `Inbox: ${tab.name}`,
+        keywords: `category ${tab.name.toLowerCase()}`,
+        run: () => actions.selectTab(tab.id),
+      })
+    }
+  }
   if (accounts.some(a => !isAccountPigeon(a.info.kind))) commands.push(
     { title: "Sent", keywords: "outbox", run: () => actions.openScope("@sent") },
     { title: "Archive", keywords: "done all mail", run: () => actions.openScope(archiveScopeId(state)) },

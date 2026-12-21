@@ -3,6 +3,10 @@ import { Passkeys, authPaths, digest, error, noStore, randomToken, validToken } 
 
 import { MailStore } from "./mail.mjs"
 import { mailKey, open, seal, sessionKey } from "./vault.mjs"
+import { finishOutlook, startOutlook } from "./outlook.mjs"
+import { imageResponse, pixelPath, recordLoad, tracking } from "./tracking.mjs"
+import { iconResponse } from "./sender-icons.mjs"
+const iconPath = /^\/api\/sender-icon\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/
 
 const lifetime = 12 * 60 * 60
 const reads = new Set(["Directory", "View", "SearchMail", "DraftRows", "ReaderWithBodies", "RichBody", "GetDraft", "Attachment"])
@@ -13,16 +17,26 @@ function cookie(token, age) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
     if (url.origin !== "https://" + env.RP_ID) return error(403, "Invalid server")
     if (url.pathname === "/.well-known/apple-app-site-association" && request.method === "GET") {
       return Response.json({ webcredentials: { apps: ["7P5XQ4V7S5.com.sonjawohlgemuth.pigeon"] } })
     }
+    // Strip all request metadata before the durable object sees an image load.
+    if (pixelPath.test(url.pathname) && !url.search && ["GET", "HEAD"].includes(request.method)) {
+      if (request.method === "GET") {
+        ctx.waitUntil(env.INBOX.getByName("passkey-owner").fetch(new Request(url.href)).catch(() => {}))
+      }
+      return imageResponse()
+    }
     const auth = authPaths.has(url.pathname)
-    if (url.search || (!auth && !["/auth/logout", "/api/info", "/api/command", "/api/connect", "/api/accounts"].includes(url.pathname)))
+    const tracked = url.pathname === "/api/tracking"
+    if (url.search || (!auth && !iconPath.test(url.pathname) && !["/auth/logout", "/api/info", "/api/command", "/api/connect", "/api/accounts",
+      "/api/tracking", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)))
       return error(404, "Not found")
-    const post = auth || ["/auth/logout", "/api/command", "/api/accounts"].includes(url.pathname)
+    const post = auth || (tracked && request.method === "POST") ||
+      ["/auth/logout", "/api/command", "/api/accounts", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)
     if (request.method !== (post ? "POST" : "GET")) return error(405, "Method not allowed")
     const origin = request.headers.get("Origin")
     if ((post || origin || url.pathname === "/api/connect") && origin !== url.origin)
@@ -30,7 +44,7 @@ export default {
     if (request.headers.get("Sec-Fetch-Site") === "cross-site") return error(403, "Invalid origin")
     if (!validToken(env.MAIL_KEY) || env.MAIL_KEY === env.ENROLLMENT_KEY)
       return error(503, "Server setup incomplete")
-    if (auth || url.pathname === "/api/accounts") {
+    if (auth || url.pathname === "/api/accounts" || url.pathname.startsWith("/api/outlook/")) {
       const { success } = await env.LOGINS.limit({ key: request.headers.get("CF-Connecting-IP") || "unknown" })
       if (!success) return error(429, "Try again in a minute")
     }
@@ -51,10 +65,16 @@ export class Inbox extends DurableObject {
 
   async fetch(request) {
     const path = new URL(request.url).pathname
+    const image = path.match(pixelPath)
+    if (image) {
+      await recordLoad(this.sql, this.env.MAIL_KEY, image[1])
+      return new Response(null, { status: 204 })
+    }
     const length = Number(request.headers.get("Content-Length"))
     if (request.method === "POST" && path !== "/auth/logout") {
       if (!/^application\/json(?:;|$)/i.test(request.headers.get("Content-Type") || "")) return error(415, "JSON required")
-      const limit = path === "/api/accounts" ? 2048 : authPaths.has(path) ? 65536 : 4 * 1024 * 1024
+      const limit = ["/api/accounts", "/api/tracking"].includes(path) ? 2048 : path.startsWith("/api/outlook/") ? 16384 :
+        authPaths.has(path) ? 65536 : 4 * 1024 * 1024
       if (!length || length > limit) return error(413, "Invalid body size")
     }
     if (authPaths.has(path)) {
@@ -82,7 +102,8 @@ export class Inbox extends DurableObject {
     }
 
     if (path === "/api/info") {
-      return Response.json({ version: "1.0", protocol: 1, local: false }, { headers: noStore })
+      return Response.json({ version: "1.0", protocol: 1, local: false,
+        outlook: !!(this.env.MICROSOFT_CLIENT_ID && this.env.MICROSOFT_CLIENT_SECRET) }, { headers: noStore })
     }
     const input = await request.json().catch(() => null)
     const row = this.sql.exec("SELECT box FROM unlocked WHERE id=? AND expires>?", id, Date.now()).toArray()[0]
@@ -90,15 +111,38 @@ export class Inbox extends DurableObject {
     const key = await sessionKey(token, this.env.MAIL_KEY, "session")
     const proof = await open(key, id, row.box).catch(() => null)
     if (!proof || !this.valid(id)) return error(401, "Sign in required")
-    const mail = new MailStore(this.ctx.storage, await mailKey(proof), this.busy)
+    const vault = await mailKey(proof)
+    const mail = new MailStore(this.ctx.storage, vault, this.busy, this.env)
+    const icon = path.match(iconPath)
+    if (icon) {
+      const result = await iconResponse(await mail.get("message", icon[1]))
+      return this.valid(id) ? result : error(401, "Sign in required")
+    }
+    if (path === "/api/tracking") {
+      const result = await tracking(mail, request.method, input)
+      return this.valid(id) ? result : error(401, "Sign in required")
+    }
     if (path === "/api/accounts") {
       try {
-        const result = await mail.add(input)
+        const result = await mail.add(input, () => this.valid(id))
         if (result.ok) this.refresh()
         return result
       } catch {
         return error(503, "Pigeon couldn’t save the account. Try again.")
       }
+    }
+    if (path === "/api/outlook/start") {
+      if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length) return error(400, "Invalid request")
+      return startOutlook({ env: this.env, passkeys: this.passkeys, id, token })
+    }
+    if (path === "/api/outlook/finish") {
+      if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length !== 2 ||
+          typeof input.code !== "string" || typeof input.state !== "string")
+        return error(400, "Invalid request")
+      const result = await finishOutlook({ env: this.env, passkeys: this.passkeys, id, token, code: input.code,
+        state: input.state, mail, valid: () => this.valid(id) })
+      if (result.ok) this.refresh()
+      return result
     }
     const command = input?.command
     const names = command && typeof command === "object" && !Array.isArray(command) ? Object.keys(command) : []
@@ -107,8 +151,11 @@ export class Inbox extends DurableObject {
     try {
       const answer = await mail.command(name, command[name])
       if (!this.valid(id)) return error(401, "Sign in required")
-      if (name === "Directory") {
-        this.ctx.waitUntil(mail.syncDue().then(changed => { if (changed) this.refresh() }))
+      if (name === "Directory" || name === "CheckNow") {
+        this.ctx.waitUntil((async () => {
+          if (name === "Directory" && await mail.syncDue()) this.refresh()
+          if (this.valid(id) && await mail.sortPending()) this.refresh()
+        })())
       }
       if (writes.has(name) && !answer.fault) this.refresh()
       return Response.json(answer.fault ? answer : { answer }, { headers: noStore })

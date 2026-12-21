@@ -1,0 +1,172 @@
+import { validEmail } from "./address.mjs"
+import { trackedBody } from "./tracked-body.mjs"
+
+const API = "https://graph.microsoft.com/v1.0"
+const MAX_MESSAGES = 40
+const MAX_BODY = 256 * 1024
+const MAX_BODY_TOTAL = 2 * 1024 * 1024
+const MAX_OLD = 40
+const encoder = new TextEncoder()
+const cleanError = () => new Error("Outlook request failed")
+
+function authHeaders(token, extra = {}) {
+  if (typeof token !== "string" || !token || token.length > 16384 || /[\x00-\x20\x7f]/u.test(token)) throw cleanError()
+  return { authorization: `Bearer ${token}`, Prefer: 'IdType="ImmutableId"', ...extra }
+}
+
+async function request(fetcher, token, path, init = {}) {
+  let response
+  try {
+    response = await fetcher(API + path, { ...init, headers: authHeaders(token, init.headers),
+      signal: AbortSignal.timeout(15000), redirect: "error" })
+    if (!response?.ok) throw cleanError()
+    return response
+  } catch {
+    const error = cleanError()
+    if (path === "/me/sendMail" && (!response || response.status >= 500 || response.status === 408))
+      error.uncertain = true
+    throw error
+  }
+}
+
+async function json(fetcher, token, path, init) {
+  try { return await (await request(fetcher, token, path, init)).json() }
+  catch { throw cleanError() }
+}
+
+function messageFlags(row) {
+  if (!row || typeof row.id !== "string" || !row.id || typeof row.isRead !== "boolean") throw cleanError()
+  return { uid: row.id, unseen: !row.isRead, starred: row.flag?.flagStatus === "flagged" }
+}
+
+function syntheticMime(row) {
+  const header = value => String(value || "").replace(/[\r\n\x00-\x1f\x7f]/gu, " ").slice(0, 998)
+  const sender = row.from?.emailAddress
+  const date = row.receivedDateTime
+  return encoder.encode([
+    `Subject: ${header(row.subject)}`,
+    sender?.address ? `From: ${header(sender.name)} <${header(sender.address)}>` : null,
+    date ? `Date: ${header(date)}` : null,
+    `X-Pigeon-Outlook-Header-Only: true`, "", "",
+  ].filter(value => value !== null).join("\r\n"))
+}
+
+async function readMime(fetcher, token, id, remaining) {
+  const response = await request(fetcher, token, `/me/messages/${encodeURIComponent(id)}/$value`, {
+    headers: { accept: "message/rfc822" },
+  })
+  const limit = Math.min(MAX_BODY, remaining)
+  const declared = Number(response.headers?.get?.("content-length"))
+  if (Number.isFinite(declared) && declared > limit) {
+    try { await response.body?.cancel() } catch {}
+    return null
+  }
+  if (!response.body?.getReader) {
+    try {
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      return bytes.length <= limit ? bytes : null
+    } catch { throw cleanError() }
+  }
+  const reader = response.body.getReader()
+  const chunks = []
+  let size = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.length
+      if (size > limit) { await reader.cancel(); return null }
+      chunks.push(value)
+    }
+  } catch { throw cleanError() }
+  finally { reader.releaseLock() }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
+  return bytes
+}
+
+export async function fetchOutlookInbox(accessToken, known = [], fetcher = fetch) {
+  if (!Array.isArray(known) || known.length > 10000 || typeof fetcher !== "function") throw cleanError()
+  const folder = await json(fetcher, accessToken, "/me/mailFolders/inbox?$select=id")
+  if (typeof folder?.id !== "string") throw cleanError()
+  const page = await json(fetcher, accessToken,
+    "/me/mailFolders/inbox/messages?$top=40&$orderby=receivedDateTime%20desc&$select=id,isRead,flag,subject,from,receivedDateTime")
+  if (!Array.isArray(page?.value)) throw cleanError()
+  const rows = page.value.slice(0, MAX_MESSAGES)
+  const byId = new Map(rows.map(row => [row?.id, row]))
+  const knownIds = new Set(known.map(item => item?.uid).filter(id => typeof id === "string"))
+  let partial = false
+  const oldIds = [...new Set(known.map(item => item?.uid).filter(id => typeof id === "string" && id && !byId.has(id)))]
+  if (oldIds.length > MAX_OLD) partial = true
+  for (let start = 0; start < Math.min(oldIds.length, MAX_OLD); start += 20) {
+    const ids = oldIds.slice(start, start + 20)
+    const batch = ids.map((id, index) => ({ id: String(index + 1), method: "GET",
+      url: `/me/messages/${encodeURIComponent(id)}?$select=id,isRead,flag,parentFolderId`,
+      headers: { Prefer: 'IdType="ImmutableId"' } }))
+    try {
+      const result = await json(fetcher, accessToken, "/$batch", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requests: batch }),
+      })
+      if (!Array.isArray(result?.responses)) throw cleanError()
+      const responses = new Map(result.responses.map(item => [item.id, item]))
+      for (let i = 0; i < ids.length; i++) {
+        const response = responses.get(String(i + 1))
+        if (!response || !Number.isInteger(response.status)) { partial = true; continue }
+        if (response.status === 404) continue
+        if (response.status !== 200 || typeof response.body?.parentFolderId !== "string") { partial = true; continue }
+        if (response.body.parentFolderId === folder.id) byId.set(ids[i], response.body)
+      }
+    } catch { partial = true }
+  }
+
+  const messages = []
+  let bodyBytes = 0
+  for (const row of [...rows, ...oldIds.slice(0, MAX_OLD).map(id => byId.get(id)).filter(Boolean)]) {
+    if (!row || !row.id) continue
+    const item = messageFlags(row)
+    if (!rows.includes(row)) { messages.push(item); continue }
+    if (knownIds.has(item.uid)) { messages.push(item); continue }
+    const raw = await readMime(fetcher, accessToken, item.uid, MAX_BODY_TOTAL - bodyBytes)
+    if (raw) { item.raw = raw; bodyBytes += raw.length }
+    else { item.raw = syntheticMime(row); item.headerOnly = true }
+    messages.push(item)
+  }
+  return { uidValidity: "graph", messages, ...(partial ? { partial: true } : {}) }
+}
+
+export async function updateOutlookFlags(accessToken, uid, changes, fetcher = fetch) {
+  if (typeof uid !== "string" || !uid || uid.length > 2048 || !changes || typeof changes !== "object" ||
+      Array.isArray(changes) || typeof fetcher !== "function" || (changes.archive && changes.trash)) throw cleanError()
+  const headers = { "content-type": "application/json" }
+  if (changes.archive || changes.trash) {
+    return json(fetcher, accessToken, `/me/messages/${encodeURIComponent(uid)}/move`, {
+      method: "POST", headers, body: JSON.stringify({ destinationId: changes.archive ? "archive" : "deleteditems" }),
+    })
+  }
+  const body = {}
+  if (typeof changes.unseen === "boolean") body.isRead = !changes.unseen
+  if (typeof changes.starred === "boolean") body.flag = { flagStatus: changes.starred ? "flagged" : "notFlagged" }
+  if (!Object.keys(body).length) throw cleanError()
+  return json(fetcher, accessToken, `/me/messages/${encodeURIComponent(uid)}`, {
+    method: "PATCH", headers, body: JSON.stringify(body),
+  })
+}
+
+export async function sendOutlook(accessToken, draft, fetcher = fetch) {
+  const fields = draft?.fields
+  if (typeof fetcher !== "function" || !fields || ![fields.to, fields.cc, fields.bcc].every(list => Array.isArray(list) &&
+      list.length <= 100 && list.every(validEmail)) || typeof fields.subject !== "string" || fields.subject.length > 998 ||
+      /[\x00-\x1f\x7f]/u.test(fields.subject) || typeof fields.body !== "string" || encoder.encode(fields.body).length > 500000)
+    throw cleanError()
+  const recipients = list => list.map(address => ({ emailAddress: { address } }))
+  const body = draft.trackingURL ? { contentType: "HTML", content: trackedBody(draft).html } : { contentType: "Text", content: fields.body }
+  const message = { subject: fields.subject, body,
+    toRecipients: recipients(fields.to), ccRecipients: recipients(fields.cc), bccRecipients: recipients(fields.bcc) }
+  if (!fields.to.length && !fields.cc.length && !fields.bcc.length) throw cleanError()
+  await request(fetcher, accessToken, "/me/sendMail", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message, saveToSentItems: true }),
+  })
+  return true
+}

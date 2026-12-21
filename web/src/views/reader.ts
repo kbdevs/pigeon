@@ -1,9 +1,15 @@
 import type { Actions } from "../actions"
 import { el, keycaps } from "../dom"
-import { fmtAddressList, fmtBytes, fmtMessageDate } from "../format"
+import { fmtAddress, fmtBytes, fmtMessageDate } from "../format"
 import { icon } from "../icons"
 import { extractOtpCode, renderPlainText, sanitizeHtml } from "../sanitize"
-import type { AppState, ReaderMessage } from "../types"
+import type { AppState, MailAddress, ReaderMessage } from "../types"
+import { compactMessageLinks, mailPreview, senderIcon } from "./mailDisplay"
+
+function recipients(label: string, addresses: MailAddress[]): HTMLElement | null {
+  const line = addresses?.map((address) => fmtAddress(address)).filter(Boolean).join(", ")
+  return line ? el("div", { class: "msg-rcpt-line" }, el("span", null, label), el("bdi", null, line)) : null
+}
 
 function renderMessage(
   msg: ReaderMessage,
@@ -17,8 +23,10 @@ function renderMessage(
   const h = msg.header
   const isOpen = isOnly || r.expanded.has(h.id)
   const clock = state.view?.clock ?? null
-  const fromName = msg.from_me ? "Me" : h.from?.name?.trim() || msg.from_raw || h.from?.address || "Unknown"
   const fromAddr = h.from?.address?.trim() || ""
+  const fromName = h.from?.name?.trim() || (msg.from_me ? "Me" : fromAddr || msg.from_raw || "Unknown sender")
+  const avatar = senderIcon(h.sender_icon)
+  const toggle = () => actions.toggleMessage(h.id)
   const dateStr = fmtMessageDate(h.date, clock)
 
   if (!isOpen) {
@@ -27,35 +35,40 @@ function renderMessage(
       {
         class: "msg-collapsed",
         type: "button",
-        onClick: () => actions.toggleMessage(h.id),
+        "aria-expanded": "false",
+        onClick: toggle,
       },
-      el("span", { class: "msg-collapsed-from" }, fromName),
-      el("span", { class: "msg-collapsed-preview" }, h.preview || ""),
+      avatar,
+      el("span", { class: "msg-collapsed-from", dir: "auto" }, msg.from_me ? "Me" : fromName),
+      el("span", { class: "msg-collapsed-preview", dir: "auto" }, mailPreview(h.preview || "")),
       el("span", { class: "msg-collapsed-date" }, dateStr),
     )
   }
 
-  const toLine = fmtAddressList(h.to)
-  const ccLine = fmtAddressList(h.cc)
   const head = el(
-    "div",
+    "header",
     {
-      class: `msg-open-head${isOnly ? " is-static" : ""}`,
-      onClick: isOnly ? undefined : () => actions.toggleMessage(h.id),
+      class: "msg-open-head",
+      onClick: isOnly ? undefined : (event: MouseEvent) => {
+        // Keep addresses selectable, and let the explicit toggle handle its own click.
+        if ((event.target as Element).closest("button") || window.getSelection()?.isCollapsed === false) return
+        toggle()
+      },
     },
+    avatar,
     el(
       "div",
       { class: "msg-head-left" },
       el(
         "div",
         { class: "msg-from-line" },
-        el("span", { class: "msg-from-name" }, msg.from_me ? h.from?.name || "Me" : fromName),
+        el("bdi", { class: "msg-from-name" }, fromName),
         fromAddr && fromAddr.toLowerCase() !== fromName.toLowerCase()
-          ? el("span", { class: "msg-from-addr" }, fromAddr)
+          ? el("bdi", { class: "msg-from-addr", dir: "ltr" }, fromAddr)
           : null,
       ),
-      toLine ? el("div", { class: "msg-rcpt-line" }, `to ${toLine}`) : null,
-      ccLine ? el("div", { class: "msg-rcpt-line" }, `cc ${ccLine}`) : null,
+      recipients("To", h.to),
+      recipients("Cc", h.cc),
     ),
     el(
       "div",
@@ -63,6 +76,14 @@ function renderMessage(
       h.starred ? icon("starFilled", 13) : null,
       el("span", null, dateStr),
     ),
+    isOnly ? null : el("button", {
+      class: "icon-btn msg-collapse",
+      type: "button",
+      title: "Collapse message",
+      "aria-label": `Collapse message from ${fromName}`,
+      "aria-expanded": "true",
+      onClick: toggle,
+    }, icon("chevronDown")),
   )
 
   const richHtml = r.bodies.get(h.id)
@@ -75,15 +96,21 @@ function renderMessage(
     const clean = sanitizeHtml(richHtml)
     blockedImages = clean.blockedImages
     trackersRemoved = clean.trackersRemoved
-    bodyEl.appendChild(clean.fragment)
-  } else if (h.text && h.text.trim().length > 0) {
-    bodyEl.appendChild(renderPlainText(h.text))
-  } else if (loadingBody) {
-    bodyEl.appendChild(el("p", { style: "color: var(--faint)" }, "Loading message…"))
-  } else if (h.preview) {
-    bodyEl.appendChild(renderPlainText(h.preview))
-  } else {
-    bodyEl.appendChild(el("p", { style: "color: var(--faint)" }, "(Empty message)"))
+    if (clean.fragment.textContent?.trim() || clean.fragment.querySelector("img")) {
+      bodyEl.appendChild(compactMessageLinks(clean.fragment))
+    }
+  }
+
+  if (!bodyEl.hasChildNodes()) {
+    if (h.text?.trim()) {
+      bodyEl.appendChild(compactMessageLinks(renderPlainText(h.text)))
+    } else if (loadingBody) {
+      bodyEl.appendChild(el("p", { style: "color: var(--faint)" }, "Loading message…"))
+    } else if (h.preview) {
+      bodyEl.appendChild(compactMessageLinks(renderPlainText(h.preview)))
+    } else {
+      bodyEl.appendChild(el("p", { style: "color: var(--faint)" }, "(Empty message)"))
+    }
   }
 
   // Privacy / remote image / tracker notice
@@ -139,13 +166,13 @@ function renderMessage(
         {
           class: "quote-toggle",
           type: "button",
-          title: showing ? "Hide quoted text" : "Show quoted text",
+          "aria-label": showing ? "Hide quoted text" : "Show quoted text",
           "aria-expanded": showing ? "true" : "false",
           onClick: () => actions.toggleQuoted(h.id),
         },
-        "•••",
+        showing ? "Hide quoted text" : "Show quoted text",
       ),
-      showing ? el("div", { class: "msg-quoted" }, renderPlainText(h.quoted)) : null,
+      showing ? el("div", { class: "msg-quoted" }, compactMessageLinks(renderPlainText(h.quoted))) : null,
     )
   }
 
@@ -182,7 +209,15 @@ function renderMessage(
 
 export function renderReader(state: AppState, actions: Actions): HTMLElement {
   const r = state.reader!
-  const tray = el("main", { class: "tray" })
+  const tray = el("main", {
+    class: "tray reader",
+    onKeydown: (ev: KeyboardEvent) => {
+      // In a split view the list also handles Enter.
+      if (ev.key === "Enter" && (ev.target instanceof HTMLButtonElement || ev.target instanceof HTMLAnchorElement)) {
+        ev.stopPropagation()
+      }
+    },
+  })
 
   if (r.loading && !r.page) {
     tray.appendChild(el("div", { class: "empty-state" }, el("p", { class: "empty-sub" }, "Loading conversation…")))
@@ -204,21 +239,23 @@ export function renderReader(state: AppState, actions: Actions): HTMLElement {
 
   const page = r.page!
   const acct = state.dir?.accounts.find((a) => a.info.id === page.key.account)
-  const metaParts: string[] = []
-  if (acct) {
-    metaParts.push(acct.info.name || acct.info.address)
-    if (!acct.rights.can_send) metaParts.push("Local drafts")
-  }
   const subject = page.title || "(No subject)"
   const messages = page.messages
   const lastMsg = messages[messages.length - 1]
   const isOnly = messages.length === 1
+  const address = acct?.info.address || lastMsg?.header.arrived_at || acct?.info.name
+  const metaParts = [
+    address,
+    page.total > 1 ? `${page.total} messages` : "",
+    acct && !acct.rights.can_send ? "Local drafts" : "",
+  ].filter(Boolean)
 
   const col = el(
     "div",
     { class: "reader-col" },
-    el("h1", { class: "reader-subject" }, subject),
-    metaParts.length > 0 ? el("p", { class: "reader-meta" }, metaParts.join(" · ")) : null,
+    el("h1", { class: "reader-subject", dir: "auto", title: subject }, mailPreview(subject)),
+    metaParts.length > 0 ? el("p", { class: "reader-meta" }, address ? icon("inbox", 14) : null,
+      el("span", null, metaParts.join(" · "))) : null,
     page.earlier
       ? el(
           "div",
@@ -236,56 +273,29 @@ export function renderReader(state: AppState, actions: Actions): HTMLElement {
         )
       : null,
     ...messages.map((m, i) => renderMessage(m, isOnly, i === messages.length - 1, subject, state, actions)),
-    lastMsg
-      ? el(
-          "div",
-          { class: "reader-actions" },
-          el(
-            "span",
-            { class: "reader-action-wrap" },
-            el(
-              "button",
-              {
-                class: "key-btn",
-                type: "button",
-                onClick: () => actions.startDraft("Reply", page.key.account, lastMsg.header.id),
-              },
-              "Reply",
-            ),
-            keycaps(["R"]),
-          ),
-          el(
-            "span",
-            { class: "reader-action-wrap" },
-            el(
-              "button",
-              {
-                class: "key-btn",
-                type: "button",
-                onClick: () => actions.startDraft("ReplyAll", page.key.account, lastMsg.header.id),
-              },
-              "Reply all",
-            ),
-            keycaps(["A"]),
-          ),
-          el(
-            "span",
-            { class: "reader-action-wrap" },
-            el(
-              "button",
-              {
-                class: "key-btn",
-                type: "button",
-                onClick: () => actions.startDraft("Forward", page.key.account, lastMsg.header.id),
-              },
-              "Forward",
-            ),
-            keycaps(["F"]),
-          ),
-        )
-      : null,
   )
-
   tray.appendChild(el("div", { class: "reader-scroll" }, col))
+  if (lastMsg && acct?.rights.can_draft !== false) {
+    const buttons = [
+      ["Reply", "Reply", "R"],
+      ["ReplyAll", "Reply all", "A"],
+      ["Forward", "Forward", "F"],
+    ] as const
+    tray.appendChild(el(
+      "div",
+      { class: "reader-actions", role: "group", "aria-label": "Message actions" },
+      ...buttons.map(([mode, label, shortcut]) => el(
+        "button",
+        {
+          class: mode === "Reply" ? "key-btn is-primary" : "key-btn",
+          type: "button",
+          "aria-keyshortcuts": shortcut,
+          onClick: () => actions.startDraft(mode, page.key.account, lastMsg.header.id),
+        },
+        label,
+        keycaps([shortcut]),
+      )),
+    ))
+  }
   return tray
 }

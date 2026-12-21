@@ -19,21 +19,6 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
   const canSend = acct ? acct.rights.can_send : true
   const pickable = canPickFrom(state, c.draft.account, c.from)
 
-  const handleComposeKey = (ev: KeyboardEvent) => {
-    const mod = ev.metaKey || ev.ctrlKey
-    if (mod && ev.key === "Enter") {
-      ev.preventDefault()
-      if (canSend) void actions.sendCompose()
-      else void actions.saveCompose(false)
-    } else if (mod && ev.shiftKey && ev.key.toLowerCase() === "f") {
-      ev.preventDefault()
-      if (pickable) actions.openPalette({ kind: "fromDraft", account: c.draft.account })
-    } else if (mod && ev.key.toLowerCase() === "s") {
-      ev.preventDefault()
-      void actions.saveCompose(false)
-    }
-  }
-
   const toInput = el("input", {
     class: "compose-input",
     type: "text",
@@ -43,7 +28,6 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     spellcheck: "false",
     disabled: c.sending,
     onInput: () => actions.updateComposeField("toText", toInput.value),
-    onKeydown: handleComposeKey,
   })
 
   const ccInput = el("input", {
@@ -55,7 +39,6 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     spellcheck: "false",
     disabled: c.sending,
     onInput: () => actions.updateComposeField("ccText", ccInput.value),
-    onKeydown: handleComposeKey,
   })
 
   const bccInput = el("input", {
@@ -67,7 +50,6 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     spellcheck: "false",
     disabled: c.sending,
     onInput: () => actions.updateComposeField("bccText", bccInput.value),
-    onKeydown: handleComposeKey,
   })
 
   const fromBtn = el(
@@ -93,7 +75,6 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     "aria-label": "Subject",
     disabled: c.sending,
     onInput: () => actions.updateComposeField("subject", subjectInput.value),
-    onKeydown: handleComposeKey,
   })
 
   const bodyArea = el("textarea", {
@@ -102,7 +83,6 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     "aria-label": "Message body",
     disabled: c.sending,
     onInput: () => actions.updateComposeField("body", bodyArea.value),
-    onKeydown: handleComposeKey,
   })
   bodyArea.value = c.body
 
@@ -177,7 +157,7 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
         {
           class: "key-btn",
           type: "button",
-          disabled: c.sending || c.saving,
+          disabled: c.sending,
           onClick: () => void actions.saveCompose(false),
         },
         "Save draft",
@@ -190,10 +170,10 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
         {
           class: "key-btn is-primary",
           type: "button",
-          disabled: c.sending || c.saving,
+          disabled: c.sending,
           onClick: () => void actions.saveCompose(false),
         },
-        c.saving ? "Saving…" : "Save draft",
+        "Save draft",
       ),
     )
     footerLeft.appendChild(keycaps([modSymbol(), "S"]))
@@ -212,6 +192,25 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     ),
   )
 
+  const notice = el(
+    "p",
+    { class: "compose-tracking-note", id: "tracking-note", hidden: !c.trackOpens },
+    "Recipients see a tracking notice. Pigeon records the first image load. Mail apps can block the pixel or load it through a proxy.",
+  )
+  if (canSend) {
+    const tracking = el("input", {
+      type: "checkbox",
+      checked: c.trackOpens,
+      disabled: c.sending,
+      "aria-describedby": notice.id,
+      onChange: () => {
+        notice.hidden = !tracking.checked
+        actions.updateComposeField("trackOpens", tracking.checked)
+      },
+    })
+    footerLeft.appendChild(el("label", { class: "compose-tracking" }, tracking, "Track opens"))
+  }
+
   const wrap = el(
     "div",
     { class: "compose-wrap" },
@@ -223,7 +222,8 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
       bodyArea,
       c.draft.quote ? el("div", { class: "compose-quote" }, c.draft.quote) : null,
     ),
-    c.error ? el("p", { class: "compose-error", role: "alert" }, c.error) : null,
+    el("p", { class: "compose-error", id: "compose-error", role: "alert", hidden: !c.error }, c.error),
+    canSend ? notice : null,
     el(
       "div",
       { class: "compose-footer" },

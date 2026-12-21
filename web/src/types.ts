@@ -94,7 +94,7 @@ export interface ThreadFacts {
   id: string
   subject: string
   date: number
-  category: string
+  category: string | null
   team: boolean
   unread: boolean
   starred: boolean
@@ -102,6 +102,7 @@ export interface ThreadFacts {
   invite: boolean
   messages: number
   sender: string
+  sender_icon?: string | null
   preview: string
   sender_address: string
   unread_count: number
@@ -199,6 +200,7 @@ export interface MessagePart {
 
 export interface ReaderMessageHeader {
   id: string
+  sender_icon?: string | null
   date: number
   from: MailAddress | null
   to: MailAddress[]
@@ -270,6 +272,15 @@ export interface DraftFields {
   bcc: string[]
   subject: string
   body: string
+  track_opens?: boolean
+}
+
+export interface TrackedMessage {
+  id: string
+  account: string
+  subject: string
+  sent: number
+  opened: number | null
 }
 
 export interface DraftData {
@@ -314,6 +325,7 @@ export interface ServerInfo {
   version: string
   protocol: number
   local?: boolean
+  outlook?: boolean
 }
 
 export type DensityId = "compact" | "default" | "roomy"
@@ -357,10 +369,11 @@ export interface ComposeState {
   bccOpen: boolean
   subject: string
   body: string
+  trackOpens: boolean
   from: string
   choseFrom: boolean
   dirty: boolean
-  saving: boolean
+  saving: Promise<boolean> | null
   sending: boolean
   status: string
   error: string
@@ -417,7 +430,7 @@ export interface AppState {
   paletteQuery: string
   paletteIndex: number
   foldersOpen: boolean
-  settingsOpen: boolean
+  settingsOpen: false | "settings" | "tracking"
   // Feedback
   undoStack: UndoEntry[]
   toast: ToastState | null

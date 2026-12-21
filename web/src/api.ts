@@ -1,4 +1,4 @@
-import type { ServerInfo } from "./types"
+import type { ServerInfo, TrackedMessage } from "./types"
 import type { AuthenticationResponseJSON, PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON, RegistrationResponseJSON } from "@simplewebauthn/browser"
 
 export class AuthError extends Error {
@@ -47,6 +47,10 @@ async function authPost<T>(path: string, body: unknown): Promise<T> {
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(body),
   })
+  if (res.status === 401) {
+    onUnauthorized?.()
+    throw new AuthError()
+  }
   const result = (await res.json().catch(() => null)) as { error?: string } | T | null
   const message =
     result && typeof result === "object" && "error" in result && typeof result.error === "string"
@@ -97,6 +101,7 @@ export async function addAccount(account: {
   provider: "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho"
   address: string
   password: string
+  alias?: string
 }): Promise<void> {
   let res: Response
   try {
@@ -119,6 +124,34 @@ export async function addAccount(account: {
       typeof result?.error === "string" ? result.error : "Pigeon couldn’t add this account. Check the details and try again.",
     )
   }
+}
+
+export function startOutlookConnection(): Promise<{ url: string }> {
+  return authPost("/api/outlook/start", {})
+}
+
+export function finishOutlookConnection(code: string, state: string): Promise<void> {
+  return authPost("/api/outlook/finish", { code, state })
+}
+
+export async function fetchTracking(): Promise<TrackedMessage[]> {
+  const res = await fetch("/api/tracking", {
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+  })
+  if (res.status === 401) {
+    onUnauthorized?.()
+    throw new AuthError()
+  }
+  const result = await res.json().catch(() => null)
+  if (!res.ok || !Array.isArray(result?.items)) throw new Error("Couldn’t load tracked mail.")
+  return result.items
+}
+
+export async function stopTracking(id: string): Promise<void> {
+  const result = await authPost<{ ok: boolean }>("/api/tracking", { id })
+  if (result?.ok !== true) throw new Error("Couldn’t stop tracking.")
 }
 
 export async function cmd<T = unknown>(command: unknown, key?: string): Promise<T> {

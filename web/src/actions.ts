@@ -1,5 +1,6 @@
 import type { UiKind } from "./skins/types"
 import type {
+  ComposeState,
   ConvKey,
   DensityId,
   DraftMode,
@@ -15,14 +16,15 @@ export interface Actions {
   login: () => Promise<void>
   enroll: () => Promise<void>
   logout: () => Promise<void>
-  addAccount: (provider: "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho", address: string, password: string) => Promise<void>
+  addAccount: (provider: "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho", address: string, password: string, alias?: string) => Promise<void>
+  connectOutlook: () => Promise<void>
   openAddAccount: () => void
   // Navigation
   openScope: (scope: string, tab?: string | null) => void
   selectTab: (tabId: string) => void
   toggleFolders: () => void
   closeFolders: () => void
-  openSettings: () => void
+  openSettings: (section?: "settings" | "tracking") => void
   closeSettings: () => void
   openPalette: (mode?: PaletteMode) => void
   closePalette: () => void
@@ -51,7 +53,7 @@ export interface Actions {
   downloadAttachment: (key: ConvKey, messageId: string, att: MessageAttachment) => void
   // Compose
   startDraft: (mode: DraftMode, account?: string, parentMsgId?: string) => void
-  updateComposeField: (field: "toText" | "ccText" | "bccText" | "subject" | "body", value: string) => void
+  updateComposeField: <K extends "toText" | "ccText" | "bccText" | "subject" | "body" | "trackOpens">(field: K, value: ComposeState[K]) => void
   toggleComposeBcc: () => void
   saveCompose: (quiet?: boolean) => Promise<boolean>
   sendCompose: () => Promise<void>

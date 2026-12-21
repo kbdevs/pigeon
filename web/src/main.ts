@@ -12,9 +12,11 @@ import {
   authenticationOptions,
   cmd,
   connectSocket,
+  finishOutlookConnection,
   fetchInfo,
   logout,
   registrationOptions,
+  startOutlookConnection,
   setUnauthorizedHandler,
   verifyAuthentication,
   verifyRegistration,
@@ -30,6 +32,7 @@ import { DEFAULT_PREFS, applyPrefs, loadPrefs, savePrefs } from "./theme"
 import type {
   AppState,
   AttachmentData,
+  ComposeState,
   ConvKey,
   DirectoryData,
   DraftData,
@@ -55,10 +58,15 @@ import { clearAccountForm, renderSettings } from "./views/settings"
 const PAGE_LIMIT = 40
 
 const specialHash = window.location.hash.match(/^#(native|enroll)=(.*)$/)
+const outlookHash = !specialHash && window.location.hash ? new URLSearchParams(window.location.hash.slice(1)) : null
+const outlookCallback = outlookHash && (outlookHash.has("code") || outlookHash.has("error"))
+  ? { code: outlookHash.get("code"), state: outlookHash.get("state"), error: outlookHash.has("error") }
+  : null
 let authRoute = specialHash
   ? { kind: specialHash[1] as "native" | "enroll", value: specialHash[2], valid: /^[A-Za-z0-9_-]{43}$/.test(specialHash[2]) }
   : null
 if (specialHash) history.replaceState(null, "", `${location.pathname}${location.search}`)
+else if (outlookCallback) history.replaceState(null, "", `${location.pathname}${location.search}`)
 
 const state: AppState = {
   screen: "loading",
@@ -192,13 +200,19 @@ function backLabelForCurrentList(): string {
   return "Back"
 }
 
+function isInboxScope(scope: string): boolean {
+  return scope === "@inboxes" || !!state.dir?.boxes.some((box) => box.id === scope && box.role === "inbox")
+}
+
 function syncOverlayClass(): void {
   if (!shellEl) return
-  const open = state.palette.kind !== "closed" || state.settingsOpen || state.foldersOpen
+  const open = state.palette.kind !== "closed" || !!state.settingsOpen || state.foldersOpen
   shellEl.classList.toggle("has-overlay", open)
+  shellEl.inert = !!state.settingsOpen
 }
 
 function render(preserveScroll: boolean | { list?: boolean; reader?: boolean } = false): void {
+  const categoryFocused = document.activeElement?.closest("[data-inbox-tabs]") != null
   const keepList = typeof preserveScroll === "boolean" ? preserveScroll : Boolean(preserveScroll.list)
   const keepReader = typeof preserveScroll === "boolean" ? preserveScroll : Boolean(preserveScroll.reader)
   const prevListScroll = keepList ? (root.querySelector<HTMLElement>(".list-scroll")?.scrollTop ?? 0) : 0
@@ -227,6 +241,11 @@ function render(preserveScroll: boolean | { list?: boolean; reader?: boolean } =
   shellEl = getSkin(state.prefs.layout).renderShell({ state, actions })
   root.appendChild(shellEl)
   syncOverlayClass()
+  if (categoryFocused) {
+    const selected = root.querySelector<HTMLButtonElement>('[data-inbox-tabs] [aria-selected="true"]')
+    selected?.focus({ preventScroll: true })
+    selected?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }
 
   if (prevListScroll > 0) {
     const sc = root.querySelector<HTMLElement>(".list-scroll")
@@ -252,6 +271,8 @@ function updateTitle(): void {
 }
 
 function renderOverlay(): void {
+  // Keep the open list and any pending stop request during background mail refreshes.
+  if (state.settingsOpen === "tracking" && overlaySlot.querySelector("#tracked-mail")) return
   clear(overlaySlot)
   if (state.palette.kind !== "closed") {
     overlaySlot.appendChild(renderPalette(state, actions))
@@ -361,6 +382,11 @@ function updateComposeStatus(): void {
   const c = state.compose
   const node = document.getElementById("compose-status")
   if (!c || !node) return
+  const error = document.getElementById("compose-error")
+  if (error) {
+    error.hidden = !c.error
+    error.textContent = c.error
+  }
   node.textContent = c.sending
     ? "Sending…"
     : c.saving
@@ -470,7 +496,7 @@ async function loadView(opts: { more?: boolean; quiet?: boolean; preserveScroll?
   state.listError = ""
   if (!quiet) render(preserveScroll)
 
-  const tabParam = state.scope === "@inboxes" ? state.tab : null
+  const tabParam = isInboxScope(state.scope) ? state.tab : null
   const after = more ? state.nextCursor : null
 
   try {
@@ -890,7 +916,8 @@ function focusComposeInitial(): void {
   })
 }
 
-function openDraftInCompose(draft: DraftData, returnTo: "list" | "reader"): void {
+function openDraftInCompose(draft: DraftData, returnTo: "list" | "reader", restoring = false): void {
+  const trackOpens = restoring && draft.fields.track_opens === true
   state.compose = {
     draft,
     toText: (draft.fields.to || []).join(", "),
@@ -899,10 +926,11 @@ function openDraftInCompose(draft: DraftData, returnTo: "list" | "reader"): void
     bccOpen: (draft.fields.bcc || []).length > 0,
     subject: draft.fields.subject || "",
     body: draft.fields.body || "",
+    trackOpens,
     from: draft.from || "",
     choseFrom: false,
-    dirty: false,
-    saving: false,
+    dirty: !restoring && draft.fields.track_opens === true,
+    saving: null,
     sending: false,
     status: "Saved",
     error: "",
@@ -914,11 +942,11 @@ function openDraftInCompose(draft: DraftData, returnTo: "list" | "reader"): void
   focusComposeInitial()
 }
 
-function buildSavePayload(): Record<string, unknown> {
-  const c = state.compose!
+function buildSavePayload(c: ComposeState): Record<string, unknown> {
   const d = c.draft
   const fields = {
     request_read_receipt: false,
+    track_opens: c.trackOpens,
     to: parseRecipientInput(c.toText),
     cc: parseRecipientInput(c.ccText),
     bcc: parseRecipientInput(c.bccText),
@@ -940,6 +968,38 @@ function buildSavePayload(): Record<string, unknown> {
     }
   }
   return payload
+}
+
+async function saveDraft(c: ComposeState, quiet: boolean): Promise<boolean> {
+  const session = state.info
+  try {
+    // Edits made while saving need the revision returned by the previous save.
+    do {
+      c.dirty = false
+      const trackOpens = c.trackOpens
+      const ans = await cmd<{ Draft: DraftData } | { SavedCopy: { source: string; draft: DraftData } }>({
+        SaveDraft: buildSavePayload(c),
+      })
+      if (state.info !== session) return false
+      const saved = "Draft" in ans ? ans.Draft : ans.SavedCopy?.draft
+      if (!saved?.fields) throw new Error("Pigeon couldn’t save the draft. Try again.")
+      c.draft = saved
+      if ((c.draft.fields.track_opens === true) !== trackOpens) {
+        throw new Error("Pigeon couldn’t save the tracking setting. Try again.")
+      }
+    } while (c.dirty)
+    c.status = "Saved"
+    if (!quiet && state.compose === c) showToast("Draft saved")
+    return true
+  } catch (err) {
+    c.dirty = true
+    c.error = err instanceof CommandFault ? formatFault(err.fault) : formatFault(err)
+    if (state.info === session && state.compose !== c) showToast(c.error, "bad", 5000)
+    return false
+  } finally {
+    c.saving = null
+    if (state.compose === c) updateComposeStatus()
+  }
 }
 
 async function resolveTargetForReply(
@@ -1038,9 +1098,26 @@ const actions: Actions = {
     }
   },
 
-  async addAccount(provider, address, password) {
-    await postAccount({ provider, address, password })
+  async addAccount(provider, address, password, alias) {
+    await postAccount({ provider, address, password, ...(provider === "icloud" && alias ? { alias } : {}) })
     await Promise.allSettled([loadDirectory(), loadView(), loadDraftRows()])
+  },
+
+  async connectOutlook() {
+    if (state.info?.outlook !== true) return
+    try {
+      const { url } = await startOutlookConnection()
+      const authorize = new URL(url)
+      if (
+        authorize.protocol !== "https:" ||
+        authorize.origin !== "https://login.microsoftonline.com" ||
+        authorize.pathname !== "/common/oauth2/v2.0/authorize" ||
+        authorize.username || authorize.password || authorize.hash
+      ) throw new Error("Pigeon returned an invalid Outlook sign-in address.")
+      window.location.assign(authorize.href)
+    } catch (err) {
+      showToast(err instanceof AuthError ? "Sign in to connect Outlook." : err instanceof Error ? err.message : "Couldn’t start Outlook connection.", "bad", 6000)
+    }
   },
 
   openAddAccount() {
@@ -1065,9 +1142,9 @@ const actions: Actions = {
   },
 
   selectTab(tabId: string) {
-    const wasInboxes = state.scope === "@inboxes"
-    if (!wasInboxes) state.scope = "@inboxes"
-    if (wasInboxes && state.tab === tabId && state.searchQuery === null) {
+    const wasInboxScope = isInboxScope(state.scope)
+    if (!wasInboxScope) state.scope = "@inboxes"
+    if (wasInboxScope && state.tab === tabId && state.searchQuery === null) {
       if (state.screen === "list") return
       if (state.screen === "compose" && state.compose) actions.closeCompose()
       state.screen = "list"
@@ -1102,8 +1179,8 @@ const actions: Actions = {
     renderOverlay()
   },
 
-  openSettings() {
-    state.settingsOpen = true
+  openSettings(section = "settings") {
+    state.settingsOpen = section
     state.palette = { kind: "closed" }
     state.foldersOpen = false
     renderOverlay()
@@ -1173,7 +1250,7 @@ const actions: Actions = {
     }
     try {
       const ans = await cmd<{ Draft: DraftData }>({ GetDraft: row.id })
-      if (ans?.Draft) openDraftInCompose(ans.Draft, "list")
+      if (ans?.Draft) openDraftInCompose(ans.Draft, "list", true)
     } catch (err) {
       handleError(err, "Couldn't open draft.")
     }
@@ -1398,7 +1475,10 @@ const actions: Actions = {
           parent: target.parent,
         },
       })
-      if (ans?.Draft) openDraftInCompose(ans.Draft, returnTo)
+      if (ans?.Draft) {
+        if (state.compose) actions.closeCompose()
+        openDraftInCompose(ans.Draft, returnTo)
+      }
     } catch (err) {
       handleError(err, "Couldn't start draft.")
     }
@@ -1410,7 +1490,7 @@ const actions: Actions = {
     state.compose.dirty = true
     state.compose.error = ""
     updateComposeStatus()
-    scheduleAutosave()
+    if (!state.compose.saving) scheduleAutosave()
   },
 
   toggleComposeBcc() {
@@ -1424,36 +1504,16 @@ const actions: Actions = {
 
   async saveCompose(quiet = false): Promise<boolean> {
     const c = state.compose
-    if (!c || c.saving || c.sending) return false
+    if (!c || c.sending) return false
+    if (c.saving) return c.saving
     if (autosaveTimer !== null) {
       window.clearTimeout(autosaveTimer)
       autosaveTimer = null
     }
-    c.saving = true
     c.error = ""
+    c.saving = saveDraft(c, quiet)
     updateComposeStatus()
-    try {
-      const ans = await cmd<{ Draft: DraftData } | { SavedCopy: { source: string; draft: DraftData } }>({
-        SaveDraft: buildSavePayload(),
-      })
-      const saved = "Draft" in ans ? ans.Draft : ans.SavedCopy?.draft
-      if (saved && state.compose) {
-        state.compose.draft = saved
-        state.compose.dirty = false
-        state.compose.status = "Saved"
-      }
-      if (!quiet) showToast("Draft saved")
-      return true
-    } catch (err) {
-      if (state.compose) {
-        state.compose.error = err instanceof CommandFault ? formatFault(err.fault) : formatFault(err)
-        if (!quiet) render()
-      }
-      return false
-    } finally {
-      if (state.compose) state.compose.saving = false
-      updateComposeStatus()
-    }
+    return c.saving
   },
 
   async sendCompose() {
@@ -1465,18 +1525,22 @@ const actions: Actions = {
       render()
       return
     }
-    if (c.dirty || c.choseFrom) {
-      const ok = await actions.saveCompose(true)
-      if (!ok) return
-    }
+    const save = c.saving ?? (c.dirty || c.choseFrom ? actions.saveCompose(true) : null)
     c.sending = true
     c.error = ""
     render()
+    if (save && !(await save)) {
+      c.sending = false
+      if (state.compose === c) render()
+      return
+    }
+    if (state.compose !== c) return
     try {
       const ans = await cmd<{ Submission: SubmissionData }>({
         SendDraft: { id: c.draft.id, revision: c.draft.revision },
       })
       const sub = ans.Submission
+      if (state.compose !== c) return
       const ret = c.returnTo
       state.compose = null
       state.screen = ret === "reader" && state.reader ? "reader" : "list"
@@ -1503,9 +1567,9 @@ const actions: Actions = {
       }
       void loadDraftRows()
     } catch (err) {
-      if (state.compose) {
-        state.compose.sending = false
-        state.compose.error = err instanceof CommandFault ? formatFault(err.fault) : formatFault(err)
+      if (state.compose === c) {
+        c.sending = false
+        c.error = err instanceof CommandFault ? formatFault(err.fault) : formatFault(err)
         render()
       }
     }
@@ -1518,12 +1582,15 @@ const actions: Actions = {
       window.clearTimeout(autosaveTimer)
       autosaveTimer = null
     }
-    const { id, revision } = c.draft
+    const session = state.info
     const ret = c.returnTo
     state.compose = null
     state.screen = ret === "reader" && state.reader ? "reader" : "list"
     render(true)
     try {
+      if (c.saving) await c.saving
+      if (state.info !== session) return
+      const { id, revision } = c.draft
       await cmd({ DiscardDraft: { id, revision } })
       showToast("Draft discarded")
       await loadDraftRows()
@@ -1543,11 +1610,12 @@ const actions: Actions = {
       !c.subject.trim() &&
       !c.body.trim() &&
       !c.dirty &&
+      !c.saving &&
       c.draft.revision === 1
     if (empty) {
       void cmd({ DiscardDraft: { id: c.draft.id, revision: c.draft.revision } }).catch(() => {})
-    } else if (c.dirty) {
-      void actions.saveCompose(true).then(() => loadDraftRows())
+    } else if (c.dirty || c.saving) {
+      void (c.saving ?? actions.saveCompose(true)).then((saved) => { if (saved) void loadDraftRows() })
     }
     const ret = c.returnTo
     state.compose = null
@@ -1698,20 +1766,22 @@ window.addEventListener("keydown", (ev) => {
     else actions.openSettings()
     return
   }
-  if (mod && ev.shiftKey && !ev.altKey && key.toLowerCase() === "f" && state.screen === "compose" && state.compose) {
-    ev.preventDefault()
-    if (canPickFrom(state, state.compose.draft.account, state.compose.from)) {
-      actions.openPalette({ kind: "fromDraft", account: state.compose.draft.account })
-    }
-    return
-  }
-  if (mod && !ev.altKey && !ev.shiftKey && key === "Enter" && state.screen === "compose" && state.compose &&
+  if (mod && !ev.altKey && state.screen === "compose" && state.compose && !state.compose.sending &&
       state.palette.kind === "closed" && !state.settingsOpen && !state.foldersOpen) {
-    ev.preventDefault()
-    const acct = state.dir?.accounts.find((a) => a.info.id === state.compose!.draft.account)
-    if (!acct || acct.rights.can_send) void actions.sendCompose()
-    else void actions.saveCompose(false)
-    return
+    if (ev.shiftKey && key.toLowerCase() === "f") {
+      ev.preventDefault()
+      if (canPickFrom(state, state.compose.draft.account, state.compose.from)) {
+        actions.openPalette({ kind: "fromDraft", account: state.compose.draft.account })
+      }
+      return
+    }
+    if (!ev.shiftKey && (key === "Enter" || key.toLowerCase() === "s")) {
+      ev.preventDefault()
+      const acct = state.dir?.accounts.find((a) => a.info.id === state.compose!.draft.account)
+      if (key === "Enter" && (!acct || acct.rights.can_send)) void actions.sendCompose()
+      else void actions.saveCompose(false)
+      return
+    }
   }
 
   // Escape hierarchy
@@ -1932,6 +2002,30 @@ async function bootstrapAuthenticated(knownInfo = state.info): Promise<void> {
   }
 }
 
+async function completeOutlookCallback(): Promise<boolean> {
+  if (!outlookCallback) return true
+  if (outlookCallback.error) {
+    showToast("Outlook connection was cancelled.")
+    return true
+  }
+  if (!outlookCallback.code || !outlookCallback.state) {
+    showToast("Outlook connection could not be completed.", "bad", 6000)
+    return true
+  }
+  try {
+    await finishOutlookConnection(outlookCallback.code, outlookCallback.state)
+    showToast("Outlook connected.")
+    return true
+  } catch (err) {
+    if (err instanceof AuthError) {
+      enterLogin("Sign in, then retry the Outlook connection.")
+      return false
+    }
+    showToast(err instanceof Error ? err.message : "Couldn’t connect Outlook. Try again.", "bad", 6000)
+    return true
+  }
+}
+
 async function init(): Promise<void> {
   render()
   if (authRoute) {
@@ -1948,9 +2042,12 @@ async function init(): Promise<void> {
       enterLogin("")
       return
     }
+    if (!(await completeOutlookCallback())) return
     await bootstrapAuthenticated(info)
   } catch (err) {
-    enterLogin(err instanceof AuthError ? "" : err instanceof Error ? err.message : "Couldn't reach Pigeon server.")
+    enterLogin(err instanceof AuthError
+      ? (outlookCallback ? "Sign in, then retry the Outlook connection." : "")
+      : err instanceof Error ? err.message : "Couldn't reach Pigeon server.")
   }
 }
 

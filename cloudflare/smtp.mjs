@@ -1,3 +1,6 @@
+import { validEmail } from "./address.mjs"
+import { trackedBody } from "./tracked-body.mjs"
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const timeoutMs = 15000
@@ -7,15 +10,11 @@ async function defaultConnect(host, port) {
   return connect({ hostname: host, port }, { secureTransport: port === 465 ? "on" : "starttls" })
 }
 
-function validEmail(value) {
-  return typeof value === "string" && value.length <= 320 &&
-    /^[^\s@<>(),;:\\"\[\]\x00-\x1f\x7f]+@[^\s@<>(),;:\\"\[\]\x00-\x1f\x7f]+\.[^\s@<>(),;:\\"\[\]\x00-\x1f\x7f]+$/u.test(value)
-}
-
 function validateAccount(account) {
   if (!account || typeof account !== "object" || typeof account.smtpHost !== "string" ||
       !account.smtpHost || /[\s\x00-\x1f\x7f]/u.test(account.smtpHost) ||
       ![465, 587].includes(account.smtpPort) || !validEmail(account.address) ||
+      (account.provider === "icloud" && account.alias != null && account.alias !== "" && !validEmail(account.alias)) ||
       typeof account.provider !== "string" || typeof account.password !== "string" ||
       !account.password || /[\x00-\x1f\x7f]/u.test(account.password)) throw new Error("Invalid SMTP account")
 }
@@ -54,25 +53,37 @@ function cleanRecipients(draft) {
   return { groups, recipients }
 }
 
-function makeMessage(account, draft, groups) {
+function cleanFrom(account, draft) {
+  const from = draft?.from || account.address
+  if (!validEmail(from) || (from !== account.address && !(account.provider === "icloud" && account.alias && from === account.alias)))
+    throw new Error("Invalid message sender")
+  return from
+}
+
+function makeMessage(account, draft, groups, from) {
   const fields = draft.fields
   if (typeof fields.body !== "string") throw new Error("Invalid message body")
   const headers = [
-    `From: ${account.address}`,
+    `From: ${from}`,
     groups.to.length ? `To: ${groups.to.join(", ")}` : null,
     groups.cc.length ? `Cc: ${groups.cc.join(", ")}` : null,
     `Subject: ${encodeSubject(fields.subject)}`,
     "MIME-Version: 1.0",
-    "Content-Type: text/plain; charset=UTF-8",
-    "Content-Transfer-Encoding: base64",
   ].filter(Boolean)
   if (draft.parent_id != null) headers.push(`In-Reply-To: ${safeHeader(draft.parent_id, "parent id")}`)
   if (draft.refs != null) {
     if (!Array.isArray(draft.refs)) throw new Error("Invalid message references")
     if (draft.refs.length) headers.push(`References: ${draft.refs.map(ref => safeHeader(ref, "reference")).join(" ")}`)
   }
-  const body = base64Lines(fields.body.replace(/\r\n|\r|\n/gu, "\r\n"))
-  return `${headers.join("\r\n")}\r\n\r\n${body}\r\n`
+  const part = (type, text) => "Content-Type: text/" + type + "; charset=UTF-8\r\n" +
+    "Content-Transfer-Encoding: base64\r\n\r\n" + base64Lines(text.replace(/\r\n?|\n/g, "\r\n")) + "\r\n"
+  const head = headers.join("\r\n") + "\r\n"
+  if (!draft.trackingURL) return head + part("plain", fields.body)
+  const boundary = "pigeon-" + crypto.randomUUID()
+  const { plain, html } = trackedBody(draft)
+  return head + 'Content-Type: multipart/alternative; boundary="' + boundary + '"\r\n\r\n' +
+    "--" + boundary + "\r\n" + part("plain", plain) +
+    "--" + boundary + "\r\n" + part("html", html) + "--" + boundary + "--\r\n"
 }
 
 function withTimeout(promise, ms) {
@@ -158,6 +169,7 @@ async function session(account, operation, connect, ms) {
     await write("QUIT\r\n").catch(() => {})
     return true
   } catch (error) {
+    if (error?.uncertain) throw Object.assign(new Error("SMTP delivery unknown"), { uncertain: true })
     if (error?.message === "SMTP operation timed out") throw new Error("SMTP connection timed out")
     if (error?.message === "SMTP authentication failed") throw error
     if (error?.message === "Invalid SMTP account" || /^Invalid message|^Message has no recipients|^Invalid subject|^Invalid parent id|^Invalid reference|^Invalid message body/u.test(error?.message || "")) throw error
@@ -171,14 +183,22 @@ async function session(account, operation, connect, ms) {
 }
 
 export async function verifySmtp(account, options = {}) {
-  return session(account, async () => {}, options.connect || defaultConnect, options.timeoutMs || timeoutMs)
+  return session(account, async ({ write, expect }) => {
+    if (account.provider === "icloud" && account.alias) {
+      await write(`MAIL FROM:<${account.alias}>\r\n`)
+      await expect([250])
+      await write("RSET\r\n")
+      await expect([250])
+    }
+  }, options.connect || defaultConnect, options.timeoutMs || timeoutMs)
 }
 
 export async function sendSmtp(account, draft, options = {}) {
+  const from = cleanFrom(account, draft)
   const { groups, recipients } = cleanRecipients(draft)
-  const message = makeMessage(account, draft, groups)
+  const message = makeMessage(account, draft, groups, from)
   return session(account, async ({ write, expect }) => {
-    await write(`MAIL FROM:<${account.address}>\r\n`)
+    await write(`MAIL FROM:<${from}>\r\n`)
     await expect([250])
     for (const recipient of recipients) {
       await write(`RCPT TO:<${recipient}>\r\n`)
@@ -186,7 +206,12 @@ export async function sendSmtp(account, draft, options = {}) {
     }
     await write("DATA\r\n")
     await expect([354])
-    await write(message.replace(/^\./gmu, "..") + ".\r\n")
-    await expect([250])
+    try {
+      await write(message.replace(/^\./gmu, "..") + ".\r\n")
+      await expect([250])
+    } catch (error) {
+      if (!error.smtpCode) error.uncertain = true
+      throw error
+    }
   }, options.connect || defaultConnect, options.timeoutMs || timeoutMs)
 }

@@ -4,6 +4,7 @@ import { composeTitle, renderReaderActions } from "../views/band"
 import { renderCompose } from "../views/compose"
 import { renderList } from "../views/list"
 import { renderReader } from "../views/reader"
+import { renderCategoryTabs } from "../views/categoryTabs"
 import {
   activePlaceTitle,
   canCompose,
@@ -122,28 +123,8 @@ export const mailSkin: UiSkin = {
       surface.appendChild(renderCompose(state, actions))
     } else {
       if (state.searchQuery === null) {
-        const tabs = state.view?.tabs ?? []
-        const activeTabId = state.tab ?? state.view?.active_tab ?? tabs[0]?.id ?? null
-        const left =
-          tabs.length > 0
-            ? el(
-                "nav",
-                { class: "mail-tabs", role: "tablist", "aria-label": "Inbox sections" },
-                ...tabs.map((t) =>
-                  el(
-                    "button",
-                    {
-                      class: `mail-tab${t.id === activeTabId ? " is-active" : ""}`,
-                      type: "button",
-                      role: "tab",
-                      "aria-selected": t.id === activeTabId ? "true" : "false",
-                      onClick: () => actions.selectTab(t.id),
-                    },
-                    t.name,
-                  ),
-                ),
-              )
-            : el("span", { class: "mail-strip-title" }, activePlaceTitle(state))
+        const left = renderCategoryTabs(state, actions, "mail-tabs", "mail-tab") ??
+          el("span", { class: "mail-strip-title" }, activePlaceTitle(state))
 
         surface.appendChild(
           el(

@@ -1,8 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import PostalMime from "postal-mime"
 import { sendSmtp, verifySmtp } from "./smtp.mjs"
 
-function fakeSocket({ rejectAuth = false, hang = false } = {}) {
+function fakeSocket({ rejectAuth = false, hang = false, disconnectAfterData = false } = {}) {
   const commands = []
   let controller
   let authStep = 0
@@ -19,6 +20,7 @@ function fakeSocket({ rejectAuth = false, hang = false } = {}) {
       commands.push(text)
       let reply
       if (inData) {
+        if (disconnectAfterData) return controller.close()
         if (text.endsWith(".\r\n")) { inData = false; reply = "250 queued\r\n" }
       } else if (text.startsWith("EHLO")) reply = "250-mail.test\r\n250 AUTH LOGIN\r\n"
       else if (text === "STARTTLS\r\n") reply = "220 begin TLS\r\n"
@@ -26,6 +28,7 @@ function fakeSocket({ rejectAuth = false, hang = false } = {}) {
       else if (authStep === 1) { authStep = 2; reply = "334 password\r\n" }
       else if (authStep === 2) { authStep = 0; reply = rejectAuth ? "535 denied\r\n" : "235 authenticated\r\n" }
       else if (text.startsWith("MAIL FROM:")) reply = "250 sender ok\r\n"
+      else if (text === "RSET\r\n") reply = "250 reset\r\n"
       else if (text.startsWith("RCPT TO:")) reply = "250 recipient ok\r\n"
       else if (text === "DATA\r\n") { inData = true; reply = "354 send data\r\n" }
       else if (text === "QUIT\r\n") reply = "221 bye\r\n"
@@ -72,6 +75,56 @@ test("587 starts TLS and sends a private Bcc recipient as SMTP envelope only", a
   assert.match(message, /Subject: =\?UTF-8\?B\?Q2Fmw6k=\?=/)
   assert.match(message, /Content-Transfer-Encoding: base64/)
   assert.match(message, /In-Reply-To: <parent@example\.test>/)
+})
+
+test("uses the selected iCloud alias for the header and envelope", async () => {
+  const fake = fakeSocket()
+  const aliasAccount = { ...account, provider: "icloud", alias: "alias@icloud.test" }
+  assert.equal(await sendSmtp(aliasAccount, { ...draft, from: aliasAccount.alias }, { connect: async () => fake.socket }), true)
+  assert.ok(fake.commands.includes(`MAIL FROM:<${aliasAccount.alias}>\r\n`))
+  assert.match(fake.commands.find(command => command.includes("From: alias@icloud.test")), /From: alias@icloud\.test/)
+})
+
+test("a dropped connection after DATA cannot confirm delivery", async () => {
+  const fake = fakeSocket({ disconnectAfterData: true })
+  await assert.rejects(sendSmtp(account, draft, { connect: async () => fake.socket }), { uncertain: true })
+})
+
+test("only opt-in mail has an image, with disclosure on both MIME parts", async () => {
+  async function render(input) {
+    const fake = fakeSocket()
+    await sendSmtp(account, input, { connect: async () => fake.socket })
+    const message = fake.commands.find(command => command.startsWith("From: "))
+    return PostalMime.parse(message.slice(0, -3))
+  }
+  const plain = await render(draft)
+  assert.ok(!plain.html)
+  assert.doesNotMatch(plain.text, /first load/)
+  const trackingURL = "https://mail.example.test/o/" + "a".repeat(43) + ".gif"
+  const tracked = await render({ ...draft, trackingURL, fields: { ...draft.fields, body: "<img src=other> & text" } })
+  assert.match(tracked.text, /first load/)
+  assert.match(tracked.html, /first load/)
+  assert.match(tracked.html, /&lt;img src=other&gt; &amp; text/)
+  assert.equal(tracked.html.match(/<img /g)?.length, 1)
+  assert.ok(tracked.html.includes(trackingURL))
+  assert.ok(!tracked.text.includes(trackingURL))
+})
+
+test("rejects unapproved sender addresses before connecting", async () => {
+  let connected = false
+  await assert.rejects(sendSmtp({ ...account, provider: "icloud", alias: "alias@icloud.test" }, { ...draft, from: "other@icloud.test" }, {
+    connect: async () => { connected = true },
+  }), /Invalid message sender/)
+  assert.equal(connected, false)
+})
+
+test("checks an iCloud alias with MAIL FROM and RSET only", async () => {
+  const fake = fakeSocket()
+  const aliasAccount = { ...account, provider: "icloud", alias: "alias@icloud.test" }
+  assert.equal(await verifySmtp(aliasAccount, { connect: async () => fake.socket }), true)
+  assert.ok(fake.commands.includes(`MAIL FROM:<${aliasAccount.alias}>\r\n`))
+  assert.ok(fake.commands.includes("RSET\r\n"))
+  assert.equal(fake.commands.some(command => command.startsWith("RCPT TO:") || command === "DATA\r\n"), false)
 })
 
 test("rejects recipient strings that are not bare email addresses before connecting", async () => {

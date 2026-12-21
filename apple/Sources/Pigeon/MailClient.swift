@@ -51,6 +51,10 @@ final class MailClient {
     private let keychain: SessionKeychain
     private let session: URLSession
     private var cookie: String?
+    private var senderIcons: [String: Data] = [:]
+    private var senderIconOrder: [String] = []
+    private var senderIconRequests: [String: (UUID, Task<Data?, Never>)] = [:]
+    private var senderIconGeneration = 0
 
     init(endpoint: ServerEndpoint, cookie: String? = nil, keychain: SessionKeychain = SessionKeychain()) {
         self.endpoint = endpoint
@@ -87,6 +91,7 @@ final class MailClient {
             throw MailClientError.missingSessionCookie
         }
         try keychain.save(sessionCookie, origin: endpoint.origin)
+        clearSenderIconCache()
         cookie = sessionCookie
     }
 
@@ -108,15 +113,18 @@ final class MailClient {
             throw MailClientError.missingSessionCookie
         }
         try keychain.save(sessionCookie, origin: endpoint.origin)
+        clearSenderIconCache()
         cookie = sessionCookie
     }
 
-    func addAccount(provider: String, address: String, password: String) async throws {
-        let body = try JSONSerialization.data(withJSONObject: [
+    func addAccount(provider: String, address: String, password: String, alias: String? = nil) async throws {
+        var fields = [
             "provider": provider,
             "address": address,
             "password": password,
-        ])
+        ]
+        if provider == "icloud" { fields["alias"] = alias?.nonEmpty }
+        let body = try JSONSerialization.data(withJSONObject: fields)
         let (data, response) = try await send(path: "/api/accounts", method: "POST", body: body, includeCookie: true)
         guard response.statusCode == 200 else {
             if response.statusCode == 401 {
@@ -126,21 +134,82 @@ final class MailClient {
             if (300..<400).contains(response.statusCode) { throw MailClientError.redirectRejected }
             throw Self.serverError(from: data, status: response.statusCode)
         }
-        guard let result = try? JSONDecoder().decode(AccountCreationResponse.self, from: data), result.ok else {
+        guard try decode(OKResponse.self, from: data).ok else {
             throw MailClientError.invalidResponse
         }
+    }
+
+    func trackedMail() async throws -> [TrackedMessage] {
+        let data = try await request(path: "/api/tracking", method: "GET")
+        return try decode(TrackingResponse.self, from: data).items
+    }
+
+    func stopTracking(id: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["id": id])
+        let data = try await request(path: "/api/tracking", method: "POST", body: body)
+        guard try decode(OKResponse.self, from: data).ok else { throw MailClientError.invalidResponse }
     }
 
     func logout() async throws -> Bool {
         let result = try? await send(path: "/auth/logout", method: "POST", body: nil, includeCookie: true)
         try keychain.clear()
         cookie = nil
+        clearSenderIconCache()
         return result?.1.statusCode == 204
     }
 
     func clearSession() {
         cookie = nil
         try? keychain.clear()
+        clearSenderIconCache()
+    }
+
+    func senderIconData(path: String) async -> Data? {
+        guard Self.isValidSenderIconPath(path), cookie != nil else { return nil }
+        if let data = senderIcons[path] { return data }
+        if let request = senderIconRequests[path] { return await request.1.value }
+        let generation = senderIconGeneration
+        let requestID = UUID()
+        let request = Task { [weak self] () -> Data? in
+            guard let self,
+                  let (data, response) = try? await self.send(path: path, method: "GET", body: nil,
+                                                              includeCookie: true, accept: "image/png"),
+                  (200..<300).contains(response.statusCode), data.count <= 2_000_000,
+                  data.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) else { return nil }
+            guard self.senderIconGeneration == generation else { return nil }
+            self.senderIcons[path] = data
+            self.senderIconOrder.append(path)
+            if self.senderIconOrder.count > 128 {
+                self.senderIcons.removeValue(forKey: self.senderIconOrder.removeFirst())
+            }
+            return data
+        }
+        senderIconRequests[path] = (requestID, request)
+        let data = await request.value
+        if senderIconRequests[path]?.0 == requestID { senderIconRequests.removeValue(forKey: path) }
+        return data
+    }
+
+    nonisolated static func isValidSenderIconPath(_ path: String) -> Bool {
+        let prefix = "/sender-icons/"
+        if path.hasPrefix(prefix), path.hasSuffix(".png") {
+            let slug = path.dropFirst(prefix.count).dropLast(4)
+            return !slug.isEmpty && slug.utf8.count <= 64 &&
+                slug.utf8.allSatisfy { (48...57).contains($0) || (97...122).contains($0) || $0 == 45 }
+        }
+        let uuid = path.dropFirst("/api/sender-icon/".count)
+        return path.hasPrefix("/api/sender-icon/") && uuid.range(
+            of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    private func clearSenderIconCache() {
+        senderIconGeneration += 1
+        senderIcons.removeAll()
+        senderIconOrder.removeAll()
+        senderIconRequests.values.forEach { $0.1.cancel() }
+        senderIconRequests.removeAll()
     }
 
     func command<T: Decodable>(_ value: Any, as type: T.Type) async throws -> T {
@@ -175,11 +244,12 @@ final class MailClient {
         return data
     }
 
-    private func send(path: String, method: String, body: Data?, includeCookie: Bool) async throws -> (Data, HTTPURLResponse) {
+    private func send(path: String, method: String, body: Data?, includeCookie: Bool,
+                      accept: String = "application/json") async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: endpoint.url(for: path))
         request.httpMethod = method
         request.setValue(endpoint.origin, forHTTPHeaderField: "Origin")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -239,7 +309,19 @@ struct AuthenticationOptions: Decodable {
     let challenge: String
 }
 
-private struct AccountCreationResponse: Decodable {
+struct TrackedMessage: Decodable, Identifiable {
+    let id: String
+    let account: String
+    let subject: String
+    let sent: Double
+    let opened: Double?
+}
+
+private struct TrackingResponse: Decodable {
+    let items: [TrackedMessage]
+}
+
+private struct OKResponse: Decodable {
     let ok: Bool
 }
 

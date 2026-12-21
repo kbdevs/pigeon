@@ -188,6 +188,8 @@
   background: var(--well-canvas);
   border: 1px solid var(--well-edge);
   max-width: 100%;
+  min-width: 0;
+  width: max-content;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -203,6 +205,7 @@
   height: 26px;
   padding: 0 12px;
   min-width: 54px;
+  gap: 5px;
   border-radius: var(--r-cell);
   border: 1px solid transparent;
   background: transparent;
@@ -291,71 +294,8 @@
   padding: 40px 24px;
 }
 
-.skin-classic .day-heading {
-  padding: 14px 14px 5px 28px;
-}
-
-.skin-classic .day-heading:first-child {
-  padding-top: 10px;
-}
-
 .skin-classic .search-bar {
   padding: 8px 12px;
-}
-
-/* 2-line stacked rows in Classic center column */
-.skin-classic .mail-row {
-  margin: 0 6px;
-  padding: 9px 12px 9px 22px;
-  height: auto;
-  min-height: calc(var(--row-h) + 22px);
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-rows: auto auto;
-  align-items: center;
-  align-content: center;
-  gap: 2px 6px;
-}
-
-.skin-classic .unread-dot {
-  grid-row: 1 / 2;
-  left: 8px;
-  top: 0;
-  bottom: 0;
-  margin: auto 0;
-  transform: none;
-}
-
-.skin-classic .row-sender {
-  grid-column: 1;
-  grid-row: 1;
-}
-
-.skin-classic .row-flags {
-  grid-column: 2;
-  grid-row: 1;
-  gap: 5px;
-}
-
-.skin-classic .row-time {
-  grid-column: 3;
-  grid-row: 1;
-  font-size: calc(12px * var(--scale));
-}
-
-.skin-classic .row-main {
-  grid-column: 1 / -1;
-  grid-row: 2;
-  gap: 6px;
-}
-
-.skin-classic .row-subject {
-  max-width: 100%;
-  flex-shrink: 1;
-  font-size: calc(13px * var(--scale));
-}
-
-.skin-classic .row-preview {
-  font-size: calc(12.5px * var(--scale));
 }
 
 /* Reading / compose pane header inside Classic right pane */
@@ -412,14 +352,6 @@
 
   .classic-search-btn {
     width: 168px;
-  }
-
-  .skin-classic .reader-scroll {
-    padding: 22px 20px 56px;
-  }
-
-  .skin-classic .reader-subject {
-    font-size: calc(21px * var(--scale));
   }
 
   .skin-classic .compose-wrap {
@@ -503,10 +435,6 @@
 
   .classic-subtabs .classic-tabs {
     width: 100%;
-  }
-
-  .classic-subtabs .classic-tab {
-    flex: 1;
   }
 
   .classic-search-btn {
@@ -685,6 +613,7 @@
   align-items: stretch;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 auto;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -697,6 +626,7 @@
   display: inline-flex;
   align-items: center;
   padding: 0 14px;
+  gap: 5px;
   font-size: calc(13.5px * var(--scale));
   font-weight: 400;
   color: var(--muted);
@@ -704,6 +634,13 @@
   margin-bottom: -1px;
   white-space: nowrap;
   transition: color 80ms ease, border-color 80ms ease;
+}
+
+.mail-tab .category-tab-count,
+.classic-tab .category-tab-count {
+  color: var(--faint);
+  font-size: 0.88em;
+  font-variant-numeric: tabular-nums;
 }
 
 .mail-tab:hover:not(.is-active) {

@@ -9,8 +9,9 @@ import {
   isDefaultPrefs,
 } from "../theme"
 import type { AppState } from "../types"
+import { renderTracking } from "./tracking"
 
-const emptyForm = { provider: "", address: "", password: "", error: "", busy: false, providerPicked: false }
+const emptyForm = { provider: "", address: "", password: "", alias: "", error: "", busy: false, providerPicked: false }
 
 const accountFormState = { ...emptyForm }
 export function clearAccountForm(): void {
@@ -43,6 +44,7 @@ function segmented<T extends string | number>(
 }
 
 export function renderSettings(state: AppState, actions: Actions): HTMLElement {
+  if (state.settingsOpen === "tracking") return settingsSheet("Tracked mail", renderTracking(state, actions), actions)
   const p = state.prefs
 
   const accounts = state.dir?.accounts ?? []
@@ -79,6 +81,16 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
     required: true,
     "aria-label": "App password",
   })
+  const alias = el("input", {
+    class: "account-form-control",
+    name: "alias",
+    type: "email",
+    autocomplete: "email",
+    inputmode: "email",
+    placeholder: "alias@icloud.com",
+    "aria-label": "iCloud custom address",
+  })
+  const aliasField = el("label", { class: "account-form-field", hidden: true }, el("span", null, "Custom address (optional)"), alias)
   const error = el("p", { class: "account-form-error", role: "alert", hidden: true })
   const submit = el("button", { class: "key-btn is-primary", type: "submit" }, "Add account")
   const providerForAddress = (value: string): string | null => {
@@ -110,10 +122,17 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
   provider.value = accountFormState.provider
   address.value = accountFormState.address
   password.value = accountFormState.password
+  alias.value = accountFormState.alias
+  aliasField.hidden = provider.value !== "icloud"
   updateProviderHelp()
   provider.addEventListener("change", () => {
     accountFormState.providerPicked = true
     accountFormState.provider = provider.value
+    if (provider.value !== "icloud") {
+      accountFormState.alias = ""
+      alias.value = ""
+    }
+    aliasField.hidden = provider.value !== "icloud"
     updateProviderHelp()
   })
   address.addEventListener("input", () => {
@@ -123,14 +142,23 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
       provider.value = known
       accountFormState.provider = known
       accountFormState.providerPicked = false
+      if (known !== "icloud") {
+        accountFormState.alias = ""
+        alias.value = ""
+      }
+      aliasField.hidden = known !== "icloud"
       updateProviderHelp()
     } else if (!accountFormState.providerPicked) {
       provider.value = ""
       accountFormState.provider = ""
+      accountFormState.alias = ""
+      alias.value = ""
+      aliasField.hidden = true
       updateProviderHelp()
     }
   })
   password.addEventListener("input", () => { accountFormState.password = password.value })
+  alias.addEventListener("input", () => { accountFormState.alias = alias.value })
   error.textContent = accountFormState.error
   error.hidden = !accountFormState.error
   submit.disabled = accountFormState.busy
@@ -146,13 +174,14 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
         accountFormState.provider = provider.value
         accountFormState.address = address.value.trim()
         accountFormState.password = password.value
+        accountFormState.alias = alias.value.trim()
         accountFormState.busy = true
         accountFormState.error = ""
         submit.disabled = true
         submit.textContent = "Adding account…"
         error.hidden = true
         try {
-          await actions.addAccount(provider.value as "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho", address.value.trim(), password.value)
+          await actions.addAccount(provider.value as "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho", address.value.trim(), password.value, provider.value === "icloud" ? alias.value.trim() || undefined : undefined)
           clearAccountForm()
           actions.closeSettings()
         } catch (err) {
@@ -171,6 +200,7 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
     el("label", { class: "account-form-field" }, el("span", null, "Provider"), provider),
     el("label", { class: "account-form-field" }, el("span", null, "Email"), address),
     el("label", { class: "account-form-field" }, el("span", null, "App password"), password),
+    aliasField,
     el("p", { class: "account-form-note" }, "For Google Workspace, choose Google. Pigeon uses your passkey to encrypt your app password on Cloudflare."),
     help,
     error,
@@ -179,6 +209,24 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
   accountsSection.appendChild(el("div", { class: "settings-divider" }))
   accountsSection.appendChild(el("div", { class: "settings-section" }, "Add account"))
   accountsSection.appendChild(accountForm)
+  if (state.info?.outlook === true) {
+    const outlook = el("button", {
+      class: "key-btn",
+      type: "button",
+      onClick: async (ev: MouseEvent) => {
+        const button = ev.currentTarget as HTMLButtonElement
+        button.disabled = true
+        button.textContent = "Connecting…"
+        try {
+          await actions.connectOutlook()
+        } finally {
+          button.disabled = false
+          button.textContent = "Connect Outlook"
+        }
+      },
+    }, "Connect Outlook")
+    accountsSection.appendChild(outlook)
+  }
   if (accounts.length > 0) {
     accountsSection.appendChild(el("div", { class: "settings-divider" }))
     accountsSection.appendChild(el("div", { class: "settings-section" }, "Connected accounts"))
@@ -290,6 +338,13 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
         (layout) => actions.setLayout(layout),
       ),
     ),
+    el("div", { class: "settings-divider" }),
+    el(
+      "div",
+      { class: "settings-row" },
+      el("div", { class: "settings-row-label" }, "Image tracking"),
+      el("button", { class: "key-btn is-sm", type: "button", onClick: () => actions.openSettings("tracking") }, "Tracked mail"),
+    ),
     accountsSection,
     el("div", { class: "settings-divider" }),
     el(
@@ -312,13 +367,17 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
     ),
   )
 
+  return settingsSheet("Settings", body, actions)
+}
+
+function settingsSheet(title: string, body: HTMLElement, actions: Actions): HTMLElement {
   const sheet = el(
     "div",
-    { class: "settings-sheet", role: "dialog", "aria-modal": "true", "aria-label": "Settings" },
+    { class: "settings-sheet", role: "dialog", "aria-modal": "true", "aria-label": title },
     el(
       "div",
       { class: "settings-head" },
-      el("h2", { class: "settings-title" }, "Settings"),
+      el("h2", { class: "settings-title" }, title),
       el(
         "button",
         { type: "button", title: "Close", "aria-label": "Close", onClick: () => actions.closeSettings() },

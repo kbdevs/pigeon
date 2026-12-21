@@ -5,6 +5,7 @@ struct AddAccountView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var address = ""
+    @State private var alias = ""
     @State private var password = ""
     @State private var provider = "gmail"
     @State private var hasChosenProvider = false
@@ -65,6 +66,19 @@ struct AddAccountView: View {
                         }
                     }
                     .disabled(isSubmitting)
+                    .onChange(of: provider) { _, value in
+                        if value != "icloud" { alias = "" }
+                    }
+
+                    if provider == "icloud" {
+                        TextField("iCloud email alias (optional)", text: $alias)
+                            .textContentType(.emailAddress)
+                            #if os(iOS)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                    }
 
                     SecureField("App password", text: $password)
                         .textContentType(.password)
@@ -130,6 +144,12 @@ struct AddAccountView: View {
     @MainActor
     private func addAccount() async {
         guard canSubmit else { return }
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let alias = provider == "icloud" ? alias.nonEmpty : nil
+        if let alias, !alias.contains("@") || alias.caseInsensitiveCompare(address) == .orderedSame {
+            errorMessage = "Enter an alias with a different email address or leave it blank."
+            return
+        }
         isSubmitting = true
         errorMessage = ""
         defer { isSubmitting = false }
@@ -137,8 +157,9 @@ struct AddAccountView: View {
         do {
             try await model.addAccount(
                 provider: provider,
-                address: address.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: password
+                address: address,
+                password: password,
+                alias: alias
             )
             password = ""
             dismiss()
