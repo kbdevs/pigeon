@@ -53,7 +53,7 @@ import { renderFolders } from "./views/folders"
 import { draftCursorId, isDraftsScope, threadCursorId } from "./views/list"
 import { renderLogin } from "./views/login"
 import { renderPalette, renderPaletteList } from "./views/palette"
-import { clearAccountForm, renderSettings } from "./views/settings"
+import { clearAccountForm, clearHistoryPolling, renderSettings } from "./views/settings"
 
 const PAGE_LIMIT = 40
 
@@ -413,6 +413,7 @@ function authErrorMessage(err: unknown, fallback: string): string {
 }
 
 function enterLogin(error = ""): void {
+  clearHistoryPolling()
   state.epoch += 1
   readerSeq += 1
   state.info = null
@@ -1188,6 +1189,7 @@ const actions: Actions = {
 
   closeSettings() {
     if (!state.settingsOpen) return
+    clearHistoryPolling()
     clearAccountForm()
     state.settingsOpen = false
     renderOverlay()

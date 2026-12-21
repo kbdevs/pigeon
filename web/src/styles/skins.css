@@ -180,7 +180,7 @@
 }
 
 .classic-tabs {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 2px;
   padding: 2px;
@@ -189,7 +189,7 @@
   border: 1px solid var(--well-edge);
   max-width: 100%;
   min-width: 0;
-  width: max-content;
+  width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -199,7 +199,9 @@
 }
 
 .classic-tab {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 80px;
   align-items: center;
   justify-content: center;
   height: 26px;
@@ -623,7 +625,9 @@
 }
 
 .mail-tab {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 88px;
   align-items: center;
   padding: 0 14px;
   gap: 5px;

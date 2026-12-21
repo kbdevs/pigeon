@@ -23,6 +23,23 @@ export function setUnauthorizedHandler(fn: () => void): void {
   onUnauthorized = fn
 }
 
+export type HistoryState = {
+  state: "idle" | "estimated" | "running" | "completed" | "cancelled"
+  id: string
+  since: string
+  total: number
+  done: number
+  failed: number
+  estimatedUSD: number
+  unavailable: number
+}
+
+export async function historyRequest(body: { action: "status" } | { action: "estimate"; since: string } | { action: "start" | "cancel"; id: string }): Promise<HistoryState> {
+  const result = await authPost<HistoryState>("/api/category-history", body)
+  if (!result || typeof result.state !== "string") throw new Error("Couldn’t load mail sorting. Try again.")
+  return result
+}
+
 export async function fetchInfo(): Promise<ServerInfo | null> {
   const res = await fetch("/api/info", {
     method: "GET",

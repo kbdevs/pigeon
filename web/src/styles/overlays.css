@@ -363,6 +363,37 @@
   margin: 16px 0 8px;
 }
 
+.history-note {
+  max-width: 58ch;
+  margin: 6px 0 12px;
+  color: var(--faint);
+  font-size: calc(13px * var(--scale));
+  line-height: 1.5;
+}
+
+.history-field {
+  max-width: 260px;
+}
+
+.history-date {
+  min-height: 42px;
+}
+
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
+.history-status-line {
+  margin: 6px 0;
+  color: var(--text);
+  font-size: calc(13px * var(--scale));
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
 .settings-reset {
   display: flex;
   justify-content: flex-end;
@@ -477,3 +508,5 @@
     bottom: calc(var(--gutter) + 64px + env(safe-area-inset-bottom));
   }
 }
+
+.history-actions [hidden] { display: none; }

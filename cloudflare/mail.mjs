@@ -93,6 +93,7 @@ export class MailStore {
     return Promise.all(rows.map(r => open(this.key, kind + "/" + r.id, r.box)))
   }
   pack(kind, id, value) { return seal(this.key, kind + "/" + id, value) }
+  imapAccount(account) { return connection(account, account.password) }
   put(kind, id, box) {
     this.sql.exec("INSERT INTO vault VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET box=excluded.box", kind, id, box)
   }
@@ -166,6 +167,23 @@ export class MailStore {
     this.remove("body", row.id)
     for (const id of row.files) this.remove("attachment", id)
   }
+  async prepareMessage(row, msg, writes) {
+    const id = row.id
+    const { content, files, date, subject } = await parseMessage(msg.raw)
+    if (msg.headerOnly || msg.truncated) {
+      content.clipped = true
+      content.text ||= "This message is too large to show here. Open it with your mail provider."
+    }
+    Object.assign(row, { date, subject, sender: content.from.name, address: content.from.address,
+      snippet: preview(content.text), attachment: !!content.attachments.length })
+    for (const [part, data] of files) {
+      const fileID = crypto.randomUUID()
+      row.files.push(fileID)
+      content.attachments[Number(part)].fileID = fileID
+      writes.push(["attachment", fileID, await this.pack("attachment", fileID, data.toBase64())])
+    }
+    writes.push(["body", id, await this.pack("body", id, content)])
+  }
   async sync(a) {
     if (this.busy.has(a.id)) return
     this.busy.add(a.id)
@@ -175,12 +193,13 @@ export class MailStore {
       const previousUID = a.lastUID ?? known.reduce((max, row) => typeof row.uid === "number" ? Math.max(max, row.uid) : max, 0)
       const { uidValidity, messages, partial } = a.provider === "outlook"
         ? await fetchOutlookInbox(await this.accessToken(a.id), known)
-        : await fetchInbox(connection(a, a.password), 40, known, { validity: baseline, uid: previousUID })
+        : await fetchInbox(this.imapAccount(a), 40, known, { validity: baseline, uid: previousUID })
+      const byUID = new Map(known.filter(m => m.validity === uidValidity).map(m => [m.uid, m]))
       const seen = new Set(), writes = []
       // Do not upload the initial mailbox import or a rebuilt UID namespace.
       const established = baseline ? baseline === uidValidity : !!a.checked && !a.trouble
       for (const msg of messages) {
-        const old = known.find(m => m.uid === msg.uid && m.validity === uidValidity)
+        const old = byUID.get(msg.uid)
         const id = old?.id || crypto.randomUUID()
         seen.add(id)
         if (old && old.unseen === msg.unseen && old.starred === msg.starred) continue
@@ -188,24 +207,11 @@ export class MailStore {
         row.unseen = msg.unseen
         row.starred = msg.starred
         if (!old) {
-          const { content, files, date, subject } = await parseMessage(msg.raw)
-          if (msg.headerOnly || msg.truncated) {
-            content.clipped = true
-            content.text ||= "This message is too large to show here. Open it with your mail provider."
-          }
-          Object.assign(row, { date, subject, sender: content.from.name, address: content.from.address,
-            snippet: preview(content.text), attachment: !!content.attachments.length })
+          await this.prepareMessage(row, msg, writes)
           if (this.env.OPENROUTER_API_KEY && established && (a.provider === "outlook" || msg.uid > previousUID)) {
             row.category = "Primary"
             row.sortAttempts = 0
           }
-          for (const [part, data] of files) {
-            const fileID = crypto.randomUUID()
-            row.files.push(fileID)
-            content.attachments[Number(part)].fileID = fileID
-            writes.push(["attachment", fileID, await this.pack("attachment", fileID, data.toBase64())])
-          }
-          writes.push(["body", id, await this.pack("body", id, content)])
         }
         writes.push(["message", id, await this.pack("message", id, row)])
       }

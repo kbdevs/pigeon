@@ -1,6 +1,7 @@
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const MAX_LINE = 16 * 1024
+const MAX_SEARCH_LINE = 1024 * 1024
 const MAX_LITERAL = 1024 * 1024
 const MAX_TOTAL = 8 * 1024 * 1024
 const MAX_BODY_TOTAL = 5 * 1024 * 1024
@@ -50,16 +51,19 @@ class Imap {
     }
     this.buffer.set(value, this.end); this.end += value.length
   }
-  async line() {
+  async line(limit = MAX_LINE) {
+    let scanned = 1
     for (;;) {
       let end = -1
-      for (let i = this.bufferStart + 1; i < this.end; i++) if (this.buffer[i] === 10 && this.buffer[i - 1] === 13) { end = i; break }
+      for (let i = this.bufferStart + scanned; i < this.end; i++) if (this.buffer[i] === 10 && this.buffer[i - 1] === 13) { end = i; break }
       if (end >= 0) {
+        if (end - this.bufferStart - 1 > limit) throw cleanError()
         const out = this.buffer.slice(this.bufferStart, end - 1); this.bufferStart = end + 1
         if (this.bufferStart === this.end) this.bufferStart = this.end = 0
         return out
       }
-      if (this.end - this.bufferStart > MAX_LINE) throw cleanError()
+      scanned = Math.max(1, this.end - this.bufferStart)
+      if (scanned > limit + 1) throw cleanError()
       await this.fill()
     }
   }
@@ -71,10 +75,10 @@ class Imap {
     return out
   }
   async send(text) { await this.timed(this.writer.write(encoder.encode(text + "\r\n"))) }
-  async response(tag) {
+  async response(tag, lineLimit = MAX_LINE) {
     const rows = []
     for (;;) {
-      const bytes = await this.line()
+      const bytes = await this.line(lineLimit)
       const line = ascii(bytes)
       const literal = line.match(/\{(\d+)\+?\}$/)
       const value = literal ? await this.exact(Number(literal[1])) : null
@@ -85,10 +89,10 @@ class Imap {
       }
     }
   }
-  async command(command) {
+  async command(command, lineLimit = MAX_LINE) {
     const tag = `A${++this.tag}`
     await this.send(`${tag} ${command}`)
-    return this.response(tag)
+    return this.response(tag, lineLimit)
   }
   async start(account) {
     if (!validAccount(account)) throw cleanError()
@@ -149,6 +153,66 @@ const fetchEntries = rows => {
   })).filter(row => Number.isSafeInteger(row.uid) && row.uid > 0)
 }
 
+const validDate = value => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value
+}
+
+async function listInboxSinceOnImap(imap, since) {
+  if (!validDate(since)) throw cleanError()
+  const [, year, month, day] = since.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  const monthName = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(month) - 1]
+  const rows = await imap.command(`UID SEARCH SINCE ${Number(day)}-${monthName}-${year}`, MAX_SEARCH_LINE)
+  const line = rows.find(row => /^\* SEARCH(?: |$)/i.test(row.line))?.line
+  const uids = line ? line.slice(8).trim().split(/\s+/).filter(Boolean).map(Number) : []
+  if (uids.some(uid => !Number.isSafeInteger(uid) || uid < 1)) throw cleanError()
+  return { uidValidity: imap.uidValidity, uids: [...new Set(uids)].sort((a, b) => b - a) }
+}
+
+async function downloadMessages(imap, metadata, knownUids = new Set(), skipMissing = false) {
+  const messages = metadata.map(row => ({
+    uid: row.uid, unseen: !/\\Seen/i.test(row.flags), starred: /\\Flagged/i.test(row.flags),
+    ...(knownUids.has(row.uid) ? {} : { raw: null }),
+  }))
+  let fetched = 0
+  const unknown = metadata.filter(row => !knownUids.has(row.uid))
+  for (let i = 0; i < unknown.length;) {
+    const firstRow = unknown[i]
+    if (!Number.isSafeInteger(firstRow.size) || firstRow.size > MAX_LITERAL || fetched + firstRow.size > MAX_BODY_TOTAL) {
+      const rows = fetchEntries(await imap.command(`UID FETCH ${firstRow.uid} (UID BODY.PEEK[HEADER]<0.${MAX_HEADER}>)`))
+      const header = rows.find(r => r.uid === firstRow.uid)?.literal
+      if (header) Object.assign(messages.find(x => x.uid === firstRow.uid), { raw: header, headerOnly: true })
+      i++
+      continue
+    }
+    const batch = []
+    let estimate = 0
+    while (i < unknown.length && batch.length < 4 && unknown[i].size <= MAX_LITERAL && fetched + estimate + unknown[i].size <= MAX_BODY_TOTAL) {
+      batch.push(unknown[i++]); estimate += batch.at(-1).size
+    }
+    if (!batch.length) continue
+    const rows = fetchEntries(await imap.command(`UID FETCH ${batch.map(x => x.uid).join(",")} (UID BODY.PEEK[])`))
+    for (const row of rows) if (row.literal) {
+      const message = messages.find(x => x.uid === row.uid)
+      if (message) { message.raw = row.literal; fetched += row.literal.length }
+    }
+  }
+  if (skipMissing) return messages.filter(msg => msg.raw !== null)
+  if (messages.some(msg => msg.raw === null)) throw cleanError()
+  return messages
+}
+
+async function fetchInboxByUIDsOnImap(imap, uidValidity, uids) {
+  if (uidValidity !== imap.uidValidity || !Array.isArray(uids) || uids.length < 1 || uids.length > 12 ||
+      uids.some(uid => !Number.isSafeInteger(uid) || uid < 1)) throw cleanError()
+  const requested = new Set(uids)
+  const metadata = fetchEntries(await imap.command(`UID FETCH ${[...requested].join(",")} (UID FLAGS RFC822.SIZE)`))
+    .filter(row => requested.has(row.uid)).sort((a, b) => b.uid - a.uid)
+  const messages = await downloadMessages(imap, metadata, new Set(), true)
+  return { uidValidity: imap.uidValidity, messages }
+}
+
 // When a burst exceeds the window, find the oldest new sequence number.
 // UIDs can have gaps. A bounded binary search avoids downloading a whole folder.
 async function inboxWindow(imap, limit, cursor) {
@@ -187,36 +251,11 @@ export const createImapAdapter = connector => ({
       const rows = fetchEntries(await imap.command("UID FETCH " + ids.join(",") + " (UID FLAGS)"))
       metadata.push(...rows.filter(row => ids.includes(row.uid)))
     }
-    const messages = metadata.map(row => ({
-      uid: row.uid, unseen: !/\\Seen/i.test(row.flags), starred: /\\Flagged/i.test(row.flags),
-      ...(knownUids.has(row.uid) ? {} : { raw: null }),
-    }))
-    let fetched = 0
-    const unknown = metadata.filter(row => !knownUids.has(row.uid))
-    for (let i = 0; i < unknown.length;) {
-      const firstRow = unknown[i]
-      if (!Number.isSafeInteger(firstRow.size) || firstRow.size > MAX_LITERAL || fetched + firstRow.size > MAX_BODY_TOTAL) {
-        const rows = fetchEntries(await imap.command(`UID FETCH ${firstRow.uid} (UID BODY.PEEK[HEADER]<0.${MAX_HEADER}>)`))
-        const header = rows.find(r => r.uid === firstRow.uid)?.literal
-        if (header) Object.assign(messages.find(x => x.uid === firstRow.uid), { raw: header, headerOnly: true })
-        i++
-        continue
-      }
-      const batch = []
-      let estimate = 0
-      while (i < unknown.length && batch.length < 4 && unknown[i].size <= MAX_LITERAL && fetched + estimate + unknown[i].size <= MAX_BODY_TOTAL) {
-        batch.push(unknown[i++]); estimate += batch.at(-1).size
-      }
-      if (!batch.length) continue
-      const rows = fetchEntries(await imap.command(`UID FETCH ${batch.map(x => x.uid).join(",")} (UID BODY.PEEK[])`))
-      for (const row of rows) if (row.literal) {
-        const message = messages.find(x => x.uid === row.uid)
-        if (message) { message.raw = row.literal; fetched += row.literal.length }
-      }
-    }
-    if (messages.some(msg => msg.raw === null)) throw cleanError()
+    const messages = await downloadMessages(imap, metadata, knownUids)
     return { uidValidity: imap.uidValidity, messages }
   }),
+  listInboxSince: (account, since) => create(account, connector, imap => listInboxSinceOnImap(imap, since)),
+  fetchInboxByUIDs: (account, uidValidity, uids) => create(account, connector, imap => fetchInboxByUIDsOnImap(imap, uidValidity, uids)),
   updateFlags: (account, uidValidity, uid, changes) => create(account, connector, async imap => {
     if (uidValidity !== imap.uidValidity || !Number.isSafeInteger(uid) || uid < 1 || !changes || typeof changes !== "object") throw cleanError()
     if (changes.archive && changes.trash) throw cleanError()
@@ -242,4 +281,6 @@ export const createImapAdapter = connector => ({
 const production = createImapAdapter(defaultConnector)
 export const verifyImap = account => production.verifyImap(account)
 export const fetchInbox = (account, limit = 40, known = [], cursor) => production.fetchInbox(account, limit, known, cursor)
+export const listInboxSince = (account, since) => production.listInboxSince(account, since)
+export const fetchInboxByUIDs = (account, uidValidity, uids) => production.fetchInboxByUIDs(account, uidValidity, uids)
 export const updateFlags = (account, uidValidity, uid, changes) => production.updateFlags(account, uidValidity, uid, changes)

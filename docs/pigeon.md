@@ -39,6 +39,21 @@ To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This au
 
 For each decision, the Worker sends the sender’s base domain, up to 150 characters of the subject and up to 170 characters of the preview. It filters links, email addresses and common codes. The remaining text can still contain sensitive information. Pigeon uses `liquid/d1.3-ultra`, requires zero data retention, and disables data collection and fallback providers. It encrypts the result with the mail record.
 
+### Sort earlier mail
+
+1. On iPhone or Mac, open the account menu and select **Settings**. On the web, open **Settings**.
+2. Under **Sort earlier mail**, choose the first day to include. The range ends today. IMAP uses the provider’s received day. Microsoft Graph uses UTC.
+3. Select **Estimate cost**. Pigeon requests message IDs in each connected inbox and skips messages that already have a category. This includes messages outside the initial 40. An estimate sends no message content to OpenRouter. Check for a warning about any inbox that Pigeon could not reach.
+4. Select **Sort** with the displayed message count to start. Leave a signed-in client open to keep processing. You can close Settings and return to check progress. **Stop sorting** keeps completed batches. Requests already in progress can still incur charges.
+
+The estimate uses 250 input tokens per message at $0.042 per million tokens, or about $0.0105 for 1,000 messages. Actual usage and provider rates can change. The Worker saves an encrypted list of the selected IDs. If the connection drops, an active client can resume the work. Run a new estimate to retry unsorted messages.
+
+## Test recordings on iPhone
+
+The Debug and internal TestFlight builds include [Debuggah](https://github.com/kbdevs/debuggah). After sign-in, open **Account → Settings → Open Debuggah**, shake the phone or hold two fingers on the app for about a second. Select **Start recording** and approve the iOS prompts. Tap the timer to stop. Open Debuggah again to replay, share or delete a recording.
+
+Use sample mail. A recording can contain everything visible on screen and nearby voices. The app keeps these videos on the phone, separate from the encrypted mail database. **Live review on Mac** is off by default. Enabling it lets a paired Mac copy clips for that take. Sign-in and account credential entry disable the recorder.
+
 ## Images and open tracking
 
 Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For other eligible domains, the Worker requests an icon from Google’s favicon service using the base domain. Personal addresses at common shared mail providers use a neutral icon. A logo does not verify the sender’s identity.
@@ -63,5 +78,7 @@ Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For
 6. Run the test script in [the Worker package](../cloudflare/package.json). Tests use simulated providers and a synthetic passkey. They never send mail.
 
 For Apple builds, generate the project with XcodeGen from [project.yml](../apple/project.yml). Select Pigeon-macOS or Pigeon-iOS. Enable Associated Domains for the iOS App ID. Check that the webcredentials entry on the website matches the signed application identifier. Archive Pigeon-iOS to upload it to the matching App Store Connect app.
+
+For an internal TestFlight archive, pass `-xcconfig TestFlight.xcconfig` to Xcode from the Apple project directory. The [internal configuration](../apple/TestFlight.xcconfig) enables the recorder in the pinned Debuggah package and sets the microphone and motion usage descriptions. Export with `testFlightInternalTestingOnly` enabled. Standard Release archives omit the recorder and its permission prompts.
 
 For Outlook on the web, [register a Microsoft Entra application](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app) that accepts personal Microsoft accounts. Use the HTTPS root of your Pigeon domain, including the trailing slash, for the web redirect URI. Request delegated access for `offline_access`, `User.Read`, `Mail.ReadWrite` and `Mail.Send`. Set the Worker secrets `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`. The Outlook option appears when both secrets are present.

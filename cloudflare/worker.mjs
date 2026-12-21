@@ -6,6 +6,7 @@ import { mailKey, open, seal, sessionKey } from "./vault.mjs"
 import { finishOutlook, startOutlook } from "./outlook.mjs"
 import { imageResponse, pixelPath, recordLoad, tracking } from "./tracking.mjs"
 import { iconResponse } from "./sender-icons.mjs"
+import { historyRequest, runHistory } from "./history.mjs"
 const iconPath = /^\/api\/sender-icon\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/
 
 const lifetime = 12 * 60 * 60
@@ -33,10 +34,10 @@ export default {
     const auth = authPaths.has(url.pathname)
     const tracked = url.pathname === "/api/tracking"
     if (url.search || (!auth && !iconPath.test(url.pathname) && !["/auth/logout", "/api/info", "/api/command", "/api/connect", "/api/accounts",
-      "/api/tracking", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)))
+      "/api/tracking", "/api/category-history", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)))
       return error(404, "Not found")
     const post = auth || (tracked && request.method === "POST") ||
-      ["/auth/logout", "/api/command", "/api/accounts", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)
+      ["/auth/logout", "/api/command", "/api/accounts", "/api/category-history", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)
     if (request.method !== (post ? "POST" : "GET")) return error(405, "Method not allowed")
     const origin = request.headers.get("Origin")
     if ((post || origin || url.pathname === "/api/connect") && origin !== url.origin)
@@ -73,7 +74,7 @@ export class Inbox extends DurableObject {
     const length = Number(request.headers.get("Content-Length"))
     if (request.method === "POST" && path !== "/auth/logout") {
       if (!/^application\/json(?:;|$)/i.test(request.headers.get("Content-Type") || "")) return error(415, "JSON required")
-      const limit = ["/api/accounts", "/api/tracking"].includes(path) ? 2048 : path.startsWith("/api/outlook/") ? 16384 :
+      const limit = ["/api/accounts", "/api/tracking", "/api/category-history"].includes(path) ? 2048 : path.startsWith("/api/outlook/") ? 16384 :
         authPaths.has(path) ? 65536 : 4 * 1024 * 1024
       if (!length || length > limit) return error(413, "Invalid body size")
     }
@@ -113,6 +114,12 @@ export class Inbox extends DurableObject {
     if (!proof || !this.valid(id)) return error(401, "Sign in required")
     const vault = await mailKey(proof)
     const mail = new MailStore(this.ctx.storage, vault, this.busy, this.env)
+    const run = () => runHistory(mail, () => this.valid(id), () => this.refresh())
+    if (path === "/api/category-history") {
+      try {
+        return await historyRequest(mail, input, () => this.valid(id), () => this.ctx.waitUntil(run()))
+      } catch { return error(503, "Pigeon couldn’t update mail sorting. Try again.") }
+    }
     const icon = path.match(iconPath)
     if (icon) {
       const result = await iconResponse(await mail.get("message", icon[1]))
@@ -155,6 +162,7 @@ export class Inbox extends DurableObject {
         this.ctx.waitUntil((async () => {
           if (name === "Directory" && await mail.syncDue()) this.refresh()
           if (this.valid(id) && await mail.sortPending()) this.refresh()
+          await run()
         })())
       }
       if (writes.has(name) && !answer.fault) this.refresh()

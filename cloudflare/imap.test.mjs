@@ -96,6 +96,65 @@ test("verifyImap closes the socket and sanitizes connection errors", async () =>
   await assert.rejects(adapter.verifyImap(account), error => error.message === "IMAP request failed")
 })
 
+test("listInboxSince uses inclusive IMAP dates and sorts distinct UIDs", async () => {
+  const socket = fakeSocket("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 77] valid\r\n* 3 EXISTS\r\nA3 OK selected\r\n" + "* SEARCH 2 90 2 11\r\nA4 OK search\r\n")
+  const adapter = createImapAdapter(async () => socket)
+  assert.deepEqual(await adapter.listInboxSince(account, "2024-02-09"), { uidValidity: "77", uids: [90, 11, 2] })
+  assert.match(socket.writes[3], /UID SEARCH SINCE 9-Feb-2024/)
+  assert.equal(socket.closed, true)
+})
+
+test("listInboxSince accepts long SEARCH lines within their separate limit", async () => {
+  const uids = Array.from({ length: 5000 }, (_, i) => i + 1)
+  const socket = fakeSocket("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 77] valid\r\n* 5000 EXISTS\r\nA3 OK selected\r\n" + `* SEARCH ${uids.join(" ")}\r\nA4 OK search\r\n`, 4096)
+  const adapter = createImapAdapter(async () => socket)
+  const result = await adapter.listInboxSince(account, "2024-01-01")
+  assert.equal(result.uids.length, 5000)
+  assert.equal(result.uids[0], 5000)
+  assert.equal(result.uids.at(-1), 1)
+})
+
+test("listInboxSince rejects SEARCH lines above their separate limit", async () => {
+  const response = "* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 77] valid\r\n* 1 EXISTS\r\nA3 OK selected\r\n" + `* SEARCH ${"1 ".repeat(524_289)}\r\nA4 OK search\r\n`
+  const socket = fakeSocket(response, 1_100_000)
+  const adapter = createImapAdapter(async () => socket)
+  await assert.rejects(adapter.listInboxSince(account, "2024-01-01"), error => error.message === "IMAP request failed")
+  assert.equal(socket.closed, true)
+})
+
+test("history methods reject unsafe dates, UID validity and IDs", async () => {
+  const response = "* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n* OK [UIDVALIDITY 77] valid\r\n* 1 EXISTS\r\nA3 OK selected\r\n"
+  const sockets = []
+  const adapter = createImapAdapter(async () => { const socket = fakeSocket(response); sockets.push(socket); return socket })
+  await assert.rejects(adapter.listInboxSince(account, "2024-02-30"), /IMAP request failed/)
+  await assert.rejects(adapter.listInboxSince(account, "2024-01-01\r\nA9 LOGOUT"), /IMAP request failed/)
+  await assert.rejects(adapter.fetchInboxByUIDs(account, "76", [1]), /IMAP request failed/)
+  await assert.rejects(adapter.fetchInboxByUIDs(account, "77", [1, "2"]), /IMAP request failed/)
+  assert.equal(sockets.every(socket => socket.writes.some(write => /UID SEARCH|UID FETCH/.test(write)) === false), true)
+})
+
+test("fetchInboxByUIDs returns only present requested messages without changing flags", async () => {
+  const raw = enc.encode("Subject: item\r\n\r\nbody")
+  const response = join(enc.encode("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 77] valid\r\n* 3 EXISTS\r\nA3 OK selected\r\n" +
+    "* 1 FETCH (UID 4 FLAGS (\\Seen) RFC822.SIZE 20)\r\n* 2 FETCH (UID 7 FLAGS (\\Flagged) RFC822.SIZE 20)\r\nA4 OK metadata\r\n" +
+    `* 1 FETCH (UID 4 BODY[] {${raw.length}}\r\n`), raw, enc.encode(" )\r\nA5 OK body\r\n"))
+  const socket = fakeSocket(response)
+  const adapter = createImapAdapter(async () => socket)
+  const result = await adapter.fetchInboxByUIDs(account, "77", [4, 7, 8])
+  assert.equal(result.uidValidity, "77")
+  assert.deepEqual(result.messages.map(({ uid, unseen, starred }) => ({ uid, unseen, starred })), [
+    { uid: 4, unseen: false, starred: false },
+  ])
+  assert.deepEqual([...result.messages[0].raw], [...raw])
+  assert.match(socket.writes[3], /UID FETCH 4,7,8 \(UID FLAGS RFC822\.SIZE\)/)
+  assert.match(socket.writes[4], /UID FETCH 7,4 \(UID BODY\.PEEK\[\]\)/)
+  assert.equal(socket.writes.some(write => /UID STORE/.test(write)), false)
+})
+
 test("updateFlags uses UID STORE and the Gmail Archive name when listed", async () => {
   const socket = fakeSocket("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1 MOVE\r\nA2 OK cap\r\n* OK [UIDVALIDITY 77] valid\r\n* 9 EXISTS\r\nA3 OK selected\r\nA4 OK stored\r\nA5 OK stored\r\n* LIST (\\HasNoChildren) \"/\" \"[Gmail]/All Mail\"\r\nA6 OK listed\r\nA7 OK moved\r\n")
   const adapter = createImapAdapter(async () => socket)

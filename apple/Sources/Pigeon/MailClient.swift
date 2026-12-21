@@ -150,6 +150,15 @@ final class MailClient {
         guard try decode(OKResponse.self, from: data).ok else { throw MailClientError.invalidResponse }
     }
 
+    func categoryHistory(action: String, since: String? = nil, id: String? = nil) async throws -> CategoryHistoryStatus {
+        var fields: [String: String] = ["action": action]
+        if let since { fields["since"] = since }
+        if let id { fields["id"] = id }
+        let body = try JSONSerialization.data(withJSONObject: fields)
+        let data = try await request(path: "/api/category-history", method: "POST", body: body)
+        return try decode(CategoryHistoryStatus.self, from: data)
+    }
+
     func logout() async throws -> Bool {
         let result = try? await send(path: "/auth/logout", method: "POST", body: nil, includeCookie: true)
         try keychain.clear()

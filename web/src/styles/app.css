@@ -123,7 +123,7 @@
 
 /* Recessed pill tab bar */
 .tabs-track {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 2px;
   padding: 3px;
@@ -132,7 +132,7 @@
   border: 1px solid var(--well-edge);
   max-width: 100%;
   min-width: 0;
-  width: max-content;
+  width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -142,7 +142,9 @@
 }
 
 .tab-btn {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 84px;
   align-items: center;
   justify-content: center;
   height: 28px;

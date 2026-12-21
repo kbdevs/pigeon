@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)
+import Debuggah
+#endif
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -48,6 +51,12 @@ struct PigeonRootView: View {
         }
         #endif
         .task { await model.start() }
+        #if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)
+        .onChange(of: model.screen == .mail && !model.enteringCredentials, initial: true) { _, allowed in
+            if allowed { installTestRecorder() } else { Debuggah.uninstall() }
+        }
+        .onDisappear { Debuggah.uninstall() }
+        #endif
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -57,6 +66,9 @@ struct PigeonRootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, model.screen == .mail {
+                #if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)
+                if !model.enteringCredentials { installTestRecorder() }
+                #endif
                 Task { await model.refresh() }
             }
         }
@@ -88,6 +100,13 @@ struct PigeonRootView: View {
         )
     }
 }
+
+#if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)
+@MainActor
+func installTestRecorder() {
+    if let window = try? PasskeyAuthenticator.activeWindow() { Debuggah.install(in: window) }
+}
+#endif
 
 private struct MailWorkspace: View {
     @Bindable var model: MailModel
@@ -206,6 +225,7 @@ private struct MailSidebar: View {
 private struct MailListScreen: View {
     @Bindable var model: MailModel
     @State private var showingAddAccount = false
+    @State private var showingSettings = false
     @State private var searchPresented = false
 
     private var searchPlacement: SearchFieldPlacement {
@@ -346,6 +366,7 @@ private struct MailListScreen: View {
                 Menu {
                     Button("Search mail", systemImage: "magnifyingglass") { searchPresented = true }
                         .keyboardShortcut("f", modifiers: .command)
+                    Button("Settings", systemImage: "gearshape") { showingSettings = true }
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh(force: true) } }
                     Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         Task { await model.signOut() }
@@ -357,8 +378,15 @@ private struct MailListScreen: View {
             }
         }
         .refreshable { await model.refresh(force: true) }
+        .onChange(of: showingAddAccount) { _, showing in model.enteringCredentials = showing }
         .sheet(isPresented: $showingAddAccount) {
             AddAccountView(model: model)
+        }
+        .sheet(isPresented: $showingSettings) {
+            SortEarlierMailView(model: model)
+                #if os(macOS)
+                .frame(minWidth: 460, minHeight: 520)
+                #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .pigeonShowAddAccount)) { _ in
             showingAddAccount = true
@@ -400,6 +428,7 @@ private struct MailListScreen: View {
                 Text("Pigeon sorts new mail as it arrives. Earlier messages are in All.")
             } actions: {
                 Button("Show all mail") { Task { await model.selectTab("all") } }
+                Button("Sort earlier mail", systemImage: "sparkles") { showingSettings = true }
             }
             .padding(.horizontal, 24)
         } else {

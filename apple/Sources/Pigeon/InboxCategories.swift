@@ -20,8 +20,8 @@ struct InboxCategories: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            controls(compact: false).fixedSize(horizontal: true, vertical: false)
-            controls(compact: true).fixedSize(horizontal: true, vertical: false)
+            controls(compact: false)
+            controls(compact: true)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     controls(compact: false)
@@ -32,16 +32,16 @@ struct InboxCategories: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
         .padding(.vertical, 4)
     }
 
     private func controls(compact: Bool) -> some View {
-        HStack(spacing: compact ? 4 : 6) {
+        FilterRow {
             ForEach(categories) { category in
                 categoryButton(category, compact: compact).id(category.id)
             }
         }
-        .padding(.horizontal, 6)
     }
 
     private func categoryButton(_ category: Category, compact: Bool) -> some View {
@@ -72,7 +72,8 @@ struct InboxCategories: View {
             .foregroundStyle(isSelected ? Color.white : Color(white: 0.68))
             .padding(.horizontal, compact ? 10 : 11)
             .padding(.vertical, 8)
-            .frame(minWidth: 44, minHeight: 38)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 38)
             .background(isSelected ? Color(white: 0.22) : .clear, in: Capsule())
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -82,5 +83,30 @@ struct InboxCategories: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(unread > 0 ? "\(category.name), \(unread) unread" : category.name)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+// Preserve the label's natural width and share the remaining space between
+// tap targets. The row reports its minimum width so ViewThatFits can adapt.
+private struct FilterRow: Layout {
+    private let spacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let width = sizes.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, sizes.count - 1))
+        let offered = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        return CGSize(width: max(width, offered), height: sizes.map(\.height).max() ?? 44)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let minimum = sizeThatFits(proposal: .unspecified, subviews: subviews, cache: &cache)
+        let extra = max(0, bounds.width - minimum.width) / CGFloat(max(1, subviews.count))
+        var x = bounds.minX
+        for item in subviews {
+            let width = item.sizeThatFits(.unspecified).width + extra
+            item.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                       proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
+        }
     }
 }

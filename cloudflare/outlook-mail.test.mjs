@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { fetchOutlookInbox, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
+import { fetchOutlookInbox, fetchOutlookByUIDs, listOutlookSince, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
 
 const jsonResponse = body => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
 const inbox = { id: "inbox-id" }
@@ -59,6 +59,60 @@ test("fetch bounds old-ID checks and marks the result partial", async () => {
   }
   const result = await fetchOutlookInbox("token", Array.from({ length: 41 }, (_, i) => ({ uid: `old-${i}` })), fetcher)
   assert.equal(result.partial, true)
+})
+
+test("lists history from midnight UTC and follows only inbox Graph pages", async () => {
+  const calls = []
+  const fetcher = async (url, init) => {
+    calls.push({ url: String(url), init })
+    const page = new URL(String(url))
+    assert.equal(page.origin, "https://graph.microsoft.com")
+    if (!page.searchParams.has("$skiptoken")) {
+      assert.equal(page.searchParams.get("$filter"), "receivedDateTime ge 2026-12-20T00:00:00Z")
+      return jsonResponse({ value: [{ id: "one" }, { id: "same" }],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skiptoken=next" })
+    }
+    return jsonResponse({ value: [{ id: "same" }, { id: "two" }] })
+  }
+  const result = await listOutlookSince("token", "2026-12-20", fetcher)
+  assert.deepEqual(result, { uidValidity: "graph", uids: ["one", "same", "two"] })
+  assert.equal(calls.length, 2)
+  assert.ok(calls.every(call => headers(call.init).get("prefer").includes("ImmutableId")))
+  assert.ok(calls.every(call => call.init.redirect === "error"))
+})
+
+test("history rejects invalid dates and pagination links outside the inbox Graph path", async () => {
+  let called = false
+  const fetcher = async () => { called = true; return jsonResponse({ value: [],
+    "@odata.nextLink": "https://attacker.example/v1.0/me/mailFolders/inbox/messages" }) }
+  await assert.rejects(listOutlookSince("token", "2026-02-30", fetcher), /Outlook request failed/)
+  assert.equal(called, false)
+  await assert.rejects(listOutlookSince("token", "2026-02-28", fetcher), /Outlook request failed/)
+  assert.equal(called, true)
+})
+
+test("fetches bounded requested IDs only while they remain in the inbox", async () => {
+  const calls = []
+  const fetcher = async (url, init) => {
+    calls.push({ url: String(url), init })
+    const target = String(url)
+    if (target.endsWith("/me/mailFolders/inbox?$select=id")) return jsonResponse(inbox)
+    if (target.endsWith("/me/messages/gone?$select=id,isRead,flag,parentFolderId,subject,from,receivedDateTime"))
+      return new Response(null, { status: 404 })
+    if (target.endsWith("/$value")) return new Response(new Uint8Array([0, 1, 255]))
+    if (target.includes("/me/messages/")) {
+      const id = decodeURIComponent(target.split("/me/messages/")[1].split("?")[0])
+      return jsonResponse({ ...row(id), parentFolderId: id === "moved" ? "archive" : inbox.id })
+    }
+    throw new Error("unexpected request")
+  }
+  const result = await fetchOutlookByUIDs("token", ["kept", "moved", "gone", "kept"], fetcher)
+  assert.equal(result.uidValidity, "graph")
+  assert.deepEqual(result.messages.map(message => [message.uid, message.unseen, message.starred]), [["kept", true, true]])
+  assert.deepEqual([...result.messages[0].raw], [0, 1, 255])
+  assert.equal(calls.length, 5)
+  assert.ok(calls.every(call => call.init.redirect === "error"))
+  await assert.rejects(fetchOutlookByUIDs("token", Array.from({ length: 13 }, (_, i) => String(i)), fetcher), /Outlook request failed/)
 })
 
 test("oversized MIME uses synthetic header-only bytes", async () => {

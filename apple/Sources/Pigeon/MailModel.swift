@@ -125,6 +125,7 @@ final class ComposeDraft: Identifiable {
 @Observable
 @MainActor
 final class MailModel {
+    var enteringCredentials = false
     private(set) var screen: AppScreen = .loading
     private(set) var serverAddress: String
     private(set) var serverInfo: ServerInfo?
@@ -298,6 +299,10 @@ final class MailModel {
 
     func stopTracking(id: String) async throws {
         try await withClient { try await $0.stopTracking(id: id) }
+    }
+
+    func categoryHistory(action: String, since: String? = nil, id: String? = nil) async throws -> CategoryHistoryStatus {
+        try await withClient { try await $0.categoryHistory(action: action, since: since, id: id) }
     }
 
     func senderIconData(path: String) async -> Data? {

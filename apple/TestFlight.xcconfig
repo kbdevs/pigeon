@@ -1,0 +1,7 @@
+// Pass this file to xcodebuild only for internal iOS archives.
+// Compile Debuggah's opt-in recorder without enabling DEBUG in Pigeon.
+PIGEON_BUILD_Debuggah = DEBUG
+PIGEON_BUILD_Pigeon = PIGEON_TESTFLIGHT
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(PIGEON_BUILD_$(PRODUCT_MODULE_NAME))
+INFOPLIST_KEY_NSMicrophoneUsageDescription = Record your voice when you start a Pigeon test recording.
+INFOPLIST_KEY_NSMotionUsageDescription = Shake your iPhone to open the test recording controls.

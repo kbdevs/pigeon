@@ -77,6 +77,21 @@ const mailPlugin = {
           const messages = [{ uid: first ? 1 : 2, unseen: true, starred: false, raw }, ...(globalThis.__testNewMail?.[account.address] || [])]
           return { uidValidity: "9001", messages }
         }
+        export async function listInboxSince(account, since) {
+          globalThis.__testHistoryCalls ||= []
+          globalThis.__testHistoryCalls.push({ method: "list", account: account.address, since })
+          return { uidValidity: "9001", uids: account.address === "first@example.com" ? [3, 1, 4] : [2] }
+        }
+        export async function fetchInboxByUIDs(account, uidValidity, uids) {
+          globalThis.__testHistoryCalls ||= []
+          globalThis.__testHistoryCalls.push({ method: "fetch", account: account.address, uidValidity, uids })
+          const messages = uids.map(uid => ({ uid, unseen: true, starred: false, raw:
+            "From: Archive <archive@example.net>\\r\\nReply-To: replies@example.net\\r\\nTo: " + account.address +
+            "\\r\\nDate: Sat, 10 Feb 2024 12:00:00 +0000\\r\\nMessage-ID: <history-" + uid + "@example.net>\\r\\n" +
+            "Subject: Older synthetic archive\\r\\nMIME-Version: 1.0\\r\\nContent-Type: text/plain; charset=UTF-8\\r\\n\\r\\n" +
+            "An older synthetic message for category history.\\r\\n" }))
+          return { uidValidity, messages }
+        }
         export async function updateFlags() {}
       ` : `
         export async function verifySmtp(account) {
@@ -104,6 +119,7 @@ function instrumentTestWorker(script) {
       if (this.sql) {
         globalThis.__testOutlookCalls ||= []
         globalThis.__testDecisionCalls ||= []
+        globalThis.__testHistoryCalls ||= []
         globalThis.__testLogs ||= []
         const originalWaitUntil = this.ctx.waitUntil.bind(this.ctx)
         this.ctx.waitUntil = promise => {
@@ -143,6 +159,7 @@ function instrumentTestWorker(script) {
             rows: ["vault", "unlocked", "pending"].flatMap(table => this.sql.exec("SELECT * FROM " + table).toArray()),
             outlookCalls: globalThis.__testOutlookCalls,
             decisionCalls: globalThis.__testDecisionCalls,
+            historyCalls: globalThis.__testHistoryCalls,
             smtpSends: globalThis.__testSmtpSends || [],
             logs: globalThis.__testLogs,
           })
@@ -546,6 +563,44 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal((await call("/auth/verify", "", { vault: secret(), response: device.assertion(other) })).status, 403)
   const absent = await (await call("/auth/options", "", {})).json()
   assert.equal((await call("/auth/verify", "", { response: device.assertion(absent) })).status, 403)
+
+  const history = (body, session = first) => call("/api/category-history", session, body)
+  assert.equal((await history({ action: "estimate", since: "2024-01-01" }, "")).status, 401)
+  const decisionsBeforeEstimate = (await (await dbInfo({})).json()).decisionCalls.length
+  const estimateResponse = await history({ action: "estimate", since: "2024-01-01" })
+  assert.equal(estimateResponse.status, 200, await estimateResponse.clone().text())
+  const estimate = await estimateResponse.json()
+  assert.deepEqual(Object.keys(estimate).sort(), ["state", "id", "total", "estimatedUSD", "done", "failed", "unavailable", "since"].sort())
+  assert.equal(estimate.state, "estimated")
+  assert.equal(estimate.since, "2024-01-01")
+  assert.equal(estimate.total, 3, "count uncategorized existing mail and the older unknown UID")
+  assert.equal(estimate.estimatedUSD, 0.0000315)
+  assert.equal(estimate.done, 0)
+  assert.equal(estimate.failed, 0)
+  assert.equal(estimate.unavailable, 0)
+  const afterEstimate = await (await dbInfo({})).json()
+  assert.equal(afterEstimate.decisionCalls.length, decisionsBeforeEstimate, "estimate must not classify messages")
+  const startResponse = await history({ action: "start", id: estimate.id })
+  assert.equal(startResponse.status, 200, await startResponse.clone().text())
+  assert.equal((await startResponse.json()).state, "running")
+  const historyRun = await awaitBackground()
+  assert.deepEqual(historyRun.historyCalls.filter(row => row.method === "fetch").map(row => row.uids), [[4]],
+    "history fetches only the unknown UID after sorting the saved unsorted messages")
+  const statusResponse = await history({ action: "status" })
+  assert.equal(statusResponse.status, 200, await statusResponse.clone().text())
+  assert.deepEqual(await statusResponse.json(), { ...estimate, state: "completed", done: 3 })
+  const repeatedStart = await history({ action: "start", id: estimate.id })
+  assert.equal(repeatedStart.status, 200)
+  assert.equal((await repeatedStart.json()).state, "completed")
+  assert.equal((await history({ action: "start", id: "invalid-history-id" })).status, 409)
+  const historyPromotions = await inbox(first, "promotions")
+  assert.equal(historyPromotions.count.total, 4)
+  assert.equal(historyPromotions.rows_total, 4)
+  assert.ok(historyPromotions.rows.every(row => row.Thread.facts.category === "Promotions"))
+  const historyPrimary = await inbox(first, "primary")
+  assert.equal(historyPrimary.count.total, 0)
+  assert.equal(historyPrimary.rows_total, 0)
+
   webSocket.close()
   assert.equal((await call("/auth/logout", first, {})).status, 204)
   assert.equal((await call("/api/info", first)).status, 401)

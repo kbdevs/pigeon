@@ -14,12 +14,15 @@ function authHeaders(token, extra = {}) {
   return { authorization: `Bearer ${token}`, Prefer: 'IdType="ImmutableId"', ...extra }
 }
 
-async function request(fetcher, token, path, init = {}) {
+async function request(fetcher, token, path, init = {}, allowMissing = false) {
   let response
   try {
     response = await fetcher(API + path, { ...init, headers: authHeaders(token, init.headers),
       signal: AbortSignal.timeout(15000), redirect: "error" })
-    if (!response?.ok) throw cleanError()
+    if (!response?.ok) {
+      if (allowMissing && response?.status === 404) return null
+      throw cleanError()
+    }
     return response
   } catch {
     const error = cleanError()
@@ -29,9 +32,11 @@ async function request(fetcher, token, path, init = {}) {
   }
 }
 
-async function json(fetcher, token, path, init) {
-  try { return await (await request(fetcher, token, path, init)).json() }
-  catch { throw cleanError() }
+async function json(fetcher, token, path, init, allowMissing = false) {
+  try {
+    const response = await request(fetcher, token, path, init, allowMissing)
+    return response ? await response.json() : null
+  } catch { throw cleanError() }
 }
 
 function messageFlags(row) {
@@ -49,6 +54,20 @@ function syntheticMime(row) {
     date ? `Date: ${header(date)}` : null,
     `X-Pigeon-Outlook-Header-Only: true`, "", "",
   ].filter(value => value !== null).join("\r\n"))
+}
+
+function validDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value
+}
+
+function graphMessagesPath(url) {
+  let parsed
+  try { parsed = new URL(url) } catch { throw cleanError() }
+  if (parsed.origin !== new URL(API).origin || parsed.pathname !== "/v1.0/me/mailFolders/inbox/messages" || parsed.username || parsed.password)
+    throw cleanError()
+  return `${parsed.pathname.slice("/v1.0".length)}${parsed.search}`
 }
 
 async function readMime(fetcher, token, id, remaining) {
@@ -84,6 +103,48 @@ async function readMime(fetcher, token, id, remaining) {
   let offset = 0
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
   return bytes
+}
+
+export async function listOutlookSince(accessToken, since, fetcher = fetch) {
+  if (!validDate(since) || typeof fetcher !== "function") throw cleanError()
+  let path = `/me/mailFolders/inbox/messages?$filter=${encodeURIComponent(`receivedDateTime ge ${since}T00:00:00Z`)}&$select=id&$top=100`
+  const seen = new Set(), uids = new Set()
+  while (path) {
+    if (seen.has(path)) throw cleanError()
+    seen.add(path)
+    const page = await json(fetcher, accessToken, path)
+    if (!Array.isArray(page?.value)) throw cleanError()
+    for (const row of page.value) {
+      if (typeof row?.id !== "string" || !row.id) throw cleanError()
+      uids.add(row.id)
+    }
+    path = page["@odata.nextLink"] ? graphMessagesPath(page["@odata.nextLink"]) : null
+  }
+  return { uidValidity: "graph", uids: [...uids] }
+}
+
+export async function fetchOutlookByUIDs(accessToken, uids, fetcher = fetch) {
+  if (!Array.isArray(uids) || uids.length > 12 || uids.some(uid => typeof uid !== "string" || !uid || uid.length > 2048) ||
+      typeof fetcher !== "function") throw cleanError()
+  const folder = await json(fetcher, accessToken, "/me/mailFolders/inbox?$select=id")
+  if (typeof folder?.id !== "string") throw cleanError()
+  const messages = []
+  let bodyBytes = 0
+  for (const id of new Set(uids)) {
+    let row
+    try {
+      row = await json(fetcher, accessToken,
+        `/me/messages/${encodeURIComponent(id)}?$select=id,isRead,flag,parentFolderId,subject,from,receivedDateTime`, undefined, true)
+    } catch { throw cleanError() }
+    if (!row) continue
+    if (row.parentFolderId !== folder.id) continue
+    const item = messageFlags(row)
+    const raw = await readMime(fetcher, accessToken, item.uid, MAX_BODY_TOTAL - bodyBytes)
+    if (raw) { item.raw = raw; bodyBytes += raw.length }
+    else { item.raw = syntheticMime(row); item.headerOnly = true }
+    messages.push(item)
+  }
+  return { uidValidity: "graph", messages }
 }
 
 export async function fetchOutlookInbox(accessToken, known = [], fetcher = fetch) {
