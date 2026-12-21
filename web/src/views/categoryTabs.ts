@@ -1,6 +1,11 @@
 import type { Actions } from "../actions"
 import { el } from "../dom"
+import { icon, type IconName } from "../icons"
 import type { AppState } from "../types"
+
+const symbols: Record<string, IconName> = {
+  primary: "personCircle", transactions: "receipt", updates: "bell", promotions: "tag", all: "inbox",
+}
 
 export function renderCategoryTabs(
   state: AppState,
@@ -20,6 +25,8 @@ export function renderCategoryTabs(
       class: `${buttonClass}${selected ? " is-active" : ""}`,
       type: "button",
       role: "tab",
+      title: tab.name,
+      "aria-label": `${tab.name} ${tab.unread} unread`,
       "aria-selected": selected ? "true" : "false",
       tabIndex: selected ? 0 : -1,
       onClick: () => actions.selectTab(tab.id),
@@ -32,7 +39,10 @@ export function renderCategoryTabs(
         event.stopPropagation()
         actions.selectTab(tabs[next].id)
       },
-    }, tab.name, el("span", { class: "category-tab-count", "aria-label": `${tab.unread} unread` }, String(tab.unread))))
+    },
+    icon(symbols[tab.id] ?? "inbox", 20, "category-symbol"),
+    el("span", { class: "category-name" }, tab.name),
+    tab.unread > 0 ? el("span", { class: "category-tab-count" }, String(tab.unread)) : null))
   })
   return nav
 }

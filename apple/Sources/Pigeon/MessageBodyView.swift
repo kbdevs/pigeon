@@ -24,7 +24,7 @@ struct MessageBodyView: View {
                 ProgressView().controlSize(.small)
             }
         }
-        .font(.body)
+        .font(.pigeon(.body))
         .lineSpacing(4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -162,7 +162,7 @@ struct MailBody {
                 link(url, in: &style)
             }
         case "h1", "h2", "h3", "h4", "h5", "h6":
-            style.font = tag == "h1" ? Font.title2.bold() : Font.title3.weight(.semibold)
+            style.font = tag == "h1" ? Font.pigeon(.title2, weight: .bold) : Font.pigeon(.title3, weight: .semibold)
             spacing = 2
         case "strong", "b", "th":
             style.inlinePresentationIntent = (style.inlinePresentationIntent ?? []).union(.stronglyEmphasized)

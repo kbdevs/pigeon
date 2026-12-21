@@ -10,6 +10,14 @@
     U+2215, U+FEFF, U+FFFD;
 }
 
+@font-face {
+  font-family: "Lexend";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../../../assets/fonts/lexend/Lexend.ttf") format("truetype");
+}
+
 :root {
   --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -61,6 +69,12 @@
   --accent: #d0d0d0;
   --warn: #d0d0d0;
   --bad: #f0f0f0;
+}
+
+@media (max-width: 680px) {
+  :root {
+    --font-sans: "Lexend", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
 }
 
 *,

@@ -367,6 +367,7 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
 
   commands.push(
     { title: "Inbox", keywords: "important mail home", run: () => actions.openScope("@inboxes", null) },
+    { title: "All Mail", keywords: "everything inbox", run: () => actions.selectTab("all") },
     { title: "Starred", keywords: "flagged favorites", run: () => actions.openScope("@starred") },
     { title: "Drafts", keywords: "saved unsent", run: () => actions.openScope("@drafts") },
     { title: "Tracked mail", keywords: "tracking opens image loads pixel", run: () => actions.openSettings("tracking") },
@@ -374,6 +375,7 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
   const inboxScope = state.scope === "@inboxes" || state.dir?.boxes.some((box) => box.id === state.scope && box.role === "inbox")
   if (inboxScope) {
     for (const tab of state.view?.tabs ?? []) {
+      if (tab.id === "all") continue
       commands.push({
         title: `Inbox: ${tab.name}`,
         keywords: `category ${tab.name.toLowerCase()}`,
@@ -385,7 +387,6 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
     { title: "Sent", keywords: "outbox", run: () => actions.openScope("@sent") },
     { title: "Archive", keywords: "done all mail", run: () => actions.openScope(archiveScopeId(state)) },
     { title: "Trash", keywords: "deleted bin", run: () => actions.openScope("@trash") },
-    { title: "All Mail", keywords: "everything live", run: () => actions.openScope("@live") },
   )
 
   if (hasAliasAccount) {

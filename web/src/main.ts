@@ -183,7 +183,7 @@ function defaultAccountId(): string {
 function backLabelForCurrentList(): string {
   if (state.searchQuery !== null) return "Search"
   if (state.scope === "@inboxes") {
-    const tabId = state.tab ?? state.view?.active_tab ?? "important"
+    const tabId = state.tab ?? state.view?.active_tab ?? "primary"
     const tab = state.view?.tabs?.find((t) => t.id === tabId)
     return tab?.name || "Inbox"
   }
@@ -242,7 +242,8 @@ function render(preserveScroll: boolean | { list?: boolean; reader?: boolean } =
   root.appendChild(shellEl)
   syncOverlayClass()
   if (categoryFocused) {
-    const selected = root.querySelector<HTMLButtonElement>('[data-inbox-tabs] [aria-selected="true"]')
+    const selected = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-inbox-tabs] [aria-selected="true"]'))
+      .find(tab => tab.offsetWidth > 0)
     selected?.focus({ preventScroll: true })
     selected?.scrollIntoView({ block: "nearest", inline: "nearest" })
   }
@@ -525,7 +526,7 @@ async function loadView(opts: { more?: boolean; quiet?: boolean; preserveScroll?
     const v = ans.View
     state.view = v
     if (v.revision >= state.revision) state.revision = v.revision
-    if (state.scope === "@inboxes" && v.active_tab && !state.tab) {
+    if (isInboxScope(state.scope) && !v.tabs.some((tab) => tab.id === state.tab)) {
       state.tab = v.active_tab
     }
     state.nextCursor = v.next ?? null

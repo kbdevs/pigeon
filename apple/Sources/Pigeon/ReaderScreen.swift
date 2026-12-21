@@ -48,7 +48,7 @@ struct ReaderScreen: View {
         .safeAreaInset(edge: .bottom) {
             if let error = model.readerError.nonEmpty ?? model.errorMessage.nonEmpty,
                model.readerKey == key, !messages.isEmpty {
-                Text(error).font(.callout).padding()
+                Text(error).font(.pigeon(.callout)).padding()
                     .frame(maxWidth: .infinity)
                     .background(.bar)
             }
@@ -115,7 +115,7 @@ struct ReaderScreen: View {
     private var conversation: some View {
         LazyVStack(alignment: .leading, spacing: 20) {
             Text(reader?.page?.title?.nonEmpty ?? "(No subject)")
-                .font(.title2.weight(.semibold))
+                .font(.pigeon(.title2, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .accessibilityAddTraits(.isHeader)
@@ -141,7 +141,7 @@ struct ReaderScreen: View {
                 )
                 if message.header?.clipped == true {
                     Label("Open this message with your mail provider to read the rest.", systemImage: "scissors")
-                        .font(.footnote)
+                        .font(.pigeon(.footnote))
                         .foregroundStyle(.secondary)
                 }
                 ForEach((message.header?.attachments ?? []).filter { $0.inline != true }) { attachment in
@@ -232,11 +232,11 @@ private struct SenderHeader: View {
                             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
                         layout {
                             Text(name ?? "Unknown sender")
-                                .font(.headline)
+                                .font(.pigeon(.headline))
                                 .lineLimit(expanded ? nil : 2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Text(mailDate(header?.date, clock: clock))
-                                .font(.footnote.monospacedDigit())
+                                .font(.pigeon(.footnote).monospacedDigit())
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
                         }
@@ -250,9 +250,9 @@ private struct SenderHeader: View {
                                 Text("Details")
                             }
                             Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                                .font(.caption2.weight(.semibold))
+                                .font(.pigeon(.caption2, weight: .semibold))
                         }
-                        .font(.subheadline)
+                        .font(.pigeon(.subheadline))
                         .foregroundStyle(.secondary)
                     }
                 }
@@ -271,7 +271,7 @@ private struct SenderHeader: View {
                     }
                     detail("Account", account)
                 }
-                .font(.subheadline)
+                .font(.pigeon(.subheadline))
                 .textSelection(.enabled)
             }
         }

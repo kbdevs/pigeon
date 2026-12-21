@@ -94,7 +94,7 @@ struct AddAccountView: View {
                         Text("Pigeon uses your passkey to encrypt your app password on Cloudflare.")
                         if let passwordHelp {
                             Link("Get an app password", destination: passwordHelp)
-                                .font(.callout.weight(.medium))
+                                .font(.pigeon(.callout, weight: .medium))
                                 .foregroundStyle(.primary)
                         }
                     }
@@ -103,7 +103,7 @@ struct AddAccountView: View {
                 if !errorMessage.isEmpty {
                     Section {
                         Label(errorMessage, systemImage: "exclamationmark.circle")
-                            .font(.callout)
+                            .font(.pigeon(.callout))
                             .foregroundStyle(.secondary)
                     }
                 }

@@ -58,7 +58,7 @@ struct SortEarlierMailView: View {
                         LabeledContent("Estimated cost", value: Self.cost(status.estimatedUSD))
                         if status.unavailable > 0 {
                             Label("Pigeon skipped \(status.unavailable) unavailable inbox\(status.unavailable == 1 ? "" : "es").", systemImage: "exclamationmark.triangle")
-                                .font(.footnote)
+                                .font(.pigeon(.footnote))
                         }
                         if status.state == .estimated && status.total > 0 {
                             Button("Sort \(status.total.formatted()) \(status.total == 1 ? "message" : "messages")") {
@@ -96,7 +96,7 @@ struct SortEarlierMailView: View {
 
                 Section("Privacy and cost") {
                     Text("Sorting sends the sender’s domain, filtered subject and a short preview to OpenRouter with zero data retention. Cost depends on message length.")
-                        .font(.subheadline)
+                        .font(.pigeon(.subheadline))
                         .foregroundStyle(.secondary)
                 }
                 #if os(iOS) && (DEBUG || PIGEON_TESTFLIGHT)

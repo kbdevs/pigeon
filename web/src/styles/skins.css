@@ -201,7 +201,6 @@
 .classic-tab {
   display: flex;
   flex: 1 1 0;
-  min-width: 80px;
   align-items: center;
   justify-content: center;
   height: 26px;
@@ -750,8 +749,85 @@
   }
 }
 
+/* Each layout gives the filters a different share of the available width. */
+[data-inbox-tabs] {
+  container: categories / inline-size;
+}
+
+.classic-bar-center:has(.classic-tabs) {
+  width: min(48vw, 760px);
+}
+
+[data-inbox-tabs] > button {
+  flex: 1 0 auto;
+  justify-content: center;
+}
+
+.category-symbol {
+  display: none;
+}
+
+@container categories (max-width: 560px) {
+  [data-inbox-tabs] > button {
+    min-width: 44px;
+    padding-inline: 5px;
+  }
+
+  .category-symbol {
+    display: block;
+  }
+
+  [role="tab"]:not(.is-active) .category-name {
+    display: none;
+  }
+
+  [role="tab"]:not(.is-active) .category-tab-count {
+    width: 5px;
+    height: 5px;
+    margin: -17px -5px 0 -5px;
+    font-size: 0;
+    background: var(--text);
+    border-radius: 50%;
+  }
+}
+
+@container categories (max-width: 354px) {
+  [data-inbox-tabs] > .is-active {
+    padding-inline: 0;
+  }
+
+  .is-active :is(.category-symbol, .category-tab-count) {
+    display: none;
+  }
+}
+
 @media (max-width: 380px) {
   .mail-unread {
     display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .mail-tabs + .mail-unread {
+    display: none;
+  }
+
+  .mail-tabstrip:has(.mail-tabs) {
+    min-height: 46px;
+    padding-inline: 6px;
+  }
+
+  .band:has(.tabs-track) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    padding-block: 4px;
+  }
+
+  .band:has(.tabs-track) .band-center {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+
+  [data-inbox-tabs] > button {
+    min-height: 44px;
   }
 }

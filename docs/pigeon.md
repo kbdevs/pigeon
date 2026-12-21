@@ -33,9 +33,19 @@ The first IMAP sync reads the newest 40 messages in each inbox. Later checks kee
 
 ## Inbox categories
 
-Select **All** for the complete synced inbox. **Primary** includes personal mail and direct requests. **Transactions** includes orders, payments and bookings. **Updates** includes alerts and routine notices. **Promotions** includes offers and sales. Each tab shows the unread count for the current inbox. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
+The combined inbox and each individual inbox open on **Primary**. A refresh keeps the current selection.
 
-To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All**. While a decision is pending, the message also appears in **Primary**. It stays there if retries fail.
+| Filter | What appears here |
+| --- | --- |
+| **Primary** | Personal conversations, direct school or work mail, invitations and requests for a reply |
+| **Transactions** | Receipts, orders, deliveries, invoices, bookings, payments and refunds |
+| **Updates** | Security alerts, account changes, social activity, product news and informational newsletters |
+| **Promotions** | Sales, discounts, abandoned carts and messages asking you to buy or subscribe |
+| **All Mail** | Every synced message in the selected inbox, including unsorted mail |
+
+Pigeon asks the model to choose one category based on the main purpose of the message. It favors Primary for direct requests, deadlines and uncertain cases. A receipt that includes a coupon still belongs in Transactions. Each filter shows the unread count for the current inbox. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
+
+To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All Mail** until you sort it. While a decision is pending, the message also appears in **Primary**. It stays there if retries fail.
 
 For each decision, the Worker sends the sender’s base domain, up to 150 characters of the subject and up to 170 characters of the preview. It filters links, email addresses and common codes. The remaining text can still contain sensitive information. Pigeon uses `liquid/d1.3-ultra`, requires zero data retention, and disables data collection and fallback providers. It encrypts the result with the mail record.
 

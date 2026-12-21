@@ -318,7 +318,16 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const initialRows = initialSort.rows.filter(row => row.kind === "message")
   assert.equal(initialRows.length, 2)
   assert.ok(initialRows.every(row => !JSON.stringify(row).includes("Primary")))
-  const initialInbox = await inbox(first)
+  for (const scope of ["Inboxes", { Mailbox: account + "/inbox" }]) {
+    const landing = await inbox(first, null, scope)
+    assert.equal(landing.active_tab, "primary")
+    assert.equal(landing.count.total, 0)
+    assert.deepEqual(landing.tabs.map(t => t.name), ["Primary", "Transactions", "Updates", "Promotions", "All Mail"])
+    const all = await inbox(nativeSession, "all", scope)
+    assert.equal(all.active_tab, "all")
+    assert.equal(all.count.total, scope === "Inboxes" ? 2 : 1)
+  }
+  const initialInbox = await inbox(first, "all")
   assert.equal(initialInbox.count.total, 2)
   assert.equal(initialInbox.count.unread, 2)
   assert.deepEqual(initialInbox.rows.map(row => row.Thread.facts.sender_icon).sort(),
@@ -358,11 +367,11 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal(encryptedMessages.length, 3)
   assert.ok(encryptedMessages.every(row => !JSON.stringify(row).includes("Promotions")))
   assert.equal(sorted.decisionCalls.length, 1)
-  const allView = await inbox(first)
+  const allView = await inbox(first, "all")
   assert.equal(allView.count.total, 3)
   assert.equal(allView.count.unread, 3)
   assert.deepEqual(allView.tabs.map(({ id, unread }) => [id, unread]), [
-    ["all", 3], ["primary", 0], ["transactions", 0], ["updates", 0], ["promotions", 1],
+    ["primary", 0], ["transactions", 0], ["updates", 0], ["promotions", 1], ["all", 3],
   ])
   const promotions = (await cmd(first, { View: {
     preset: "splits", route: { scope: "Inboxes", stack: null, all: false, tab: "promotions", more: false, open: [] },
@@ -385,10 +394,10 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal(individual.count.unread, 1)
   assert.equal(individual.rows_total, 1)
   assert.deepEqual(individual.tabs.map(({ id, unread }) => [id, unread]), [
-    ["all", 2], ["primary", 0], ["transactions", 0], ["updates", 0], ["promotions", 1],
+    ["primary", 0], ["transactions", 0], ["updates", 0], ["promotions", 1], ["all", 2],
   ])
   assert.equal(individual.rows[0].Thread.facts.category, "Promotions")
-  assert.equal((await inbox(first)).rows.find(row => row.Thread.facts.subject === "Second synthetic message").Thread.facts.sender_icon,
+  assert.equal((await inbox(first, "all")).rows.find(row => row.Thread.facts.subject === "Second synthetic message").Thread.facts.sender_icon,
     "/sender-icons/google.png")
   const { ReaderWithBodies: newReader } = await cmd(second, { ReaderWithBodies: {
     key: promotions.rows[0].Thread.key, after: null, bodies: null,
@@ -541,7 +550,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal(retryCapture.smtpSends.filter(d => d.fields.to.includes("lost-reply@example.invalid")).length, 1)
   await cmd(first, { DiscardDraft: pendingVersion })
 
-  const view = await inbox(first)
+  const view = await inbox(first, "all")
   assert.equal(view.rows.length, 3)
   const rows = view.rows.map(row => row.Thread)
   const firstRow = rows.find(row => row.facts.subject === "First synthetic message")
@@ -549,9 +558,9 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const { ReaderWithBodies } = await cmd(second, { ReaderWithBodies: { key: firstRow.key, after: null, bodies: null } })
   assert.match(ReaderWithBodies.page.messages.at(-1).text, /readable first test message/)
   await cmd(first, { SubmitMail: { key: firstRow.key, scope: "@inboxes", revision: view.revision, action: { Star: true } } })
-  const changed = (await inbox(second)).rows.find(row => row.Thread?.key.id === firstRow.key.id)
+  const changed = (await inbox(second, "all")).rows.find(row => row.Thread?.key.id === firstRow.key.id)
   assert.equal(changed.Thread.facts.starred, true)
-  const onPhone = (await inbox(nativeSession)).rows.find(row => row.Thread?.key.id === firstRow.key.id)
+  const onPhone = (await inbox(nativeSession, "all")).rows.find(row => row.Thread?.key.id === firstRow.key.id)
   assert.equal(onPhone.Thread.facts.starred, true)
 
   const { Draft: reply } = await cmd(first, { BeginDraft: { account: firstRow.key.account, mode: "ReplyAll", parent: firstRow.key.id } })

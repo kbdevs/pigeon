@@ -48,10 +48,11 @@ export async function classify(row, key, fetcher = fetch) {
 }
 
 export function categoryView(rows, selected) {
-  const tabs = ["All", ...categories].map(name => ({
+  const tabs = categories.map(name => ({
     id: name.toLowerCase(), name,
-    unread: rows.filter(r => r.unseen && (name === "All" || r.category === name)).length,
+    unread: rows.filter(r => r.unseen && r.category === name).length,
   }))
+  tabs.push({ id: "all", name: "All Mail", unread: rows.filter(r => r.unseen).length })
   const tab = tabs.find(t => t.id === selected) ?? tabs[0]
   return { tabs, active_tab: tab.id, rows: tab.id === "all" ? rows : rows.filter(r => r.category === tab.name) }
 }

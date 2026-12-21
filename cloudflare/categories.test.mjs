@@ -49,7 +49,7 @@ test("classify rejects provider failures, invalid answers, truncation, and inval
   await assert.rejects(classify(row, "key", async () => { throw new Error("offline") }), { message: "offline" })
 })
 
-test("category view shows All rows and falls back to All for legacy or unknown tabs", () => {
+test("Primary is the default and All Mail is last and includes unsorted messages", () => {
   const rows = [
     { id: "primary", category: "Primary", unseen: true },
     { id: "transaction", category: "Transactions", unseen: false },
@@ -59,9 +59,13 @@ test("category view shows All rows and falls back to All for legacy or unknown t
   assert.equal(all.active_tab, "all")
   assert.deepEqual(all.rows, rows)
   assert.deepEqual(all.tabs.map(tab => [tab.id, tab.unread]), [
-    ["all", 2], ["primary", 1], ["transactions", 0], ["updates", 0], ["promotions", 0],
+    ["primary", 1], ["transactions", 0], ["updates", 0], ["promotions", 0], ["all", 2],
   ])
-  assert.deepEqual(categoryView(rows, "legacy").rows, rows)
-  assert.deepEqual(categoryView(rows, "missing-tab").rows, rows)
+  assert.deepEqual(all.tabs.map(t => t.name), ["Primary", "Transactions", "Updates", "Promotions", "All Mail"])
+  for (const selected of [null, undefined, "missing-tab", "primary"]) {
+    const view = categoryView(rows, selected)
+    assert.equal(view.active_tab, "primary")
+    assert.deepEqual(view.rows, [rows[0]])
+  }
   assert.deepEqual(categoryView(rows, "transactions").rows, [rows[1]])
 })

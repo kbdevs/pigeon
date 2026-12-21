@@ -13,9 +13,18 @@ struct PigeonApp: App {
     @State private var model = MailModel()
     @State private var showingCommandPalette = false
 
+    #if os(iOS)
+    init() {
+        configureMailTypography()
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             PigeonRootView(model: model, showingCommandPalette: $showingCommandPalette)
+                #if os(iOS)
+                .font(.pigeon(.body))
+                #endif
                 .tint(.gray)
                 .preferredColorScheme(.dark)
         }
@@ -177,7 +186,7 @@ private struct MailSidebar: View {
                             Task { await model.refresh(force: true) }
                         } label: {
                             Label("\(trouble). Retry", systemImage: "arrow.clockwise")
-                                .font(.subheadline)
+                                .font(.pigeon(.subheadline))
                         }
                         .disabled(model.isRefreshing)
                     }
@@ -269,7 +278,7 @@ private struct MailListScreen: View {
                 switch row {
                 case let .heading(_, label):
                     Text(label)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.pigeon(.subheadline, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.top, 8)
                         .listRowSeparator(.hidden)
@@ -299,7 +308,7 @@ private struct MailListScreen: View {
 
             if !model.showingSearch, let status = model.statusMessage.nonEmpty {
                 Text(status)
-                    .font(.footnote)
+                    .font(.pigeon(.footnote))
                     .foregroundStyle(.secondary)
                     .listRowSeparator(.hidden)
             }
@@ -309,7 +318,7 @@ private struct MailListScreen: View {
             if case let .request(after) = model.searchFailure, hasThreads {
                 HStack {
                     Text(after == nil ? "Couldn’t refresh results." : "Couldn’t load more results.")
-                        .font(.callout)
+                        .font(.pigeon(.callout))
                     Spacer()
                     Button("Try again") { model.search(after: after) }
                 }
@@ -317,7 +326,7 @@ private struct MailListScreen: View {
                 .background(.bar)
             } else if let error = model.errorMessage.nonEmpty {
                 HStack {
-                    Text(error).font(.callout)
+                    Text(error).font(.pigeon(.callout))
                     Spacer()
                     Button("Refresh") { Task { await model.refresh(force: true) } }
                         .disabled(model.isRefreshing)
@@ -425,9 +434,9 @@ private struct MailListScreen: View {
             ContentUnavailableView {
                 Label("No mail in \(tab.name)", systemImage: "tray")
             } description: {
-                Text("Pigeon sorts new mail as it arrives. Earlier messages are in All.")
+                Text("All Mail includes every synced message in this inbox, even if it hasn’t been sorted yet.")
             } actions: {
-                Button("Show all mail") { Task { await model.selectTab("all") } }
+                Button("Show All Mail") { Task { await model.selectTab("all") } }
                 Button("Sort earlier mail", systemImage: "sparkles") { showingSettings = true }
             }
             .padding(.horizontal, 24)
@@ -488,7 +497,7 @@ private struct ThreadRowView: View {
                         : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
                     layout {
                         Text(thread.sender)
-                            .font(.body.weight(unread ? .bold : .medium))
+                            .font(.pigeon(.body, weight: unread ? .bold : .medium))
                             .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         HStack(spacing: 6) {
@@ -505,16 +514,16 @@ private struct ThreadRowView: View {
                             Text(mailDate(thread.facts?.date, clock: model.viewData?.clock))
                                 .monospacedDigit()
                         }
-                        .font(.footnote)
+                        .font(.pigeon(.footnote))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
                     }
                     Text(thread.title)
-                        .font(.subheadline.weight(unread ? .semibold : .regular))
+                        .font(.pigeon(.subheadline, weight: unread ? .semibold : .regular))
                         .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                     if let preview = thread.facts?.preview?.nonEmpty {
                         Text(MailBody.preview(preview))
-                            .font(.subheadline)
+                            .font(.pigeon(.subheadline))
                             .foregroundStyle(.secondary)
                             .lineLimit(model.accounts.count > 1 ? 1 : 2)
                     }
@@ -522,7 +531,7 @@ private struct ThreadRowView: View {
                        let account = model.accounts.first(where: { $0.info?.id == thread.key.account }) {
                         Label(account.address.nonEmpty ?? account.title, systemImage: "tray")
                             .labelStyle(.titleAndIcon)
-                            .font(.footnote)
+                            .font(.pigeon(.footnote))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -663,7 +672,7 @@ private struct DraftRowView: View {
                 .lineLimit(1)
             Text(draft.title).lineLimit(1)
             if let preview = draft.preview?.nonEmpty {
-                Text(preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                Text(preview).font(.pigeon(.subheadline)).foregroundStyle(.secondary).lineLimit(2)
             }
         }
         .padding(.vertical, 5)
@@ -738,7 +747,7 @@ private struct ComposeView: View {
                 if let quote = compose.data.quote?.nonEmpty {
                     Section("Quoted message") {
                         Text(quote)
-                            .font(.callout)
+                            .font(.pigeon(.callout))
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
@@ -749,7 +758,7 @@ private struct ComposeView: View {
                             Label(attachment.name ?? "Attachment", systemImage: "paperclip")
                         }
                         Text("Existing attachments stay with this draft.")
-                            .font(.footnote)
+                            .font(.pigeon(.footnote))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -758,7 +767,7 @@ private struct ComposeView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
                     if let error = compose.error.nonEmpty {
-                        Label(error, systemImage: "exclamationmark.circle").font(.callout)
+                        Label(error, systemImage: "exclamationmark.circle").font(.pigeon(.callout))
                         if compose.hasChanges {
                             Button("Review Draft Options") { confirmExit = true }
                                 .disabled(compose.saving != nil)
@@ -768,7 +777,7 @@ private struct ComposeView: View {
                         .toggleStyle(.switch)
                     if compose.fields.trackOpens {
                         Text("Recipients see a tracking notice. Pigeon records the first image load. Mail apps can block the image or load it through a proxy.")
-                            .font(.footnote)
+                            .font(.pigeon(.footnote))
                             .foregroundStyle(.secondary)
                     }
                 }

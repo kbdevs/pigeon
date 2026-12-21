@@ -27,7 +27,7 @@ private struct TrackedMailView: View {
             List {
                 if !items.isEmpty {
                     Text("An image load does not prove someone read the message. Mail apps can block the image or load it through a proxy.")
-                        .font(.footnote)
+                        .font(.pigeon(.footnote))
                         .foregroundStyle(.secondary)
                 }
                 ForEach(items) { item in
@@ -42,7 +42,7 @@ private struct TrackedMailView: View {
             .safeAreaInset(edge: .bottom) {
                 if let error = errorMessage.nonEmpty {
                     Label(error, systemImage: "exclamationmark.circle")
-                        .font(.callout)
+                        .font(.pigeon(.callout))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()
                         .background(.bar)
@@ -99,7 +99,7 @@ private struct TrackedMailRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(item.subject.nonEmpty ?? "(No subject)").font(.headline).lineLimit(2)
+            Text(item.subject.nonEmpty ?? "(No subject)").font(.pigeon(.headline)).lineLimit(2)
             Text(account).foregroundStyle(.secondary)
             Text("Sent \(date(item.sent))").foregroundStyle(.secondary)
             if let opened = item.opened {
@@ -116,7 +116,7 @@ private struct TrackedMailRow: View {
                     Text("Pigeon will delete the tracking record and keep the sent message.")
                 }
         }
-        .font(.subheadline)
+        .font(.pigeon(.subheadline))
         .padding(.vertical, 6)
     }
 

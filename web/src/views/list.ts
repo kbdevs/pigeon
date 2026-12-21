@@ -292,20 +292,30 @@ export function renderList(
   } else {
     if (state.rows.length === 0) {
       const noAccounts = (state.dir?.accounts.length ?? 0) === 0
+      const inbox = state.scope === "@inboxes"
+        ? state.dir?.inbox
+        : state.dir?.boxes.find((box) => box.id === state.scope && box.role === "inbox")?.count
+      const tabs = state.view?.tabs ?? []
+      const active = tabs.find(tab => tab.id === (state.tab ?? state.view?.active_tab))
+      const showAllMail = !noAccounts && (inbox?.total ?? 0) > 0 && active && active.id !== "all" &&
+        tabs.some(tab => tab.id === "all")
       tray.appendChild(
         el(
           "div",
           { class: "empty-state" },
-          el("p", { class: "empty-title" }, noAccounts ? "No accounts connected" : "All clear"),
+          el("p", { class: "empty-title" }, noAccounts ? "No accounts connected" : showAllMail ? `No mail in ${active.name}` : "All clear"),
           el(
             "p",
             { class: "empty-sub" },
             noAccounts
               ? "Connect an email account to start reading and sending mail."
-              : "Nothing here right now.",
+              : showAllMail ? "All Mail includes earlier messages that haven’t been sorted yet." : "Nothing here right now.",
           ),
           noAccounts
             ? el("button", { class: "key-btn is-primary", type: "button", onClick: () => actions.openAddAccount() }, "Add account")
+            : null,
+          showAllMail
+            ? el("button", { class: "key-btn", type: "button", onClick: () => actions.selectTab("all") }, "Show All Mail")
             : null,
         ),
       )

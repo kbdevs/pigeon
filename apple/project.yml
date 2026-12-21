@@ -14,7 +14,7 @@ settings:
     GENERATE_INFOPLIST_FILE: YES
     PIGEON_BUNDLE_ID: com.sonjawohlgemuth.pigeon
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "7"
+    CURRENT_PROJECT_VERSION: "9"
     CODE_SIGN_STYLE: Automatic
 targetTemplates:
   PigeonApp:
@@ -29,6 +29,7 @@ targetTemplates:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleURLTypes:
           - CFBundleURLSchemes: [pigeon-mail]
+        UIAppFonts: [Lexend.ttf]
     settings:
       base:
         PRODUCT_NAME: Pigeon
@@ -41,6 +42,9 @@ targets:
   Pigeon-iOS:
     templates: [PigeonApp]
     platform: iOS
+    sources:
+      - path: ../assets/fonts/lexend
+        buildPhase: resources
     dependencies:
       - package: Debuggah
     settings:

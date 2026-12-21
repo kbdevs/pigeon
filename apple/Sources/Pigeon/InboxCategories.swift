@@ -4,19 +4,15 @@ struct InboxCategories: View {
     let tabs: [ViewTab]
     @Binding var selection: String
 
-    private struct Category: Identifiable {
-        let id: String
-        let name: String
-        let symbol: String
+    private func symbol(for id: String) -> String {
+        switch id {
+        case "primary": "person.crop.circle"
+        case "transactions": "receipt"
+        case "updates": "bell"
+        case "promotions": "tag"
+        default: "tray.full"
+        }
     }
-
-    private let categories = [
-        Category(id: "all", name: "All", symbol: "tray.full"),
-        Category(id: "primary", name: "Primary", symbol: "person.crop.circle"),
-        Category(id: "transactions", name: "Transactions", symbol: "receipt"),
-        Category(id: "updates", name: "Updates", symbol: "bell"),
-        Category(id: "promotions", name: "Promotions", symbol: "tag")
-    ]
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -38,21 +34,21 @@ struct InboxCategories: View {
 
     private func controls(compact: Bool) -> some View {
         FilterRow {
-            ForEach(categories) { category in
+            ForEach(tabs) { category in
                 categoryButton(category, compact: compact).id(category.id)
             }
         }
     }
 
-    private func categoryButton(_ category: Category, compact: Bool) -> some View {
+    private func categoryButton(_ category: ViewTab, compact: Bool) -> some View {
         let isSelected = selection == category.id
-        let unread = tabs.first(where: { $0.id == category.id })?.unread ?? 0
+        let unread = category.unread ?? 0
 
         return Button {
             selection = category.id
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: category.symbol)
+                Image(systemName: symbol(for: category.id))
                     .font(.body)
                     .overlay(alignment: .topTrailing) {
                         if compact && !isSelected && unread > 0 {
@@ -62,13 +58,13 @@ struct InboxCategories: View {
                 if !compact || isSelected { Text(category.name) }
                 if unread > 0 && (isSelected || !compact) {
                     Text(unread.formatted())
-                        .font(.caption.weight(.semibold))
+                        .font(.pigeon(.caption, weight: .semibold))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .background(isSelected ? Color(white: 0.28) : Color(white: 0.18), in: Capsule())
                 }
             }
-            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+            .font(.pigeon(.subheadline, weight: isSelected ? .semibold : .medium))
             .foregroundStyle(isSelected ? Color.white : Color(white: 0.68))
             .padding(.horizontal, compact ? 10 : 11)
             .padding(.vertical, 8)

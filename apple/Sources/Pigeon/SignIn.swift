@@ -182,9 +182,9 @@ struct SignInView: View {
 
                 VStack(spacing: 6) {
                     Text("Pigeon")
-                        .font(.largeTitle.bold())
+                        .font(.pigeon(.largeTitle, weight: .bold))
                     Text(model.serverAddress.replacingOccurrences(of: "https://", with: ""))
-                        .font(.subheadline)
+                        .font(.pigeon(.subheadline))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
@@ -193,7 +193,7 @@ struct SignInView: View {
                     signInAction
                     if let error = model.errorMessage.nonEmpty {
                         Text(error)
-                            .font(.callout)
+                            .font(.pigeon(.callout))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityLabel("Sign-in error: \(error)")
@@ -203,7 +203,7 @@ struct SignInView: View {
                                 Task { await model.signInWithPasskey() }
                             }
                             .foregroundStyle(.primary)
-                            .font(.callout.weight(.medium))
+                            .font(.pigeon(.callout, weight: .medium))
                             .frame(minHeight: 44)
                             .disabled(model.isLoading)
                         }

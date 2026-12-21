@@ -83,7 +83,7 @@ struct AttachmentRow: View {
                         .labelStyle(.iconOnly).foregroundStyle(.tint)
                 }
             }
-            .font(.subheadline)
+            .font(.pigeon(.subheadline))
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }

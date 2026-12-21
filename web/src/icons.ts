@@ -17,6 +17,9 @@ export type IconName =
   | "shield"
   | "copy"
   | "inbox"
+  | "personCircle"
+  | "receipt"
+  | "bell"
   | "send"
   | "file"
   | "archive"
@@ -103,6 +106,17 @@ const PATHS: Record<IconName, Array<[string, Record<string, string>]>> = {
   copy: [
     ["rect", { x: "9", y: "9", width: "11", height: "11", rx: "2" }],
     ["path", { d: "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" }],
+  ],
+  personCircle: [
+    ["circle", { cx: "12", cy: "12", r: "10" }],
+    ["circle", { cx: "12", cy: "9", r: "3" }],
+    ["path", { d: "M5 19a8 8 0 0 1 14 0" }],
+  ],
+  receipt: [
+    ["path", { d: "M5 22V2l3.5 2L12 2l3.5 2L19 2v20l-3.5-2-3.5 2-3.5-2L5 22ZM9 9h6m-6 4h6" }],
+  ],
+  bell: [
+    ["path", { d: "M6 9a6 6 0 0 1 12 0c0 6 3 6 3 8H3c0-2 3-2 3-8ZM10 20a2.5 2.5 0 0 0 4 0" }],
   ],
   inbox: [
     ["path", { d: "M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7" }],
