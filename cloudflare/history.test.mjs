@@ -19,6 +19,13 @@ function fixture(n = 1) {
     put: (kind, id, value) => data.set(kind + "/" + id, structuredClone(value)),
     pack: async (_kind, _id, value) => value,
     remove: (kind, id) => data.delete(kind + "/" + id),
+    commit: async (change, also, still = () => true) => {
+      const edits = []
+      if (change({ put: row => edits.push(row) }) === false || !await still()) return false
+      also()
+      for (const row of edits) mail.put("message", row.id, row)
+      return true
+    },
     bump: () => {},
   }
   return { mail, data, job: () => data.get("history/current") }

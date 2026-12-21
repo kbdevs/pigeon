@@ -233,8 +233,29 @@ export function connectSocket(handlers: {
     timer = window.setTimeout(open, delay)
   }
 
+  // A hidden tab would wake the server every minute for nobody. Let go after a minute, and return on sight.
+  let parking: number | null = null
+  let parked = false
+
+  function onVisibility(): void {
+    if (parking !== null) window.clearTimeout(parking)
+    parking = null
+    if (document.visibilityState === "hidden") {
+      parking = window.setTimeout(() => {
+        parked = true
+        clearTimer()
+        ws?.close()
+      }, 60_000)
+    } else if (parked) {
+      parked = false
+      attempt = 0
+      open()
+    }
+  }
+  document.addEventListener("visibilitychange", onVisibility)
+
   function open(): void {
-    if (closed) return
+    if (closed || parked) return
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:"
     const url = `${proto}//${window.location.host}/api/connect`
     let socket: WebSocket
@@ -278,7 +299,7 @@ export function connectSocket(handlers: {
 
     socket.addEventListener("close", (ev) => {
       if (ws === socket) ws = null
-      if (closed) return
+      if (closed || parked) return
       if (ev.code === 1008 || ev.code === 4401) {
         handlers.onUnauthorized?.()
         return
@@ -297,6 +318,8 @@ export function connectSocket(handlers: {
   return {
     close() {
       closed = true
+      document.removeEventListener("visibilitychange", onVisibility)
+      if (parking !== null) window.clearTimeout(parking)
       clearTimer()
       if (ws) {
         try {

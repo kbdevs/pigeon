@@ -189,7 +189,10 @@ function instrumentTestWorker(script) {
             this.sql.exec("INSERT OR IGNORE INTO mail_reprocess VALUES('fixture','queued')")
           }
           const legacy = ${request}.headers.get("x-test-legacy-session")
-          if (legacy) this.sql.exec("UPDATE unlocked SET expires = ? WHERE id = ?", Date.now() + 43200000, legacy)
+          if (legacy) {
+            this.sql.exec("UPDATE unlocked SET expires = ? WHERE id = ?", Date.now() + 43200000, legacy)
+            this.sessions.clear() // The table changed underneath the object, as it would before a restart.
+          }
           const failures = ${request}.headers.get("x-test-decision-failures")
           if (failures) globalThis.__testDecisionFailures = Number(failures)
           const syncDelay = ${request}.headers.get("x-test-sync-delay")
@@ -220,6 +223,7 @@ function instrumentTestWorker(script) {
           return Response.json({
             progress: this.sql.exec("SELECT * FROM sort_progress").toArray(),
             bodyReads: globalThis.__testBodyReads || 0,
+            pages: this.sql.exec("SELECT page, hex(box) AS box FROM mail_page ORDER BY page").toArray(),
             rows: ["vault", "unlocked", "pending"].flatMap(table => this.sql.exec("SELECT * FROM " + table).toArray()),
             outlookCalls: globalThis.__testOutlookCalls,
             decisionCalls: globalThis.__testDecisionCalls,
@@ -386,9 +390,11 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   }
   const initialSort = await awaitBackground()
   assert.equal(initialSort.decisionCalls.length, 0, "initial inbox import must not invoke OpenRouter")
-  const initialRows = initialSort.rows.filter(row => row.kind === "message")
-  assert.equal(initialRows.length, 2)
-  assert.ok(initialRows.every(row => !JSON.stringify(row).includes("Primary")))
+  // The list lives in encrypted pages. No message has a row of its own.
+  const readable = (dump, text) => dump.pages.some(page => Buffer.from(page.box, "hex").includes(text))
+  assert.equal(initialSort.rows.some(row => row.kind === "message"), false)
+  assert.deepEqual(initialSort.pages.map(page => page.page), [0])
+  assert.equal(readable(initialSort, "First synthetic"), false)
   for (const scope of ["Inboxes", { Mailbox: account + "/inbox" }]) {
     const landing = await inbox(first, null, scope)
     assert.equal(landing.active_tab, "primary")
@@ -462,9 +468,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
       },
     } },
   })
-  const encryptedMessages = sorted.rows.filter(row => row.kind === "message")
-  assert.equal(encryptedMessages.length, 3)
-  assert.ok(encryptedMessages.every(row => !JSON.stringify(row).includes("Promotions")))
+  assert.equal(readable(sorted, "Promotions"), false)
   assert.equal(sorted.decisionCalls.length, 1)
   const allView = await inbox(first, "all")
   assert.equal(allView.count.total, 3)
@@ -481,9 +485,6 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal(promotions.count.unread, 1)
   assert.equal(promotions.rows_total, 1)
   assert.equal(promotions.rows[0].Thread.facts.category, "Promotions")
-  const promotedBox = encryptedMessages.find(row => row.id === promotions.rows[0].Thread.key.id)?.box
-  assert.equal(typeof promotedBox, "string")
-  assert.doesNotMatch(promotedBox, /Promotions/)
   const individual = (await cmd(second, { View: {
     preset: "splits", route: { scope: { Mailbox: account + "/inbox" }, stack: null, all: false, tab: "promotions", more: false, open: [] },
     epoch: 3, after: null, limit: 40, at_revision: null,
@@ -532,7 +533,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal((await cmd(nativeSession, { GetDraft: Draft.id })).Draft.fields.body, fields.body)
   const stored = await (await call("/api/info", first, undefined, { "x-test-db": "1" })).json()
   assert.equal(stored.rows.filter(r => r.kind === "account").length, 2)
-  for (const kind of ["message", "body", "draft"]) assert.ok(stored.rows.some(r => r.kind === kind && r.box))
+  for (const kind of ["body", "draft"]) assert.ok(stored.rows.some(r => r.kind === kind && r.box))
   const dump = JSON.stringify(stored)
   for (const value of ["first@example.com", "second@example.com", "Across devices", "exampleonly",
     "First synthetic message", "readable first test message", vault, first.split("=")[1]]) assert.equal(dump.includes(value), false)

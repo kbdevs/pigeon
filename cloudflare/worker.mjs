@@ -74,6 +74,7 @@ export class Inbox extends DurableObject {
       this.sql.exec("INSERT OR IGNORE INTO mail_reprocess VALUES(?, 'queued')", env.PIGEON_REPROCESS)
     }
     this.busy = new Set()
+    this.sessions = new Map()
     this.passkeys = new Passkeys(this.sql, env)
     this.sql.exec("CREATE TABLE IF NOT EXISTS unlocked (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, box TEXT NOT NULL)")
     this.sql.exec("CREATE TABLE IF NOT EXISTS vault_check (singleton INTEGER PRIMARY KEY CHECK(singleton=1), box TEXT NOT NULL)")
@@ -102,6 +103,7 @@ export class Inbox extends DurableObject {
     const id = token ? await digest(token) : ""
     if (path === "/auth/logout") {
       this.index = {}
+      this.sessions.clear()
       this.sql.exec("DELETE FROM unlocked WHERE id = ?", id)
       for (const ws of this.ctx.getWebSockets(id || "none")) ws.close(4401, "Signed out")
       return new Response(null, { status: 204, headers: cookie("", 0) })
@@ -124,7 +126,10 @@ export class Inbox extends DurableObject {
     const proof = await open(key, id, row.box).catch(() => null)
     if (!proof || !this.valid(id)) return error(401, "Sign in required")
     // Upgrade a live legacy session only when its device returns and unlocks it.
-    if (row.expires) this.sql.exec("UPDATE unlocked SET expires = 0 WHERE id = ?", id)
+    if (row.expires) {
+      this.sql.exec("UPDATE unlocked SET expires = 0 WHERE id = ?", id)
+      this.sessions.clear()
+    }
     if (path === "/api/info") {
       return Response.json({ version: "1.0", protocol: 1, local: false,
         outlook: !!(this.env.MICROSOFT_CLIENT_ID && this.env.MICROSOFT_CLIENT_SECRET) }, { headers: cookie(token) })
@@ -203,6 +208,7 @@ export class Inbox extends DurableObject {
     const token = randomToken()
     const id = await digest(token)
     const box = await seal(await sessionKey(token, this.env.MAIL_KEY, "session"), id, proof)
+    this.sessions.clear()
     this.sql.exec("DELETE FROM unlocked WHERE expires <> 0 AND expires <= ?", Date.now())
     this.sql.exec("INSERT INTO unlocked (id, expires, box) VALUES (?, 0, ?)", id, box)
     this.sql.exec("DELETE FROM unlocked WHERE id IN (SELECT id FROM unlocked ORDER BY rowid DESC LIMIT -1 OFFSET 32)")
@@ -211,8 +217,13 @@ export class Inbox extends DurableObject {
 
   session(id) {
     // Zero means the device stays signed in until revocation. Honor old deadlines.
-    return this.sql.exec("SELECT box, expires FROM unlocked WHERE id = ? AND (expires = 0 OR expires > ?)",
-      id, Date.now()).toArray()[0]
+    // Only this object can end a session, so remember the ones it has already read.
+    let row = this.sessions.get(id)
+    if (!row) {
+      row = this.sql.exec("SELECT box, expires FROM unlocked WHERE id = ?", id).toArray()[0]
+      if (row) this.sessions.set(id, row)
+    }
+    return row && (row.expires === 0 || row.expires > Date.now()) ? row : undefined
   }
 
   valid(id) {

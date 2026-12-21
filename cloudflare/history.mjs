@@ -190,7 +190,7 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
       try {
         const uids = page.uids.slice(job.offset, job.offset + 12)
         const known = await loadBatch(mail, page, uids, job.primaryOnly)
-        const writes = []
+        const writes = [], changed = []
         let problem = known ? null : "provider"
         const retry = []
         const sort = async uid => {
@@ -212,7 +212,8 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
             delete row.sortAttempts
             delete row.retryAfter
             row.categoryConfirmed = true
-            writes.push(...parts, ["message", row.id, await mail.pack("message", row.id, row)])
+            writes.push(...parts)
+            changed.push(row)
           } catch (err) {
             problem = phase === "model" ? decisionFailure(err) : phase
             if (job.request || err?.status || err?.name === "TimeoutError") retry.push(uid)
@@ -242,17 +243,19 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
         if (!job.pages.length) job.state = "completed"
         const retryBox = retry.length ? await mail.pack("history-page", pageID, page) : null
         const box = await mail.pack("history", "current", job)
-        const current = await read(mail)
-        if (!valid() || mail.busy.has("history-control") || current?.id !== job.id || current.state !== "running") return
-        mail.storage.transactionSync(() => {
+        const saved = await mail.commit(book => { for (const row of changed) book.put(row) }, () => {
           for (const write of writes) mail.put(...write)
           if (retryBox) mail.put("history-page", pageID, retryBox)
           else if (!job.offset) mail.remove("history-page", pageID)
           mail.put("history", "current", box)
           recordProgress(mail, job)
-          if (writes.length) mail.bump()
+          if (changed.length) mail.bump()
+        }, async () => {
+          const current = await read(mail)
+          return valid() && !mail.busy.has("history-control") && current?.id === job.id && current.state === "running"
         })
-        if (writes.length) refresh()
+        if (!saved) return
+        if (changed.length) refresh()
         if (retry.length || job.state === "completed") return
       } finally {
         mail.busy.delete(page.account)
