@@ -17,7 +17,7 @@ const emptyForm = { provider: "", address: "", password: "", alias: "", error: "
 const accountFormState = { ...emptyForm }
 
 const emptyHistory: HistoryState = { state: "idle", id: "", since: "", total: 0, done: 0, failed: 0, estimatedUSD: 0, unavailable: 0 }
-const historyForm = { since: dateDaysAgo(29), result: { ...emptyHistory }, busy: false, error: "", timer: 0 }
+const historyForm = { since: dateDaysAgo(29), primaryOnly: false, result: { ...emptyHistory }, busy: false, error: "", timer: 0 }
 let historyUpdate: (() => void) | null = null
 let historyMounted = false
 let historyRevision = 0
@@ -33,7 +33,7 @@ export function clearHistoryPolling(): void {
   window.clearTimeout(historyForm.timer)
   historyUpdate = null
   historyMounted = false
-  Object.assign(historyForm, { timer: 0, busy: false, error: "", since: dateDaysAgo(29), result: { ...emptyHistory } })
+  Object.assign(historyForm, { timer: 0, busy: false, error: "", since: dateDaysAgo(29), primaryOnly: false, result: { ...emptyHistory } })
 }
 
 async function updateHistory(body: Parameters<typeof historyRequest>[0]): Promise<void> {
@@ -46,6 +46,7 @@ async function updateHistory(body: Parameters<typeof historyRequest>[0]): Promis
     const result = await historyRequest(body)
     if (revision !== historyRevision) return
     historyForm.result = result
+    historyForm.primaryOnly = !!result.primaryOnly
     if (result.since) historyForm.since = result.since
   } catch (err) {
     if (revision !== historyRevision) return
@@ -69,14 +70,18 @@ function historyStatusContent(result: HistoryState): HTMLElement[] {
   if (result.state === "idle") return []
   const content: string[] = []
   if (result.state === "estimated") {
-    content.push(`${result.total.toLocaleString()} unsorted ${result.total === 1 ? "message" : "messages"} · ${formatUsd(result.estimatedUSD)} estimated`)
+    content.push(`${result.total.toLocaleString()} ${result.primaryOnly ? "Primary" : "unsorted"} ${result.total === 1 ? "message" : "messages"} · ${formatUsd(result.estimatedUSD)} estimated`)
     if (result.unavailable > 0) content.push(result.unavailable === 1
       ? "Partial estimate. 1 inbox was skipped because its provider was unavailable."
       : `Partial estimate. ${result.unavailable} inboxes were skipped because their providers were unavailable.`)
   } else if (result.state === "running") {
     content.push(`Processed ${result.done.toLocaleString()} of ${result.total.toLocaleString()} · ${result.failed.toLocaleString()} failed`)
   } else {
-    content.push(result.state === "completed" ? `Processed ${result.done.toLocaleString()} messages · ${result.failed.toLocaleString()} failed` : `Sorting stopped · ${result.done.toLocaleString()} of ${result.total.toLocaleString()} processed · ${result.failed.toLocaleString()} failed`)
+    const count = result.done.toLocaleString()
+    const progress = result.state === "completed"
+      ? `Processed ${count} ${result.done === 1 ? "message" : "messages"}`
+      : `Sorting stopped · ${count} of ${result.total.toLocaleString()} processed`
+    content.push(`${progress} · ${result.failed.toLocaleString()} failed`)
   }
   return content.map((line) => el("p", { class: "history-status-line" }, line))
 }
@@ -282,6 +287,20 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
     submit,
   )
   accountsSection.appendChild(el("div", { class: "settings-divider" }))
+  const resetEstimate = () => {
+    historyRevision++
+    historyForm.error = ""
+    historyForm.result = { ...emptyHistory }
+    historyUpdate?.()
+  }
+  const historyMode = el("select", {
+    class: "account-form-control",
+    onChange: (event: Event) => {
+      historyForm.primaryOnly = (event.currentTarget as HTMLSelectElement).value === "primary"
+      resetEstimate()
+    },
+  }, el("option", { value: "unsorted" }, "Unsorted mail"), el("option", { value: "primary" }, "Recheck Primary"))
+  const historyNote = el("p", { class: "history-note" })
   const historyDate = el("input", {
     class: "account-form-control history-date",
     type: "date",
@@ -291,45 +310,48 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
     "aria-label": "Sort mail from this date through today",
     onInput: (event: Event) => {
       historyForm.since = (event.currentTarget as HTMLInputElement).value
-      historyRevision++
-      historyForm.error = ""
-      historyForm.result = { ...emptyHistory }
-      historyUpdate?.()
+      resetEstimate()
     },
   })
   const historyStatus = el("div", { class: "history-status", role: "status", "aria-live": "polite" })
   const historyError = el("p", { class: "account-form-error", role: "alert", hidden: !historyForm.error }, historyForm.error)
   const estimateButton = el("button", {
     class: "key-btn is-sm", type: "button",
-    onClick: () => void updateHistory({ action: "estimate", since: historyForm.since }),
+    onClick: () => void updateHistory({ action: historyForm.primaryOnly ? "estimate-primary" : "estimate", since: historyForm.since }),
   })
   const startButton = el("button", {
     class: "key-btn is-primary is-sm", type: "button",
-    onClick: () => void updateHistory({ action: "start", id: historyForm.result.id }),
+    onClick: () => void updateHistory({ action: historyForm.result.primaryOnly ? "start-primary" : "start", id: historyForm.result.id }),
   })
   const stopButton = el("button", {
     class: "key-btn is-sm", type: "button",
     onClick: () => void updateHistory({ action: "cancel", id: historyForm.result.id }),
   }, "Stop sorting")
   const updateHistoryView = () => {
+    historyMode.value = historyForm.primaryOnly ? "primary" : "unsorted"
+    historyNote.textContent = historyForm.primaryOnly
+      ? "Earlier versions put mail in Primary when sorting failed. This check can also include correctly sorted messages."
+      : "Count unsorted messages across all connected inboxes. The estimate is free."
     if (historyDate.value !== historyForm.since) historyDate.value = historyForm.since
     historyStatus.replaceChildren(...historyStatusContent(historyForm.result))
     historyError.textContent = historyForm.error
     historyError.hidden = !historyForm.error
     startButton.hidden = historyForm.result.state !== "estimated" || !historyForm.result.total
-    startButton.textContent = `Sort ${historyForm.result.total.toLocaleString()} ${historyForm.result.total === 1 ? "message" : "messages"}`
+    startButton.textContent = `${historyForm.primaryOnly ? "Recheck" : "Sort"} ${historyForm.result.total.toLocaleString()} ${historyForm.result.total === 1 ? "message" : "messages"}`
     startButton.disabled = historyForm.busy || historyForm.result.total === 0
     stopButton.hidden = historyForm.result.state !== "running"
     estimateButton.hidden = historyForm.result.state === "running"
     estimateButton.disabled = historyForm.busy || !historyForm.since || !historyDate.validity.valid
     estimateButton.textContent = historyForm.busy ? "Working…" : "Estimate cost"
     historyDate.disabled = historyForm.busy || historyForm.result.state === "running"
+    historyMode.disabled = historyDate.disabled
     stopButton.disabled = historyForm.busy
   }
   historyUpdate = updateHistoryView
   updateHistoryView()
   accountsSection.appendChild(el("div", { class: "settings-section" }, "Sort earlier mail"))
-  accountsSection.appendChild(el("p", { class: "history-note" }, "Count unsorted messages across all connected inboxes, including older mail. Getting an estimate is free."))
+  accountsSection.appendChild(el("label", { class: "account-form-field history-field" }, el("span", null, "Messages"), historyMode))
+  accountsSection.appendChild(historyNote)
   accountsSection.appendChild(el("label", { class: "account-form-field history-field" }, el("span", null, "From this date through today"), historyDate))
   accountsSection.appendChild(el("p", { class: "history-note" }, "Sorting sends the sender’s domain, filtered subject and a short preview to OpenRouter with zero data retention. Cost depends on message length."))
   accountsSection.appendChild(el("div", { class: "history-actions" }, estimateButton, startButton, stopButton))

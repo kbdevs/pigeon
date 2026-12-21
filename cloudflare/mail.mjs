@@ -255,7 +255,6 @@ export class MailStore {
         if (!old) {
           await this.prepareMessage(row, msg, writes)
           if (this.env.OPENROUTER_API_KEY && established && (a.provider === "outlook" || msg.uid > previousUID)) {
-            row.category = "Primary"
             row.sortAttempts = 0
           }
         }
@@ -280,34 +279,41 @@ export class MailStore {
       } finally { this.busy.delete(a.id) }
     }
   }
-  async sortPending() {
+  async sortPending(valid, manual = false) {
     const key = this.env.OPENROUTER_API_KEY
-    if (!key || this.busy.has("sort")) return false
+    if (!key || this.busy.has("sort") || !valid()) return false
     this.busy.add("sort")
     try {
       let changed = false
+      // A manual refresh waits for one batch. Other arrivals drain in the background.
       const pending = (await this.all("message")).filter(m => Number.isInteger(m.sortAttempts) &&
-        (!m.retryAfter || m.retryAfter <= Date.now())).slice(0, 24)
+        !this.busy.has(m.account) && (manual || !m.retryAfter || m.retryAfter <= Date.now()))
+        .sort((a, b) => a.sortAttempts - b.sortAttempts || b.date - a.date).slice(0, manual ? 4 : 24)
       const sort = async row => {
-        if (this.busy.has(row.account)) return
+        if (this.busy.has(row.account) || !valid()) return
         let category
-        try { category = await classify(row, key) } catch { /* Keep it visible in Primary. */ }
+        try { category = await classify(row, key) } catch { /* Retry without storing provider error text. */ }
         // Read the current flags after the remote call. Never undo a concurrent move or edit.
         const current = this.sql.exec("SELECT box FROM vault WHERE kind='message' AND id=?", row.id).toArray()[0]
         if (!current) return
         const message = await open(this.key, "message/" + row.id, current.box)
-        if (category) message.category = category
-        if (category || message.sortAttempts >= 2) {
+        if (!Number.isInteger(message.sortAttempts)) return
+        if (category) {
+          message.category = category
+          message.categoryConfirmed = true
           delete message.sortAttempts
           delete message.retryAfter
         } else {
+          // Earlier Worker versions saved a provisional Primary label.
+          delete message.category
+          const minutes = Math.min(2 ** message.sortAttempts, 24 * 60)
           message.sortAttempts++
-          message.retryAfter = Date.now() + 60000 * message.sortAttempts
+          message.retryAfter = Date.now() + 60000 * minutes
         }
         const next = await this.pack("message", row.id, message)
-        if (this.busy.has(row.account)) return
+        if (this.busy.has(row.account) || !valid()) return
         const result = this.sql.exec("UPDATE vault SET box=? WHERE kind='message' AND id=? AND box=?", next, row.id, current.box)
-        if (result.rowsWritten && category && category !== row.category) {
+        if (result.rowsWritten && (category || !row.sortAttempts || row.category)) {
           this.bump()
           changed = true
         }
@@ -328,6 +334,7 @@ export class MailStore {
   }
   async directory() {
     const rows = await this.all("message")
+    const delayed = new Set(rows.filter(r => r.sortAttempts > 0).map(r => r.account))
     const accounts = await this.all("account")
     const inbox = asCount(rows), starred = asCount(rows.filter(r => r.starred))
     const drafts = this.sql.exec("SELECT count(*) AS n FROM vault WHERE kind='draft'").one().n
@@ -337,7 +344,8 @@ export class MailStore {
         info: { id, address, name: address, kind: "pigeon", owner: id },
         identities: senders({ address, alias }).map((address, index) => ({ address, name: "", default: index === 0, verified: true })),
         sender_aliases: [], rights: { can_draft: true, can_send: true, open: true, mark: "Remote", star: "Remote",
-          archive: "Remote", trash: "Remote", remote_writes: true }, trouble, sync: checked ? "Idle" : "Syncing",
+          archive: "Remote", trash: "Remote", remote_writes: true },
+        trouble: trouble || (delayed.has(id) ? "Sorting delayed. Check All Mail" : null), sync: checked ? "Idle" : "Syncing",
       })),
       unified: [box("@inboxes", "Inbox", "inbox", inbox), box("@starred", "Starred", "flagged", starred),
         box("@drafts", "Drafts", "drafts", { total: drafts, unread: 0 })],

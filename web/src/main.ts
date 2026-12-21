@@ -59,7 +59,7 @@ const PAGE_LIMIT = 40
 
 const specialHash = window.location.hash.match(/^#(native|enroll)=(.*)$/)
 const outlookHash = !specialHash && window.location.hash ? new URLSearchParams(window.location.hash.slice(1)) : null
-const outlookCallback = outlookHash && (outlookHash.has("code") || outlookHash.has("error"))
+let outlookCallback = outlookHash && (outlookHash.has("code") || outlookHash.has("error"))
   ? { code: outlookHash.get("code"), state: outlookHash.get("state"), error: outlookHash.has("error") }
   : null
 let authRoute = specialHash
@@ -221,11 +221,9 @@ function render(preserveScroll: boolean | { list?: boolean; reader?: boolean } =
 
   clear(root)
   if (state.screen === "loading") {
-    shellEl = el(
-      "div",
-      { class: "shell is-centered" },
-      el("p", { class: "empty-sub" }, "Connecting…"),
-    )
+    shellEl = state.loginError
+      ? renderLogin(state, actions, "login", openMailbox)
+      : el("div", { class: "shell is-centered" }, el("p", { class: "empty-sub" }, "Connecting…"))
     root.appendChild(shellEl)
     return
   }
@@ -1063,7 +1061,7 @@ const actions: Actions = {
         window.location.assign(state.nativeCallback)
         return
       }
-      await bootstrapAuthenticated()
+      await openMailbox()
     } catch (err) {
       state.loginBusy = false
       state.loginError = authErrorMessage(err, "Sign-in failed.")
@@ -1301,7 +1299,8 @@ const actions: Actions = {
       const directory = await loadDirectory()
       await loadView({ quiet: true, preserveScroll: true })
       if (!directory) return
-      if (directory.accounts.some(account => account.trouble)) showToast("Some accounts couldn’t sync. Check Settings.", "warn")
+      const issue = directory.accounts.find(account => account.trouble)?.trouble
+      if (issue) showToast(issue, "warn")
       else showToast("Mail checked")
     } catch (err) {
       handleError(err, "Couldn't check mail.")
@@ -1964,24 +1963,32 @@ window.addEventListener("keydown", (ev) => {
   }
 })
 
-async function bootstrapAuthenticated(knownInfo = state.info): Promise<void> {
-  state.screen = "list"
-  state.loadingList = true
+async function openMailbox(): Promise<void> {
+  state.screen = "loading"
   state.loginBusy = false
   state.loginError = ""
   render()
 
   try {
-    state.info = knownInfo ?? (await fetchInfo())
-    if (!state.info) {
-      enterLogin("")
-      return
-    }
+    state.info = await fetchInfo()
   } catch (err) {
-    enterLogin(err instanceof AuthError ? "" : err instanceof Error ? err.message : "Couldn't reach server.")
+    if (err instanceof AuthError) {
+      if (outlookCallback) enterLogin("Sign in, then retry the Outlook connection.")
+      outlookCallback = null
+    } else {
+      state.loginError = err instanceof Error && !(err instanceof TypeError)
+        ? err.message : "Couldn’t reach Pigeon. Check your connection."
+      render()
+    }
     return
   }
 
+  const ready = await completeOutlookCallback()
+  outlookCallback = null
+  if (!ready) return
+  state.screen = "list"
+  state.loadingList = true
+  render()
   if (socket) socket.close()
   socket = connectSocket({
     onRefresh: () => scheduleRefresh(),
@@ -2030,33 +2037,16 @@ async function completeOutlookCallback(): Promise<boolean> {
   }
 }
 
-async function init(): Promise<void> {
-  render()
-  if (authRoute) {
-    enterLogin(
-      authRoute.valid
-        ? ""
-        : "This passkey link is invalid or has expired. Ask Pigeon for a new link.",
-    )
-    return
-  }
-  try {
-    const info = await fetchInfo()
-    if (!info) {
-      enterLogin("")
-      return
-    }
-    if (!(await completeOutlookCallback())) return
-    await bootstrapAuthenticated(info)
-  } catch (err) {
-    enterLogin(err instanceof AuthError
-      ? (outlookCallback ? "Sign in, then retry the Outlook connection." : "")
-      : err instanceof Error ? err.message : "Couldn't reach Pigeon server.")
-  }
-}
-
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") scheduleRefresh()
 })
 
-void init()
+window.addEventListener("online", () => {
+  if (state.screen === "loading" && state.loginError) void openMailbox()
+})
+
+if (authRoute) {
+  enterLogin(authRoute.valid ? "" : "This passkey link is invalid or has expired. Ask Pigeon for a new link.")
+} else {
+  void openMailbox()
+}

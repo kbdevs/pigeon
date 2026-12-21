@@ -44,7 +44,7 @@ test("finish rejects a wrong session and consumes state so replay fails", async 
   const state = new URL(url).searchParams.get("state")
   const args = { env, passkeys, id: "other", token: session, code: "code", state, mail: {}, valid: () => true }
   assert.equal((await finishOutlook({ ...args, state: token() })).status, 400)
-  assert.equal((await finishOutlook(args)).status, 401)
+  assert.equal((await finishOutlook(args)).status, 409)
   assert.equal((await finishOutlook({ ...args, id: "first" })).status, 400)
 })
 

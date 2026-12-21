@@ -7,7 +7,9 @@
 3. Enter the mailbox address and select Google, iCloud, Yahoo, Fastmail, AOL or Zoho. For Google Workspace, choose Google.
 4. Use your provider’s link to create an app password. Enter it in Pigeon and select **Add** or **Add account**. Your provider must permit IMAP and SMTP access. For an iCloud custom address that shares an inbox, enter the address as an alias on the iCloud account.
 
-One person owns the mailbox. Each signed-in device can read and send mail from all connected accounts. Sign out on a device to end its session. Pigeon allows 32 sessions, each for up to 12 hours.
+Sign in once per app or browser profile. Pigeon keeps you signed in across restarts. The iPhone and Mac apps save your session in Keychain. On the web, Pigeon renews a 400-day cookie when you open Pigeon or refresh your inbox. If your browser removes the cookie, sign in again.
+
+Each signed-in device can read and send mail from all connected accounts. Use **Sign out** before you leave a shared device. Pigeon keeps the 32 most recent sign-ins. Signing out on one device leaves the others signed in.
 
 Your passkey provider and browser must support the WebAuthn PRF extension. This extension produces a secret for this passkey and website. Keep the original passkey in a password manager that syncs it. Pigeon has no password or key reset. A replacement passkey cannot decrypt existing mail. If native sign-in is unavailable on iOS 18 or later, select **Use your passkey in the browser**.
 
@@ -45,7 +47,9 @@ The combined inbox and each individual inbox open on **Primary**. A refresh keep
 
 Pigeon asks the model to choose one category based on the main purpose of the message. It favors Primary for direct requests, deadlines and uncertain cases. A receipt that includes a coupon still belongs in Transactions. Each filter shows the unread count for the current inbox. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
 
-To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All Mail** until you sort it. While a decision is pending, the message also appears in **Primary**. It stays there if retries fail.
+To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All Mail** until you sort it.
+
+New messages appear in **All Mail** as soon as they sync. Pigeon adds each message to a category when the model returns a decision. If sorting fails, the account shows **Sorting delayed**. Pigeon retries during sync after 1 minute, then 2 minutes, then 4 minutes. The delay doubles up to 24 hours. **Check mail** can retry a batch immediately.
 
 For each decision, the Worker sends the sender’s base domain, up to 150 characters of the subject and up to 170 characters of the preview. It filters links, email addresses and common codes. The remaining text can still contain sensitive information. Pigeon uses `liquid/d1.3-ultra`, requires zero data retention, and disables data collection and fallback providers. It encrypts the result with the mail record.
 
@@ -53,8 +57,10 @@ For each decision, the Worker sends the sender’s base domain, up to 150 charac
 
 1. On iPhone or Mac, open the account menu and select **Settings**. On the web, open **Settings**.
 2. Under **Sort earlier mail**, choose the first day to include. The range ends today. IMAP uses the provider’s received day. Microsoft Graph uses UTC.
-3. Select **Estimate cost**. Pigeon requests message IDs in each connected inbox and skips messages that already have a category. This includes messages outside the initial 40. An estimate sends no message content to OpenRouter. Check for a warning about any inbox that Pigeon could not reach.
+3. Select **Estimate cost**. Pigeon requests message IDs in each connected inbox, including messages outside the initial 40. It skips messages that already have a category or are waiting for automatic sorting. An estimate sends no message content to OpenRouter. Check for a warning about any inbox that Pigeon could not reach.
 4. Select **Sort** with the displayed message count to start. Leave a signed-in client open to keep processing. You can close Settings and return to check progress. **Stop sorting** keeps completed batches. Requests already in progress can still incur charges.
+
+Earlier versions saved some failed decisions as **Primary**. To review those labels on the web, open **Settings → Sort earlier mail** and choose **Recheck Primary**. Set the date and select **Estimate cost**. The estimate includes older Primary messages that may already be correct. Select **Recheck** to start. A confirmed result syncs to every device and stays out of future reviews.
 
 The estimate uses 250 input tokens per message at $0.042 per million tokens, or about $0.0105 for 1,000 messages. Actual usage and provider rates can change. The Worker saves an encrypted list of the selected IDs. If the connection drops, an active client can resume the work. Run a new estimate to retry unsorted messages.
 
@@ -77,7 +83,7 @@ Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For
 ## Encryption
 
 - The passkey private key stays with your passkey provider. After user verification, the app hashes the PRF result with SHA-256 and sends the derived key over HTTPS with the signed WebAuthn response. The Worker verifies the signature, origin, challenge and user verification.
-- The Worker uses AES-256-GCM with a fresh random nonce and the record type and ID as authenticated data. It encrypts provider app passwords, mailbox addresses, message metadata, bodies, attachments and drafts. The database can still show record types, random IDs, sizes, revision counts, public passkey data and session expiry times.
+- The Worker uses AES-256-GCM with a fresh random nonce and the record type and ID as authenticated data. It encrypts provider app passwords, mailbox addresses, message metadata, bodies, attachments and drafts. The database can still show record types, random IDs, sizes, revision counts, public passkey data and the order of sign-ins.
 - A device gets a random session token. The database holds its digest and an encrypted copy of the mailbox key. To unwrap that key the Worker needs both the device token and a Worker secret. The web client uses a secure HTTP-only cookie. Apple apps keep the token in the local Keychain. Protect signed-in devices.
 - Pigeon uses HTTPS to Cloudflare, TLS for IMAP on port 993 and TLS for SMTP on port 465 or mandatory STARTTLS on port 587. Clients can negotiate hybrid X25519MLKEM768 on the Cloudflare connection. Support depends on the client and provider.
 - The Worker decrypts mail and credentials in memory to sync and send. Your provider also processes mail. Pigeon cannot guarantee end-to-end encryption, post-quantum protection on every connection or encryption of copies outside Pigeon.

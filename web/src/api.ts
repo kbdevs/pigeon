@@ -32,15 +32,16 @@ export type HistoryState = {
   failed: number
   estimatedUSD: number
   unavailable: number
+  primaryOnly?: boolean
 }
 
-export async function historyRequest(body: { action: "status" } | { action: "estimate"; since: string } | { action: "start" | "cancel"; id: string }): Promise<HistoryState> {
+export async function historyRequest(body: { action: "status" } | { action: "estimate" | "estimate-primary"; since: string } | { action: "start" | "start-primary" | "cancel"; id: string }): Promise<HistoryState> {
   const result = await authPost<HistoryState>("/api/category-history", body)
   if (!result || typeof result.state !== "string") throw new Error("Couldn’t load mail sorting. Try again.")
   return result
 }
 
-export async function fetchInfo(): Promise<ServerInfo | null> {
+export async function fetchInfo(): Promise<ServerInfo> {
   const res = await fetch("/api/info", {
     method: "GET",
     credentials: "same-origin",
@@ -50,7 +51,7 @@ export async function fetchInfo(): Promise<ServerInfo | null> {
     onUnauthorized?.()
     throw new AuthError()
   }
-  if (res.status === 503) throw new Error("Pigeon is offline. Try again when it’s back online.")
+  if (res.status === 503) throw new Error("Pigeon is temporarily unavailable.")
   if (!res.ok) throw new Error(`Server returned ${res.status}`)
   const info = (await res.json()) as ServerInfo
   if (info.protocol !== 1) throw new Error("This server needs a different version of Pigeon.")

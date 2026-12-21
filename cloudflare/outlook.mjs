@@ -57,7 +57,8 @@ export async function finishOutlook({ env, passkeys, id, token, code, state, mai
   if (!pending) return error(400, "Outlook authorization expired. Start again.")
   let binding
   try { binding = JSON.parse(pending.binding) } catch { return error(400, "Outlook authorization expired. Start again.") }
-  if (binding.id !== id || typeof valid !== "function" || !await valid()) return error(401, "Sign in again to connect Outlook.")
+  if (typeof valid !== "function" || !await valid()) return error(401, "Sign in again to connect Outlook.")
+  if (binding.id !== id) return error(409, "Start the Outlook connection again in this browser.")
   try {
     const key = await sessionKey(token, env.MAIL_KEY, "session")
     const verifier = await open(key, id, binding.verifier)

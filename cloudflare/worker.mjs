@@ -9,11 +9,12 @@ import { iconResponse } from "./sender-icons.mjs"
 import { historyRequest, runHistory } from "./history.mjs"
 const iconPath = /^\/api\/sender-icon\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/
 
-const lifetime = 12 * 60 * 60
+// Browsers cap persistent cookies at 400 days. Renew on launch and inbox refresh.
+const cookieAge = 400 * 24 * 60 * 60
 const reads = new Set(["Directory", "View", "SearchMail", "DraftRows", "ReaderWithBodies", "RichBody", "GetDraft", "Attachment"])
 const writes = new Set(["CheckNow", "SubmitMail", "BeginDraft", "SaveDraft", "SendDraft", "DiscardDraft"])
 
-function cookie(token, age) {
+function cookie(token, age = cookieAge) {
   return { ...noStore, "set-cookie": `crypt_session=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age}` }
 }
 
@@ -100,7 +101,8 @@ export class Inbox extends DurableObject {
       for (const ws of this.ctx.getWebSockets(id || "none")) ws.close(4401, "Signed out")
       return new Response(null, { status: 204, headers: cookie("", 0) })
     }
-    if (!this.valid(id)) return error(401, "Sign in required")
+    const row = this.session(id)
+    if (!row) return error(401, "Sign in required")
     if (path === "/api/connect") {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return error(426, "WebSocket required")
       if (this.ctx.getWebSockets(id).length >= 8) return error(429, "Too many windows")
@@ -112,16 +114,16 @@ export class Inbox extends DurableObject {
       return new Response(null, { status: 101, webSocket: client })
     }
 
-    if (path === "/api/info") {
-      return Response.json({ version: "1.0", protocol: 1, local: false,
-        outlook: !!(this.env.MICROSOFT_CLIENT_ID && this.env.MICROSOFT_CLIENT_SECRET) }, { headers: noStore })
-    }
-    const input = await request.json().catch(() => null)
-    const row = this.sql.exec("SELECT box FROM unlocked WHERE id=? AND expires>?", id, Date.now()).toArray()[0]
-    if (!row) return error(401, "Sign in required")
+    const input = request.method === "POST" ? await request.json().catch(() => null) : null
     const key = await sessionKey(token, this.env.MAIL_KEY, "session")
     const proof = await open(key, id, row.box).catch(() => null)
     if (!proof || !this.valid(id)) return error(401, "Sign in required")
+    // Upgrade a live legacy session only when its device returns and unlocks it.
+    if (row.expires) this.sql.exec("UPDATE unlocked SET expires = 0 WHERE id = ?", id)
+    if (path === "/api/info") {
+      return Response.json({ version: "1.0", protocol: 1, local: false,
+        outlook: !!(this.env.MICROSOFT_CLIENT_ID && this.env.MICROSOFT_CLIENT_SECRET) }, { headers: cookie(token) })
+    }
     const vault = await mailKey(proof)
     const mail = new MailStore(this.ctx.storage, vault, this.busy, this.env)
     const run = () => runHistory(mail, () => this.valid(id), () => this.refresh())
@@ -167,16 +169,19 @@ export class Inbox extends DurableObject {
     if (!reads.has(name) && !writes.has(name)) return error(400, "Unsupported command")
     try {
       const answer = await mail.command(name, command[name])
+      const valid = () => this.valid(id)
+      if (name === "CheckNow") await mail.sortPending(valid, true)
       if (!this.valid(id)) return error(401, "Sign in required")
       if (name === "Directory" || name === "CheckNow") {
         this.ctx.waitUntil((async () => {
-          if (name === "Directory" && await mail.syncDue()) this.refresh()
-          if (this.valid(id) && await mail.sortPending()) this.refresh()
+          const synced = name === "Directory" && await mail.syncDue()
+          const sorted = await mail.sortPending(valid)
+          if (synced || sorted) this.refresh()
           await run()
         })())
       }
       if (writes.has(name) && !answer.fault) this.refresh()
-      return Response.json(answer.fault ? answer : { answer }, { headers: noStore })
+      return Response.json(answer.fault ? answer : { answer }, { headers: name === "Directory" ? cookie(token) : noStore })
     } catch {
       return error(400, "Pigeon couldn’t process that request.")
     }
@@ -193,14 +198,20 @@ export class Inbox extends DurableObject {
     const token = randomToken()
     const id = await digest(token)
     const box = await seal(await sessionKey(token, this.env.MAIL_KEY, "session"), id, proof)
-    this.sql.exec("DELETE FROM unlocked WHERE expires <= ?", Date.now())
-    this.sql.exec("INSERT INTO unlocked VALUES (?, ?, ?)", id, Date.now() + lifetime * 1000, box)
-    this.sql.exec("DELETE FROM unlocked WHERE id IN (SELECT id FROM unlocked ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET 32)")
-    return Response.json({ ok: true }, { headers: cookie(token, lifetime) })
+    this.sql.exec("DELETE FROM unlocked WHERE expires <> 0 AND expires <= ?", Date.now())
+    this.sql.exec("INSERT INTO unlocked (id, expires, box) VALUES (?, 0, ?)", id, box)
+    this.sql.exec("DELETE FROM unlocked WHERE id IN (SELECT id FROM unlocked ORDER BY rowid DESC LIMIT -1 OFFSET 32)")
+    return Response.json({ ok: true }, { headers: cookie(token) })
+  }
+
+  session(id) {
+    // Zero means the device stays signed in until revocation. Honor old deadlines.
+    return this.sql.exec("SELECT box, expires FROM unlocked WHERE id = ? AND (expires = 0 OR expires > ?)",
+      id, Date.now()).toArray()[0]
   }
 
   valid(id) {
-    return this.sql.exec("SELECT 1 FROM unlocked WHERE id = ? AND expires > ?", id, Date.now()).toArray().length === 1
+    return !!this.session(id)
   }
 
   // Sockets send refresh notices only. All mail reads and writes require a live session over HTTPS.

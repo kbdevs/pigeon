@@ -54,7 +54,7 @@ struct PigeonTests {
             url: endpoint.url,
             statusCode: 200,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Set-Cookie": "crypt_session=opaque-value; Path=/; Secure; HttpOnly; SameSite=Lax"]
+            headerFields: ["Set-Cookie": "crypt_session=opaque-value; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=34560000"]
         ))
         #expect(MailClient.sessionCookie(from: response, for: endpoint.url) == "crypt_session=opaque-value")
     }

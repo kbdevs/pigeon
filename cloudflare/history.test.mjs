@@ -57,6 +57,7 @@ test("cancelling during decisions prevents later batches and late writes", async
 test("history resumes at the saved cursor, skips a concurrent sort and reports failures", async () => {
   const { mail, data, job } = fixture(55)
   data.get("message/1").category = "Primary"
+  data.get("message/2").sortAttempts = 0
   let calls = 0
   const decide = async row => {
     calls++
@@ -74,9 +75,29 @@ test("history resumes at the saved cursor, skips a concurrent sort and reports f
   assert.equal(job().done, 55)
   assert.equal(job().failed, 1)
   assert.equal(data.get("message/1").category, "Primary")
+  assert.equal(data.get("message/2").category, undefined)
   assert.equal(data.get("message/55").category, "Updates")
   assert.equal(data.get("message/55").unseen, true)
   assert.equal(data.has("history-page/first"), false)
   await run()
-  assert.equal(calls, 54)
+  assert.equal(calls, 53)
+})
+
+test("an explicit Primary review skips confirmed decisions, pending mail and other categories", async () => {
+  const { mail, data, job } = fixture(6)
+  job().primaryOnly = true
+  data.get("message/1").category = "Primary"
+  Object.assign(data.get("message/2"), { category: "Primary", categoryConfirmed: true })
+  Object.assign(data.get("message/3"), { category: "Primary", sortAttempts: 1 })
+  data.get("message/4").category = "Updates"
+  data.get("message/6").category = "Primary"
+  const calls = []
+  await runHistory(mail, () => true, () => {}, async row => {
+    calls.push(row.uid)
+    return row.uid === 1 ? "Promotions" : "Primary"
+  })
+  assert.deepEqual(calls, [1, 6])
+  assert.equal(data.get("message/1").category, "Promotions")
+  assert.equal(data.get("message/6").categoryConfirmed, true)
+  assert.equal(data.get("message/5").category, undefined)
 })

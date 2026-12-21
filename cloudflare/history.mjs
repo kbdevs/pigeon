@@ -8,9 +8,16 @@ import { listOutlookSince, fetchOutlookByUIDs } from "./outlook-mail.mjs"
 export const estimatedUSD = total => Number((total * 250 * 0.042 / 1e6).toFixed(8))
 const empty = { state: "idle", id: "", since: "", total: 0, done: 0, failed: 0, unavailable: 0 }
 const read = mail => mail.get("history", "current")
+// Before automatic retries, a failed decision and a genuine Primary label
+// looked identical. Only an explicit Primary review may revisit those labels.
+const eligible = (row, primaryOnly) => {
+  if (Number.isInteger(row?.sortAttempts)) return false
+  return primaryOnly ? row?.category === "Primary" && !row.categoryConfirmed : !row?.category
+}
 const response = job => {
   const { state, id, since, total, done, failed, unavailable } = job || empty
-  return Response.json({ state, id, since, total, done, failed, unavailable, estimatedUSD: estimatedUSD(total) }, { headers: noStore })
+  return Response.json({ state, id, since, total, done, failed, unavailable, estimatedUSD: estimatedUSD(total),
+    ...(job?.primaryOnly ? { primaryOnly: true } : {}) }, { headers: noStore })
 }
 const signedOut = () => error(401, "Sign in required")
 const conflict = () => error(409, "This estimate changed. Check the date and estimate again.")
@@ -23,10 +30,10 @@ export function validDate(day) {
 
 // Store only an encrypted snapshot of eligible provider IDs. Estimating never
 // fetches a body, contacts the model, or authorizes future arrivals.
-async function estimate(mail, since, valid) {
+async function estimate(mail, since, valid, primaryOnly) {
   const accounts = await mail.all("account")
   const rows = await mail.all("message")
-  const job = { ...empty, state: "estimated", since, id: crypto.randomUUID(), pages: [], offset: 0 }
+  const job = { ...empty, state: "estimated", since, primaryOnly, id: crypto.randomUUID(), pages: [], offset: 0 }
   const writes = []
   const scan = async a => {
     const graph = a.provider === "outlook"
@@ -39,8 +46,8 @@ async function estimate(mail, since, valid) {
     } catch { job.unavailable++; return }
     finally { if (graph) mail.busy.delete(a.id) }
     const { uidValidity, uids } = listing
-    const sorted = new Set(rows.filter(m => m.account === a.id && m.validity === uidValidity && m.category).map(m => m.uid))
-    const remaining = uids.filter(uid => !sorted.has(uid))
+    const known = new Map(rows.filter(m => m.account === a.id && m.validity === uidValidity).map(m => [m.uid, m]))
+    const remaining = uids.filter(uid => eligible(known.get(uid), primaryOnly))
     job.total += remaining.length
     for (let i = 0; i < remaining.length; i += 240) {
       const id = crypto.randomUUID()
@@ -66,9 +73,11 @@ async function estimate(mail, since, valid) {
 export async function historyRequest(mail, input, valid, resume) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return error(400, "Invalid request")
   const { action, since, id } = input
-  if (!["estimate", "start", "status", "cancel"].includes(action) ||
+  const estimating = action === "estimate" || action === "estimate-primary"
+  const starting = action === "start" || action === "start-primary"
+  if ((!estimating && !starting && action !== "status" && action !== "cancel") ||
       Object.keys(input).length !== (action === "status" ? 1 : 2) ||
-      (action === "estimate" && !validDate(since))) return error(400, "Check the date and try again.")
+      (estimating && !validDate(since))) return error(400, "Check the date and try again.")
   if (action === "status") {
     const job = await read(mail)
     if (!valid()) return signedOut()
@@ -81,13 +90,13 @@ export async function historyRequest(mail, input, valid, resume) {
     const job = await read(mail)
     if (!valid()) return signedOut()
     if (action !== "cancel" && !mail.env.OPENROUTER_API_KEY) return error(503, "Mail sorting is unavailable.")
-    if (action === "estimate") {
+    if (estimating) {
       if (job?.state === "running") return error(409, "Mail sorting is already running.")
-      return await estimate(mail, since, valid)
+      return await estimate(mail, since, valid, action === "estimate-primary")
     }
     if (!job || job.id !== id) return conflict()
-    if (action === "start" && job.state === "cancelled") return conflict()
-    if (action === "start" && job.state === "estimated") {
+    if (starting && (job.state === "cancelled" || !!job.primaryOnly !== (action === "start-primary"))) return conflict()
+    if (starting && job.state === "estimated") {
       if (!job.total) return error(400, "No messages to sort.")
       job.state = "running"
     } else if (action === "cancel" && ["running", "estimated"].includes(job.state)) {
@@ -108,12 +117,12 @@ export async function historyRequest(mail, input, valid, resume) {
   } finally { mail.busy.delete("history-control") }
 }
 
-async function loadBatch(mail, page, uids) {
+async function loadBatch(mail, page, uids, primaryOnly) {
   const account = await mail.get("account", page.account)
   const rows = (await mail.all("message")).filter(m => m.account === page.account && m.validity === page.validity && uids.includes(m.uid))
   const known = new Map(rows.map(m => [m.uid, m]))
   const missing = uids.filter(uid => !known.has(uid))
-  if (missing.length) {
+  if (missing.length && !primaryOnly) {
     try {
       const batch = account.provider === "outlook"
         ? await fetchOutlookByUIDs(await mail.accessToken(page.account), missing)
@@ -142,12 +151,12 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
       mail.busy.add(page.account)
       try {
         const uids = page.uids.slice(job.offset, job.offset + 12)
-        const known = await loadBatch(mail, page, uids)
+        const known = await loadBatch(mail, page, uids, job.primaryOnly)
         const writes = []
         const sort = async uid => {
           const msg = known.get(uid)
           if (!msg) { job.failed++; return }
-          if (msg.category) return
+          if (!eligible(msg, job.primaryOnly)) return
           const parts = []
           try {
             const row = msg.id ? msg : { id: crypto.randomUUID(), account: page.account, validity: page.validity,
@@ -155,6 +164,7 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
             if (!msg.id) await mail.prepareMessage(row, msg, parts)
             if (!valid()) return
             row.category = await decide(row, mail.env.OPENROUTER_API_KEY)
+            row.categoryConfirmed = true
             writes.push(...parts, ["message", row.id, await mail.pack("message", row.id, row)])
           } catch { job.failed++ }
         }

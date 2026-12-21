@@ -54,7 +54,7 @@ function authenticator() {
 
 function cookie(response) {
   const set = response.headers.get("Set-Cookie")
-  assert.match(set || "", /Secure; HttpOnly; SameSite=Strict/)
+  assert.match(set || "", /^crypt_session=[\w-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=34560000$/)
   return set.split(";")[0]
 }
 
@@ -135,6 +135,10 @@ function instrumentTestWorker(script) {
           const url = String(input)
           if (url === "https://openrouter.ai/api/v1/decisions") {
             globalThis.__testDecisionCalls.push({ url, method: init.method, headers: init.headers, body: String(init.body || "") })
+            if (globalThis.__testDecisionFailures > 0) {
+              globalThis.__testDecisionFailures--
+              return new Response("temporary outage", { status: 503 })
+            }
             return Response.json({ answers: { category: { type: "choice", choice: "promotions" } } })
           }
           globalThis.__testOutlookCalls.push({ url, method: init.method, headers: init.headers, body: String(init.body || "") })
@@ -145,6 +149,15 @@ function instrumentTestWorker(script) {
           throw new Error("unexpected synthetic request")
         }
         if (new URL(${request}.url).pathname === "/api/info" && ${request}.headers.get("x-test-db")) {
+          const legacy = ${request}.headers.get("x-test-legacy-session")
+          if (legacy) this.sql.exec("UPDATE unlocked SET expires = ? WHERE id = ?", Date.now() + 43200000, legacy)
+          const failures = ${request}.headers.get("x-test-decision-failures")
+          if (failures) globalThis.__testDecisionFailures = Number(failures)
+          const advance = Number(${request}.headers.get("x-test-advance-minutes"))
+          if (advance) {
+            const now = Date.now() + advance * 60000
+            Date.now = () => now
+          }
           const newUID = ${request}.headers.get("x-test-add-uid")
           if (newUID) {
             globalThis.__testNewMail ||= {}
@@ -294,11 +307,12 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
     password: "third example only", alias: "ALIAS@icloud.example" })).status, 409)
   assert.notEqual((await call("/auth/exchange", "", { code, verifier })).status, 200)
 
-  assert.equal((await call("/api/info", first)).status, 200)
+  assert.equal(cookie(await call("/api/info", first)), first)
   assert.equal((await call("/api/service/stop", first, {})).status, 404)
   assert.equal((await call("/api/command", second, { command: { RequestKeychainAccess: {} } })).status, 400)
   const cmd = async (session, command) => {
     const response = await call("/api/command", session, { command })
+    if (command === "Directory") assert.equal(cookie(response), session)
     const payload = await response.json()
     assert.equal(response.status, 200, JSON.stringify(payload))
     assert.ok(payload.answer, JSON.stringify(payload.fault || payload.error))
@@ -533,7 +547,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   }
   const wrongSessionURL = await startOutlook(first)
   assert.equal((await call("/api/outlook/finish", second, { code: "synthetic-code",
-    state: wrongSessionURL.searchParams.get("state") })).status, 401)
+    state: wrongSessionURL.searchParams.get("state") })).status, 409)
   const outlookURL = await startOutlook(first)
   const outlookFinish = await call("/api/outlook/finish", first, { code: "synthetic-code",
     state: outlookURL.searchParams.get("state") })
@@ -602,6 +616,10 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const history = (body, session = first) => call("/api/category-history", session, body)
   assert.equal((await history({ action: "estimate", since: "2024-01-01" }, "")).status, 401)
   const decisionsBeforeEstimate = (await (await dbInfo({})).json()).decisionCalls.length
+  const primaryEstimate = await (await history({ action: "estimate-primary", since: "2024-01-01" })).json()
+  assert.equal(primaryEstimate.primaryOnly, true)
+  assert.equal(primaryEstimate.total, 0, "Primary review must not import old mail or include Promotions")
+  assert.equal((await history({ action: "start", id: primaryEstimate.id })).status, 409)
   const estimateResponse = await history({ action: "estimate", since: "2024-01-01" })
   assert.equal(estimateResponse.status, 200, await estimateResponse.clone().text())
   const estimate = await estimateResponse.json()
@@ -613,6 +631,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal(estimate.done, 0)
   assert.equal(estimate.failed, 0)
   assert.equal(estimate.unavailable, 0)
+  assert.equal((await history({ action: "start-primary", id: estimate.id })).status, 409)
   const afterEstimate = await (await dbInfo({})).json()
   assert.equal(afterEstimate.decisionCalls.length, decisionsBeforeEstimate, "estimate must not classify messages")
   const startResponse = await history({ action: "start", id: estimate.id })
@@ -637,8 +656,50 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal(historyPrimary.rows_total, 0)
 
   webSocket.close()
-  assert.equal((await call("/auth/logout", first, {})).status, 204)
+  // A temporary outage must never turn a failed decision into a saved Primary label.
+  const beforeFailure = (await (await dbInfo({ "x-test-add-uid": "second@example.com",
+    "x-test-decision-failures": "3" })).json()).decisionCalls.length
+  const secondInbox = { Mailbox: icloud.info.id + "/inbox" }
+  await cmd(first, { CheckNow: null })
+  await awaitBackground()
+  const unsorted = await inbox(first, "all", secondInbox)
+  const pendingRow = unsorted.rows.find(row => row.Thread.facts.subject === "New synthetic order")
+  assert.equal(pendingRow.Thread.facts.category, null)
+  assert.equal((await inbox(first, "primary", secondInbox)).rows_total, 0)
+  const sortingIssue = async () => (await directory(nativeSession)).accounts.find(a => a.info.id === icloud.info.id).trouble
+  assert.match(await sortingIssue(), /Sorting delayed/)
+  assert.equal((await awaitBackground()).decisionCalls.length, beforeFailure + 1, "honor the retry delay")
+  for (const minutes of [1, 2, 4]) {
+    await dbInfo({ "x-test-advance-minutes": String(minutes) })
+    await directory(first)
+    await awaitBackground()
+  }
+  assert.equal((await inbox(nativeSession, "promotions", secondInbox)).rows.some(row =>
+    row.Thread.key.id === pendingRow.Thread.key.id), true)
+  assert.equal(await sortingIssue(), null)
+  assert.equal((await awaitBackground()).decisionCalls.length, beforeFailure + 4)
+
+  // Two legacy devices, only one of which returns before its old 12-hour deadline.
+  for (const session of [first, second]) {
+    const id = createHash("sha256").update(session.split("=")[1]).digest("base64url")
+    await dbInfo({ "x-test-legacy-session": id })
+  }
+  assert.equal(cookie(await call("/api/info", first)), first)
+  const challenge = await (await call("/auth/options", "", {})).json()
+  const year = { "x-test-advance-minutes": String(365 * 24 * 60) }
+  await dbInfo(year)
+  assert.equal((await call("/auth/verify", "", { vault, response: device.assertion(challenge) })).status, 401)
+  const expired = await call("/api/info", second)
+  assert.equal(expired.status, 401)
+  assert.equal(expired.headers.has("Set-Cookie"), false)
+  assert.equal(cookie(await call("/api/info", first)), first)
+  await dbInfo(year)
+  assert.equal((await directory(first)).accounts.length, 3)
+  assert.equal((await directory(nativeSession)).accounts.length, 3)
+  const logout = await call("/auth/logout", first, {})
+  assert.equal(logout.status, 204)
+  assert.match(logout.headers.get("Set-Cookie"), /crypt_session=; .*Max-Age=0$/)
   assert.equal((await call("/api/info", first)).status, 401)
-  assert.equal((await call("/api/info", second)).status, 200)
+  assert.equal((await call("/api/command", first, { command: "Directory" })).status, 401)
   assert.equal((await call("/api/info", nativeSession)).status, 200)
 })
