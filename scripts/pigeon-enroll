@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Open a single-use registration link for a new Pigeon deployment."""
+import json
+import getpass
+import webbrowser
+import re
+import urllib.error
+import urllib.request
+
+origin = "https://pigeon.karstenpalmer.com"
+key = getpass.getpass("First enrollment secret: ").strip()
+if not re.fullmatch("[A-Za-z0-9_-]{43}", key):
+    raise SystemExit("Enter the enrollment secret for this Worker.")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+request = urllib.request.Request(origin + "/auth/enroll-ticket", data=b"{}", headers={
+    "Content-Type": "application/json", "Origin": origin, "Authorization": "Bearer " + key, "User-Agent": "Pigeon/1.0"
+})
+try:
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=15) as response:
+        ticket = json.load(response)["ticket"]
+except urllib.error.HTTPError as error:
+    if error.code == 409:
+        print("You already have a passkey. Sign in with it.")
+        raise SystemExit
+    raise SystemExit("Pigeon could not start passkey setup. Check the Worker configuration.")
+except urllib.error.URLError:
+    raise SystemExit("Cannot reach Pigeon. Check your connection and try again.")
+if not re.fullmatch("[A-Za-z0-9_-]{43}", ticket):
+    raise SystemExit("Invalid reply from Pigeon.")
+if not webbrowser.open(origin + "/#enroll=" + ticket):
+    raise SystemExit("Could not open your browser. Run setup on a device with a browser.")
+print("Select Create your passkey in the browser within ten minutes.")

@@ -3,18 +3,23 @@ import SwiftUI
 @main
 struct PigeonApp: App {
     @State private var model = MailModel()
+    @State private var showingCommandPalette = false
 
     var body: some Scene {
         WindowGroup {
-            PigeonRootView(model: model)
+            PigeonRootView(model: model, showingCommandPalette: $showingCommandPalette)
                 .tint(.gray)
                 .preferredColorScheme(.dark)
         }
+        #if os(macOS)
+        .commands { PigeonCommands(model: model, showingPalette: $showingCommandPalette) }
+        #endif
     }
 }
 
 struct PigeonRootView: View {
     @Bindable var model: MailModel
+    @Binding var showingCommandPalette: Bool
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -29,6 +34,14 @@ struct PigeonRootView: View {
                 MailWorkspace(model: model)
             }
         }
+        #if os(iOS)
+        .privacySensitive()
+        .overlay {
+            if scenePhase == .background {
+                Color.black.ignoresSafeArea()
+            }
+        }
+        #endif
         .task { await model.start() }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
@@ -48,6 +61,15 @@ struct PigeonRootView: View {
                 .frame(minWidth: 480, minHeight: 540)
                 #endif
         }
+        #if os(macOS)
+        .overlay {
+            if showingCommandPalette {
+                CommandPalette(model: model, isPresented: $showingCommandPalette)
+                    .transition(.opacity)
+                    .zIndex(1)
+            }
+        }
+        #endif
     }
 
     private var composeBinding: Binding<ComposeDraft?> {
@@ -162,6 +184,7 @@ private struct MailSidebar: View {
 
 private struct MailListScreen: View {
     @Bindable var model: MailModel
+    @State private var showingAddAccount = false
 
     var body: some View {
         List {
@@ -197,24 +220,16 @@ private struct MailListScreen: View {
             } else if threadRows.isEmpty {
                 if model.isLoading {
                     ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
-                } else if model.accounts.isEmpty && model.errorMessage.isEmpty {
-                    #if os(macOS)
-                    if PigeonHost.hasAccountsCommand {
-                        Button("Add Account…", systemImage: "person.badge.plus") { PigeonHost.openAccounts() }
-                    }
-                    #endif
-                    emptyState("No connected accounts", detail: "Open Pigeon Accounts on your Mac. Add an account, then quit the setup app to resume sync.")
-                } else if model.errorMessage.isEmpty {
-                    emptyState("No mail here", detail: "Pull down to refresh this mailbox.")
                 }
             }
 
             ForEach(model.viewData?.rows ?? []) { row in
                 switch row {
                 case let .heading(_, label):
-                    Text(label.uppercased())
-                        .font(.caption.weight(.semibold))
+                    Text(label)
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .padding(.top, 8)
                         .listRowSeparator(.hidden)
                 case let .thread(thread):
                     NavigationLink(value: thread.key) {
@@ -252,6 +267,11 @@ private struct MailListScreen: View {
             }
         }
         .listStyle(.plain)
+        .overlay {
+            if !model.isDraftsScope && threadRows.isEmpty && !model.isLoading && model.errorMessage.isEmpty {
+                mailboxEmptyState
+            }
+        }
         .navigationTitle(model.title(for: model.scope))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -264,12 +284,14 @@ private struct MailListScreen: View {
                 .disabled(!model.canCompose)
             }
             ToolbarItem {
+                Button {
+                    showingAddAccount = true
+                } label: {
+                    Label("Add account", systemImage: "person.badge.plus")
+                }
+            }
+            ToolbarItem {
                 Menu {
-                    #if os(macOS)
-                    if PigeonHost.hasAccountsCommand {
-                        Button("Add Account…", systemImage: "person.badge.plus") { PigeonHost.openAccounts() }
-                    }
-                    #endif
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                     Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         Task { await model.signOut() }
@@ -281,6 +303,12 @@ private struct MailListScreen: View {
             }
         }
         .refreshable { await model.refresh() }
+        .sheet(isPresented: $showingAddAccount) {
+            AddAccountView(model: model)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pigeonShowAddAccount)) { _ in
+            showingAddAccount = true
+        }
     }
 
     private var threadRows: [ThreadRow] {
@@ -294,6 +322,26 @@ private struct MailListScreen: View {
             get: { model.tab ?? model.viewData?.tabs?.first?.id ?? "" },
             set: { value in Task { await model.selectTab(value) } }
         )
+    }
+
+    @ViewBuilder
+    private var mailboxEmptyState: some View {
+        if model.accounts.isEmpty {
+            ContentUnavailableView {
+                Label("Connect an email account", systemImage: "tray")
+            } description: {
+                Text("Your inbox will appear here after you add an account.")
+            } actions: {
+                Button("Add account", systemImage: "person.badge.plus") {
+                    showingAddAccount = true
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal, 24)
+        } else {
+            ContentUnavailableView("No mail here", systemImage: "tray", description: Text("Pull down to refresh this mailbox."))
+                .padding(.horizontal, 24)
+        }
     }
 
     private func emptyState(_ title: String, detail: String) -> some View {
@@ -320,14 +368,14 @@ private struct ThreadRowView: View {
                         .fontWeight(thread.facts?.unread == true ? .semibold : .regular)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(dateLabel(thread.facts?.date))
-                        .font(.caption)
+                    Text(dateLabel(thread.facts?.date, clock: clock))
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .fixedSize()
                 }
                 HStack(spacing: 6) {
                     Text(thread.title)
-                        .fontWeight(thread.facts?.unread == true ? .semibold : .regular)
+                        .font(.body.weight(thread.facts?.unread == true ? .semibold : .regular))
                         .lineLimit(1)
                     if thread.facts?.starred == true {
                         Image(systemName: "star.fill").font(.caption2).foregroundStyle(.white)
@@ -348,9 +396,17 @@ private struct ThreadRowView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func dateLabel(_ value: Double?) -> String {
+    private func dateLabel(_ value: Double?, clock: ViewClock?) -> String {
         guard let value, value > 0 else { return "" }
-        return Date(timeIntervalSince1970: value / 1000).formatted(.dateTime.month(.abbreviated).day())
+        let date = Date(timeIntervalSince1970: value / 1000)
+        let now = clock?.nowMS.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
+        if Calendar.current.isDate(date, inSameDayAs: now) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if Calendar.current.isDate(date, equalTo: now, toGranularity: .year) {
+            return date.formatted(.dateTime.month(.abbreviated).day())
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day().year())
     }
 }
 

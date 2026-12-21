@@ -1,0 +1,120 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { createImapAdapter } from "./imap.mjs"
+
+const enc = new TextEncoder()
+const account = { imapHost: "imap.example.test", address: 'a"b@example.test', password: "p\\w", provider: "test" }
+const join = (...parts) => {
+  const size = parts.reduce((n, part) => n + part.length, 0)
+  const out = new Uint8Array(size)
+  let at = 0
+  for (const part of parts) { out.set(part, at); at += part.length }
+  return out
+}
+
+function fakeSocket(response, chunkSize = 7) {
+  const bytes = response instanceof Uint8Array ? response : enc.encode(response)
+  const writes = []
+  let offset = 0
+  const socket = {
+    readable: new ReadableStream({ pull(controller) {
+      if (offset >= bytes.length) return controller.close()
+      const end = Math.min(offset + chunkSize, bytes.length)
+      controller.enqueue(bytes.slice(offset, end)); offset = end
+    } }),
+    writable: new WritableStream({ write(chunk) { writes.push(new TextDecoder().decode(chunk)) } }),
+    close() { socket.closed = true },
+    writes,
+    closed: false,
+  }
+  return socket
+}
+
+test("fetchInbox returns selected UIDs and fetches only unknown bodies in one request", async () => {
+  const raw11 = new Uint8Array([0xff, 0, 13, 10])
+  const raw9 = new Uint8Array([65, 0, 13, 10, 66])
+  const response = join(enc.encode(
+    "* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1 MOVE\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 77] valid\r\n* 3 EXISTS\r\nA3 OK selected\r\n" +
+    "* 1 FETCH (UID 9 FLAGS (\\Seen) RFC822.SIZE 5)\r\n" +
+    "* 2 FETCH (UID 10 FLAGS (\\Flagged) RFC822.SIZE 20)\r\n" +
+    "* 3 FETCH (UID 11 FLAGS () RFC822.SIZE 4)\r\nA4 OK metadata\r\n" +
+    `* 3 FETCH (BODY[] {${raw11.length}}\r\n`), raw11, enc.encode(
+    " UID 11 FLAGS (\\Flagged) )\r\n" +
+    `* 1 FETCH (BODY[] {${raw9.length}}\r\n`), raw9, enc.encode(" UID 9 FLAGS (\\Seen) )\r\nA5 OK bodies\r\n"))
+  const socket = fakeSocket(response)
+  const adapter = createImapAdapter(async (host, options) => { assert.equal(host, account.imapHost); assert.deepEqual(options, { secureTransport: "on" }); return socket })
+  const result = await adapter.fetchInbox(account, 3, [{ uid: 10, validity: "77", unseen: true, starred: true }])
+  assert.equal(result.uidValidity, "77")
+  assert.deepEqual(result.messages.map(m => [m.uid, m.unseen, m.starred]), [[11, true, false], [10, true, true], [9, false, false]])
+  assert.deepEqual([...result.messages[0].raw], [...raw11])
+  assert.equal(Object.hasOwn(result.messages[1], "raw"), false)
+  assert.deepEqual([...result.messages[2].raw], [...raw9])
+  assert.match(socket.writes[3], /FETCH 1:\* \(UID FLAGS RFC822\.SIZE\)/)
+  assert.match(socket.writes[4], /UID FETCH 11,9 \(UID BODY\.PEEK\[\]\)/)
+  assert.match(socket.writes[0], /LOGIN "a\\"b@example\.test" "p\\\\w"/)
+  assert.equal(socket.closed, true)
+})
+
+test("fetchInbox uses a bounded header fetch for a large new message", async () => {
+  const header = enc.encode("Subject: large\r\nFrom: sender@example.test\r\n\r\n")
+  const response = join(enc.encode(
+    "* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 88] valid\r\n* 1 EXISTS\r\nA3 OK selected\r\n" +
+    "* 1 FETCH (UID 42 FLAGS () RFC822.SIZE 1048577)\r\nA4 OK metadata\r\n" +
+    `* 1 FETCH (BODY[HEADER]<0> {${header.length}}\r\n`), header, enc.encode(" UID 42 )\r\nA5 OK headers\r\n"))
+  const socket = fakeSocket(response)
+  const adapter = createImapAdapter(async () => socket)
+  const result = await adapter.fetchInbox(account)
+  assert.equal(result.messages[0].uid, 42)
+  assert.deepEqual([...result.messages[0].raw], [...header])
+  assert.match(socket.writes[4], /BODY\.PEEK\[HEADER\]<0\.65536>/)
+})
+
+test("fetchInbox switches to headers when new bodies exceed the batch budget", async () => {
+  const body = new Uint8Array(900_000).fill(65)
+  const parts = [enc.encode("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n* OK [UIDVALIDITY 99] valid\r\n* 6 EXISTS\r\nA3 OK selected\r\n")]
+  for (let sequence = 1; sequence <= 6; sequence++) parts.push(enc.encode(`* ${sequence} FETCH (UID ${100 + sequence} FLAGS () RFC822.SIZE 900000)\r\n`))
+  parts.push(enc.encode("A4 OK metadata\r\n"))
+  for (const [tag, ids] of [["A5", [106, 105, 104, 103]], ["A6", [102]]]) {
+    for (const uid of ids) parts.push(enc.encode(`* ${uid - 100} FETCH (BODY[] {${body.length}}\r\n`), body, enc.encode(` UID ${uid} FLAGS () )\r\n`))
+    parts.push(enc.encode(`${tag} OK bodies\r\n`))
+  }
+  const header = enc.encode("Subject: capped\r\n\r\n")
+  parts.push(enc.encode(`* 1 FETCH (BODY[HEADER]<0> {${header.length}}\r\n`), header, enc.encode(" UID 101 )\r\nA7 OK header\r\n"))
+  const socket = fakeSocket(join(...parts), 8192)
+  const adapter = createImapAdapter(async () => socket)
+  const result = await adapter.fetchInbox(account)
+  assert.equal(result.messages.length, 6)
+  assert.equal(result.messages.slice(0, 5).every(message => message.raw.length === body.length), true)
+  assert.deepEqual([...result.messages[5].raw], [...header])
+  assert.match(socket.writes[6], /BODY\.PEEK\[HEADER\]<0\.65536>/)
+})
+
+test("verifyImap closes the socket and sanitizes connection errors", async () => {
+  const adapter = createImapAdapter(async () => { throw new Error("secret host detail") })
+  await assert.rejects(adapter.verifyImap(account), error => error.message === "IMAP request failed")
+})
+
+test("updateFlags uses UID STORE and the Gmail Archive name when listed", async () => {
+  const socket = fakeSocket("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1 MOVE\r\nA2 OK cap\r\n* OK [UIDVALIDITY 77] valid\r\n* 9 EXISTS\r\nA3 OK selected\r\nA4 OK stored\r\nA5 OK stored\r\n* LIST (\\HasNoChildren) \"/\" \"[Gmail]/All Mail\"\r\nA6 OK listed\r\nA7 OK moved\r\n")
+  const adapter = createImapAdapter(async () => socket)
+  await adapter.updateFlags(account, "77", 9, { unseen: true, starred: true, archive: true })
+  assert.match(socket.writes[3], /UID STORE 9 \+FLAGS\.SILENT \(\\Flagged\)/)
+  assert.match(socket.writes[4], /UID STORE 9 -FLAGS\.SILENT \(\\Seen\)/)
+  assert.match(socket.writes[5], /LIST "" "\*"/)
+  assert.match(socket.writes[6], /UID MOVE 9 "\[Gmail\]\/All Mail"/)
+  assert.equal(socket.closed, true)
+})
+
+test("messages outside the latest window stay until the provider removes them", async () => {
+  const socket = fakeSocket("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 7] valid\r\n* 3 EXISTS\r\nA3 OK selected\r\n" +
+    "* 3 FETCH (UID 8 FLAGS () RFC822.SIZE 50)\r\nA4 OK metadata\r\n" +
+    "* 1 FETCH (UID 2 FLAGS (\\Seen))\r\nA5 OK old flags\r\n")
+  const adapter = createImapAdapter(async () => socket)
+  const { messages } = await adapter.fetchInbox(account, 1, [8, 2, 1].map(uid => ({ uid, validity: "7" })))
+  assert.deepEqual(messages.map(m => m.uid), [8, 2])
+  assert.equal(messages[1].unseen, false)
+  assert.match(socket.writes[4], /UID FETCH 2,1 \(UID FLAGS\)/)
+})

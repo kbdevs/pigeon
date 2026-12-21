@@ -88,9 +88,8 @@ function renderMessage(
 
   // Privacy / remote image / tracker notice
   let privacyEl: HTMLElement | null = null
-  if (blockedImages > 0 || trackersRemoved > 0 || h.images_guarded) {
+  if (blockedImages > 0 || trackersRemoved > 0) {
     const bits: string[] = []
-    if (blockedImages > 0 || h.images_guarded) bits.push("The sender may see when you open this.")
     if (blockedImages === 1) bits.push("1 remote picture blocked")
     else if (blockedImages > 1) bits.push(`${blockedImages} remote pictures blocked`)
     if (trackersRemoved === 1) bits.push("1 tracker removed")
@@ -100,9 +99,6 @@ function renderMessage(
       "div",
       { class: "privacy-bar" },
       el("span", { class: "privacy-bar-text" }, icon("shield", 14), el("span", null, bits.join(" · "))),
-      blockedImages > 0
-        ? el("span", { class: "privacy-bar-note" }, "Open in desktop app to load remote images.")
-        : null,
     )
   }
 

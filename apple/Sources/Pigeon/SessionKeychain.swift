@@ -22,7 +22,7 @@ struct SessionKeychain {
         try clear()
         var query = baseQuery(origin: origin)
         query[kSecValueData as String] = Data(cookie.utf8)
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else { throw KeychainError.write(status) }
     }

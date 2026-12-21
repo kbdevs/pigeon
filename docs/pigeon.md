@@ -1,54 +1,51 @@
-# Run Pigeon
+# Pigeon
 
-## First sign-in
+## Sign in and add an account
 
-If you have a private setup link from the host, open it on your laptop or phone and go to step 2. Otherwise start on the host Mac.
+1. Open [Pigeon](https://pigeon.karstenpalmer.com) or the Apple app. Select **Sign in with passkey**. Use the same synced passkey on all devices.
+2. Select **Add account** in the empty inbox. For another account, use Settings on the web or the person with a plus sign in the app.
+3. Enter the mailbox address and select Google, iCloud, Yahoo, Fastmail, AOL or Zoho. For Google Workspace, choose Google.
+4. Use your provider’s link to create an app password. Enter it in Pigeon and select **Add** or **Add account**. Your provider must permit IMAP and SMTP access. Each address needs its own setup.
 
-1. Open Pigeon on the host Mac. Select **Create first passkey**. You can also open **Pigeon Passkey.command** in `~/Library/Application Support/Pigeon` from Finder.
-2. Select **Create your passkey** within ten minutes. Save it in iCloud Keychain or a password manager that syncs to your other devices. Confirm the system prompt. If you cancel, reopen the launcher for a fresh link.
-3. Select **Sign in with passkey** on each device. You can use a nearby phone with your passkey if the browser offers that option. The native apps open the system browser to verify the passkey. Return to Pigeon when prompted.
+One person owns the mailbox. Each signed-in device can read and send mail from all connected accounts. Sign out on a device to end its session. Pigeon allows 32 sessions, each for up to 12 hours.
 
-Only the host Mac can issue the first registration link. Open it on the device where you want to save your passkey. The setup link is private and works once. Registration itself grants no session. Pigeon has no password or recovery code. Keep your synced passkey available. Once you register it, the Mac cannot add a replacement through this launcher.
+Your passkey provider and browser must support the WebAuthn PRF extension. This extension produces a secret for this passkey and website. Keep the original passkey in a password manager that syncs it. Pigeon has no password or key reset. A replacement passkey cannot decrypt existing mail. If native sign-in is unavailable on iOS 18 or later, select **Use your passkey in the browser**.
 
-## Connect a mailbox
+## Keyboard controls
 
-1. Select **Add Account** in Pigeon on the host Mac. You can also open **Pigeon Accounts.command** in Finder. The mail service pauses while the Crypt window is open.
-2. Sign in to your provider and save the login in the Mac Keychain. If you use IMAP, configure outgoing mail before you close the setup window. SMTP uses implicit TLS on port 465 and verified STARTTLS on 587. Some providers require an app password or a registered OAuth client.
-3. Quit Crypt with Command-Q. The mail service starts again. Keep the Mac awake and signed in. After a restart, sign in to macOS and unlock the Keychain.
-4. For an installed web app, use **Add to Dock** in Safari or **Install Pigeon** in a browser that supports web apps.
+| Action | Mac app | Web |
+| --- | --- | --- |
+| Find a command or mailbox | ⌘K | ⌘K or Ctrl+K |
+| Pick a command | ↑ or ↓, then Return | ↑ or ↓, then Return |
+| Close the menu | Esc | Esc |
+| Compose | ⌘N | C |
+| Add account | ⇧⌘A | ⇧⌘A or Ctrl+Shift+A |
+| Inbox, Starred, Drafts | ⌘1, ⌘2, ⌘3 | ⌘K, then the mailbox name |
+| Refresh | ⌘R | ⌘K, then Check mail |
 
-Pigeon serves one person. Each device sees every account in this profile. Signing out of one device leaves the other sessions active. The Worker keeps up to 32 sessions for 30 days each. The web app uses a secure, HTTP-only cookie. The native apps keep their session in the device Keychain. They refresh when you return to the app and once a minute while you read mail. They show plain text and do not load external images.
+On the web, use J and K to move, Return to open, R to reply, A to reply to all, F to forward, S to star, U to change read status and E to archive. Letter shortcuts are off while you type. Press ⌘Enter or Ctrl+Enter to send a draft.
 
-Your email passwords and provider tokens stay on the host. Use the Pigeon account launcher to keep its Keychain entries separate from those of Crypt. The Worker handles mail in transit over HTTPS. A Durable Object stores the passkey public key, credential details, short-lived challenges and session digests. Your passkey private key stays with your passkey provider. The Worker sends requests through a private Cloudflare Tunnel. The engine listens on the Mac at `127.0.0.1:49789`. Do not create a public route to this port.
+## What syncs
 
-## Install on a new Mac
+The Worker checks mail when a signed-in client requests the mailbox directory. Open clients refresh about once a minute. Automatic checks cover up to three accounts at a time, starting with the oldest check. **Check mail** requests all accounts. No Mac service or private tunnel is required.
 
-Use an Apple silicon Mac with Xcode, Node.js, Bun 1.5, XcodeGen and cloudflared. Sign in to Cloudflare with Wrangler and cloudflared. Use the same account for both.
+The first sync reads the newest 40 messages in each inbox. Later syncs retain cached messages while the provider still has them in the inbox. A sync can miss messages if more than 40 arrive between checks. Pigeon does not import the full folder history. Search covers the cached sender, subject and preview. Messages over 1 MiB or beyond the 5 MiB download budget for a check show headers only. Open these in the provider’s mail app. Pigeon stores drafts in its own database. Sending uses the provider’s SMTP server.
 
-1. Build the engine and install the dependencies.
+## Encryption
 
-   ```bash
-   bash scripts/install-toolchain.sh && ./scripts/build --release && (cd web && bun install --frozen-lockfile && bun run build) && (cd cloudflare && bun install --frozen-lockfile && bun run test)
-   ```
+- The passkey private key stays with your passkey provider. After user verification, the app hashes the PRF result with SHA-256 and sends the derived key over HTTPS with the signed WebAuthn response. The Worker verifies the signature, origin, challenge and user verification.
+- The Worker uses AES-256-GCM with a fresh random nonce and the record type and ID as authenticated data. It encrypts provider app passwords, mailbox addresses, message metadata, bodies, attachments and drafts. The database can still show record types, random IDs, sizes, revision counts, public passkey data and session expiry times.
+- A device gets a random session token. The database holds its digest and an encrypted copy of the mailbox key. To unwrap that key the Worker needs both the device token and a Worker secret. The web client uses a secure HTTP-only cookie. Apple apps keep the token in the local Keychain. Protect signed-in devices.
+- Pigeon uses HTTPS to Cloudflare, TLS for IMAP on port 993 and TLS for SMTP on port 465 or mandatory STARTTLS on port 587. Clients can negotiate hybrid X25519MLKEM768 on the Cloudflare connection. Support depends on the client and provider.
+- The Worker decrypts mail and credentials in memory to sync and send. Your provider also processes mail. Pigeon cannot guarantee end-to-end encryption, post-quantum protection on every connection or encryption of copies outside Pigeon.
 
-2. Create a dedicated tunnel with `cloudflared tunnel create pigeon-mail`. Save its UUID. Set the environment variables `TUNNEL_UUID` and `CLOUDFLARE_ACCOUNT_ID` to your values.
-3. Install the service and create a Workers VPC service. The installer generates two separate keys on the first run. It keeps the existing keys and profile on later runs.
+## Deploy a new instance
 
-   ```bash
-   scripts/pigeon-host install "$TUNNEL_UUID" && (cd cloudflare && bunx wrangler vpc service create pigeon-engine --type http --tunnel-id "$TUNNEL_UUID" --ipv4 127.0.0.1 --http-port 49789)
-   ```
+1. Install Node.js, npm and Bun. Install dependencies in the web and cloudflare directories from their lockfiles. Sign in to Wrangler and set CLOUDFLARE_ACCOUNT_ID for the account that owns your domain.
+2. Choose your own Worker name and domain in [the Worker configuration](../cloudflare/wrangler.json). Keep RP_ID and the custom domain identical. Update the domain in the Apple app and [enrollment helper](../scripts/pigeon-enroll). Update the Apple team and bundle ID in the Worker’s association response and [XcodeGen project](../apple/project.yml).
+3. Run [the deploy script](../scripts/pigeon-deploy). It builds the web assets and deploys the Worker. Until you set the secrets, the service rejects sign-in.
+4. In Cloudflare, add two encrypted Worker secrets named MAIL_KEY and ENROLLMENT_KEY. Generate a separate random 32-byte value for each. Encode each as 43 base64url characters without padding. Never commit the secrets. Keep MAIL_KEY stable across deployments. Rotating it ends existing sessions.
+5. Run [the enrollment helper](../scripts/pigeon-enroll) on a device with a browser. Enter ENROLLMENT_KEY at its hidden prompt. Select **Create your passkey** within ten minutes. The Worker blocks further enrollment after registration. You can remove ENROLLMENT_KEY after setup.
+6. Run the test script in [the Worker package](../cloudflare/package.json). Tests use simulated providers and a synthetic passkey. They never send mail.
 
-4. Copy `cloudflare/wrangler.json` to `cloudflare/wrangler.local.json`. Set `vpc_services[0].service_id` to the new VPC service ID. Choose a unique Worker name in your account. For a different domain, update the custom domain and RP_ID together, plus the origin in the Apple sources and the Mac launcher. Use a domain on your Cloudflare account. A passkey is bound to its original domain.
-5. Run `scripts/pigeon-deploy`. This builds the web app, sends both keys to Worker secrets and prints the server URL. The native apps use the same fixed HTTPS address.
-6. Check `scripts/pigeon-host status`. Both agents must be running. Open the Worker URL and follow the first sign-in steps above.
-
-## Manage access
-
-- The host uses `enrollment.key` only to request the first short-lived registration link. It cannot read mail or issue sessions. The Worker refuses new links after the first registration.
-- The service key in `engine.key` is only for the Worker and the mail engine. If it changes, reinstall the host with the same tunnel UUID and deploy again.
-- Each key must contain 32 random bytes encoded as 43 base64url characters with no padding. Keep both files private with mode `600` in `~/Library/Application Support/Pigeon`. Never commit keys or tunnel credentials.
-- Use `scripts/pigeon-host stop` and `scripts/pigeon-host start` to control both agents. The `uninstall` command removes the agents and binaries. It keeps mail, keys and logs. Remove the Worker, VPC service and tunnel separately if you retire the host.
-
-## Build the native apps
-
-Run `xcodegen generate --spec apple/project.yml` and open `apple/Pigeon.xcodeproj` in Xcode. Use the **Pigeon-macOS** scheme for the desktop client and **Pigeon-iOS** for iPhone and iPad. Choose a signing team and bundle ID for your own builds. For TestFlight, archive the iOS scheme and upload it to the matching App Store Connect record. The iOS app contains the Swift client and its icons. The mail engine runs on the Mac.
+For Apple builds, generate the project with XcodeGen from [project.yml](../apple/project.yml). Select Pigeon-macOS or Pigeon-iOS. Enable Associated Domains for the iOS App ID. Check that the webcredentials entry on the website matches the signed application identifier. Archive Pigeon-iOS to upload it to the matching App Store Connect app.

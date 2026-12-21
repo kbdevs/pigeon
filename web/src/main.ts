@@ -8,6 +8,7 @@ import {
   AuthError,
   CommandFault,
   type SocketHandle,
+  addAccount as postAccount,
   authenticationOptions,
   cmd,
   connectSocket,
@@ -17,10 +18,11 @@ import {
   setUnauthorizedHandler,
   verifyAuthentication,
   verifyRegistration,
+  vaultProof,
 } from "./api"
-import { startAuthentication, startRegistration } from "@simplewebauthn/browser"
+import { startAuthentication, startRegistration, type PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser"
 import { clear, el } from "./dom"
-import { formatFault, isAccountGoogle, isStaleFault } from "./format"
+import { formatFault, isAccountGoogle, isAccountPigeon, isStaleFault } from "./format"
 import { parseRecipientInput } from "./sanitize"
 import { getSkin, isUiKind } from "./skins"
 import { unreadSummary } from "./skins/shared"
@@ -48,7 +50,7 @@ import { renderFolders } from "./views/folders"
 import { draftCursorId, isDraftsScope, threadCursorId } from "./views/list"
 import { renderLogin } from "./views/login"
 import { renderPalette, renderPaletteList } from "./views/palette"
-import { renderSettings } from "./views/settings"
+import { clearAccountForm, renderSettings } from "./views/settings"
 
 const PAGE_LIMIT = 40
 
@@ -245,17 +247,8 @@ function render(preserveScroll: boolean | { list?: boolean; reader?: boolean } =
 }
 
 function updateTitle(): void {
-  if (state.screen === "reader" && state.reader?.page?.title) {
-    document.title = `${state.reader.page.title} — Pigeon`
-  } else if (state.screen === "compose") {
-    document.title = state.compose?.subject ? `${state.compose.subject} — Pigeon` : "New message — Pigeon"
-  } else if (state.scope === "@inboxes" && state.view) {
-    const activeTab = state.view.tabs.find((t) => t.id === (state.tab ?? state.view?.active_tab))
-    const unread = activeTab ? activeTab.unread : state.view.count.unread
-    document.title = unread > 0 ? `(${unread}) Pigeon` : "Pigeon"
-  } else {
-    document.title = "Pigeon"
-  }
+  // Keep private subjects and account details out of the browser history.
+  document.title = state.screen === "compose" ? "New message — Pigeon" : "Pigeon"
 }
 
 function renderOverlay(): void {
@@ -429,6 +422,7 @@ function enterLogin(error = ""): void {
   state.reader = null
   state.compose = null
   state.palette = { kind: "closed" }
+  clearAccountForm()
   state.settingsOpen = false
   state.foldersOpen = false
   state.loginError = error
@@ -990,8 +984,13 @@ const actions: Actions = {
     try {
       const native = authRoute?.kind === "native" && authRoute.valid ? authRoute.value : undefined
       const options = await authenticationOptions(native)
+      options.extensions = {
+        ...options.extensions,
+        prf: { eval: { first: new TextEncoder().encode("Pigeon mail vault v1") } },
+      } as PublicKeyCredentialRequestOptionsJSON["extensions"]
       const response = await startAuthentication({ optionsJSON: options })
-      const result = await verifyAuthentication(response)
+      const vault = await vaultProof(response)
+      const result = await verifyAuthentication(response, vault)
       if (native) {
         if (!result.code || !/^[A-Za-z0-9_-]{43}$/.test(result.code)) throw new Error("Pigeon did not return a sign-in code.")
         state.nativeCallback = `pigeon-mail://auth?code=${encodeURIComponent(result.code)}`
@@ -1025,7 +1024,7 @@ const actions: Actions = {
       render()
     } catch (err) {
       state.loginBusy = false
-      state.loginError = authErrorMessage(err, "Passkey setup failed.") + " Reopen Pigeon Passkey on your Mac to try again."
+      state.loginError = authErrorMessage(err, "Passkey setup failed.") + " Open your passkey setup link and try again."
       render()
     }
   },
@@ -1037,6 +1036,16 @@ const actions: Actions = {
     } catch {
       showToast("You’re still signed in. Check your connection and try again.", "bad", 6000)
     }
+  },
+
+  async addAccount(provider, address, password) {
+    await postAccount({ provider, address, password })
+    await Promise.allSettled([loadDirectory(), loadView(), loadDraftRows()])
+  },
+
+  openAddAccount() {
+    actions.openSettings()
+    window.setTimeout(() => document.querySelector<HTMLInputElement>("#account-form input")?.focus(), 0)
   },
 
   openScope(scope: string, tab: string | null = null) {
@@ -1081,6 +1090,7 @@ const actions: Actions = {
     state.foldersOpen = !state.foldersOpen
     if (state.foldersOpen) {
       state.palette = { kind: "closed" }
+      clearAccountForm()
       state.settingsOpen = false
     }
     renderOverlay()
@@ -1101,6 +1111,7 @@ const actions: Actions = {
 
   closeSettings() {
     if (!state.settingsOpen) return
+    clearAccountForm()
     state.settingsOpen = false
     renderOverlay()
   },
@@ -1109,6 +1120,7 @@ const actions: Actions = {
     state.palette = mode
     state.paletteQuery = ""
     state.paletteIndex = 0
+    clearAccountForm()
     state.settingsOpen = false
     state.foldersOpen = false
     renderOverlay()
@@ -1205,9 +1217,11 @@ const actions: Actions = {
     updateBandOnly()
     try {
       await cmd({ CheckNow: null })
-      await loadDirectory()
+      const directory = await loadDirectory()
       await loadView({ quiet: true, preserveScroll: true })
-      showToast("Mail checked")
+      if (!directory) return
+      if (directory.accounts.some(account => account.trouble)) showToast("Some accounts couldn’t sync. Check Settings.", "warn")
+      else showToast("Mail checked")
     } catch (err) {
       handleError(err, "Couldn't check mail.")
     } finally {
@@ -1591,10 +1605,12 @@ const actions: Actions = {
 
   openAliases(account?: string) {
     if (account) {
+      const entry = state.dir?.accounts.find((item) => item.info.id === account)
+      if (!entry || isAccountPigeon(entry.info.kind)) return
       actions.openPalette({ kind: "aliases", account })
       return
     }
-    const eligible = (state.dir?.accounts ?? []).filter((a) => !isAccountGoogle(a.info.kind))
+    const eligible = (state.dir?.accounts ?? []).filter((a) => !isAccountGoogle(a.info.kind) && !isAccountPigeon(a.info.kind))
     if (eligible.length === 0) {
       showToast("No accounts support custom sender aliases.", "warn")
       actions.closePalette()
@@ -1664,6 +1680,12 @@ window.addEventListener("keydown", (ev) => {
   const key = ev.key
 
   // Global chords
+  if (mod && ev.shiftKey && !ev.altKey && key.toLowerCase() === "a" && state.screen !== "compose" &&
+      !state.settingsOpen && state.palette.kind === "closed" && !isTypingTarget(ev.target)) {
+    ev.preventDefault()
+    actions.openAddAccount()
+    return
+  }
   if (mod && !ev.altKey && !ev.shiftKey && key.toLowerCase() === "k") {
     ev.preventDefault()
     if (state.palette.kind === "closed") actions.openPalette({ kind: "commands" })
@@ -1683,7 +1705,8 @@ window.addEventListener("keydown", (ev) => {
     }
     return
   }
-  if (mod && !ev.altKey && !ev.shiftKey && key === "Enter" && state.screen === "compose" && state.compose) {
+  if (mod && !ev.altKey && !ev.shiftKey && key === "Enter" && state.screen === "compose" && state.compose &&
+      state.palette.kind === "closed" && !state.settingsOpen && !state.foldersOpen) {
     ev.preventDefault()
     const acct = state.dir?.accounts.find((a) => a.info.id === state.compose!.draft.account)
     if (!acct || acct.rights.can_send) void actions.sendCompose()
@@ -1881,7 +1904,7 @@ async function bootstrapAuthenticated(knownInfo = state.info): Promise<void> {
       return
     }
   } catch (err) {
-    enterLogin(err instanceof Error ? err.message : "Couldn't reach server.")
+    enterLogin(err instanceof AuthError ? "" : err instanceof Error ? err.message : "Couldn't reach server.")
     return
   }
 
@@ -1927,7 +1950,7 @@ async function init(): Promise<void> {
     }
     await bootstrapAuthenticated(info)
   } catch (err) {
-    enterLogin(err instanceof Error ? err.message : "Couldn't reach Pigeon server.")
+    enterLogin(err instanceof AuthError ? "" : err instanceof Error ? err.message : "Couldn't reach Pigeon server.")
   }
 }
 

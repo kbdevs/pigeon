@@ -1,4 +1,6 @@
 import Foundation
+import AuthenticationServices
+import CryptoKit
 import Observation
 
 enum AppScreen: Equatable {
@@ -58,7 +60,6 @@ final class MailModel {
     private var endpoint: ServerEndpoint?
     private var client: MailClient?
     private let keychain = SessionKeychain()
-    private let passkeyAuthenticator = PasskeyAuthenticator()
     private var didStart = false
     private var viewGeneration = 0
     private var viewEpoch = 0
@@ -79,7 +80,6 @@ final class MailModel {
             let configured = try ServerEndpoint(serverAddress)
             endpoint = configured
             serverAddress = configured.origin
-            client = MailClient(endpoint: configured)
             let savedCookie = try keychain.load(origin: configured.origin)
             client = MailClient(endpoint: configured, cookie: savedCookie)
             guard savedCookie != nil else {
@@ -94,19 +94,92 @@ final class MailModel {
     }
 
     func signInWithPasskey() async {
-        guard let client else { return }
+        guard let client, !isLoading else { return }
         isLoading = true
         errorMessage = ""
+        defer { isLoading = false }
         do {
-            let result = try await passkeyAuthenticator.authenticate()
+            let authenticator = PasskeyAuthenticator(window: try PasskeyAuthenticator.activeWindow())
+            let result = try await authenticator.authenticate()
             try await client.exchange(code: result.code, verifier: result.verifier)
             serverInfo = try await client.fetchInfo()
             screen = .mail
             try await loadSnapshot()
+        } catch is CancellationError {
+            return
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            return
         } catch {
             handle(error)
         }
-        isLoading = false
+    }
+
+    #if os(iOS)
+    @available(iOS 18.0, *)
+    func signInWithNativePasskey() async {
+        guard let client, !isLoading else { return }
+        isLoading = true
+        errorMessage = ""
+        defer { isLoading = false }
+        do {
+            let options = try await client.authenticationOptions()
+            guard let challenge = Data(base64URL: options.challenge) else {
+                throw MailClientError.invalidResponse
+            }
+            let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(
+                relyingPartyIdentifier: "pigeon.karstenpalmer.com"
+            )
+            let request = provider.createCredentialAssertionRequest(challenge: challenge)
+            request.userVerificationPreference = .required
+            request.prf = .inputValues(.saltInput1(Data("Pigeon mail vault v1".utf8)))
+
+            let authenticator = PlatformPasskey(window: try PasskeyAuthenticator.activeWindow())
+            let authorization = try await authenticator.perform(request)
+            guard let assertion = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion,
+                  let first = assertion.prf?.first else {
+                throw MailClientError.missingVaultPRF
+            }
+            let prfBytes = first.withUnsafeBytes { Data($0) }
+            guard prfBytes.count == 32 else { throw MailClientError.missingVaultPRF }
+            let vault = Data(SHA256.hash(data: prfBytes)).base64URL
+            let response: [String: Any] = [
+                "id": assertion.credentialID.base64URL,
+                "rawId": assertion.credentialID.base64URL,
+                "response": [
+                    "authenticatorData": assertion.rawAuthenticatorData.base64URL,
+                    "clientDataJSON": assertion.rawClientDataJSON.base64URL,
+                    "signature": assertion.signature.base64URL,
+                    "userHandle": assertion.userID.isEmpty ? NSNull() : assertion.userID.base64URL as Any,
+                ],
+                "type": "public-key",
+                "clientExtensionResults": [String: Any](),
+            ]
+            try await client.verifyAuthentication(response: response, vault: vault)
+            serverInfo = try await client.fetchInfo()
+            screen = .mail
+            try await loadSnapshot()
+        } catch is CancellationError {
+            return
+        } catch let error as ASAuthorizationError where error.code == .canceled {
+            return
+        } catch is ASAuthorizationError {
+            errorMessage = "This device couldn’t open your passkey. Try again or use the browser."
+        } catch {
+            handle(error)
+        }
+    }
+
+    #endif
+
+    func addAccount(provider: String, address: String, password: String) async throws {
+        guard let client else { throw MailClientError.unauthorized }
+        do {
+            try await client.addAccount(provider: provider, address: address, password: password)
+        } catch {
+            _ = handleUnauthorized(error)
+            throw error
+        }
+        await refresh()
     }
 
     func signOut() async {
@@ -204,7 +277,7 @@ final class MailModel {
         guard let client else { return }
         let account = requestedAccount ?? defaultDraftAccount
         guard let account else {
-            errorMessage = "No account can save drafts. Open Pigeon Accounts on your Mac to add one."
+            errorMessage = "No account can save drafts. Add an account to continue."
             return
         }
         do {
@@ -262,7 +335,7 @@ final class MailModel {
     func sendCompose() async {
         guard let client, let compose, !compose.isSending else { return }
         guard accounts.first(where: { $0.info?.id == compose.data.account })?.rights?.canSend == true else {
-            compose.error = "Set up sending for this account in Pigeon Accounts on your Mac."
+            compose.error = "Set up sending for this account, then try again."
             return
         }
         guard !RecipientList.parse(compose.to).isEmpty else {

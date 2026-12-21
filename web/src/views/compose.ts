@@ -1,6 +1,6 @@
 import type { Actions } from "../actions"
 import { el, enterSymbol, keycaps, modSymbol, shiftSymbol } from "../dom"
-import { isAccountGoogle } from "../format"
+import { isAccountGoogle, isAccountPigeon } from "../format"
 import { icon } from "../icons"
 import type { AppState } from "../types"
 
@@ -8,8 +8,8 @@ export function canPickFrom(state: AppState, accountId: string, currentFrom: str
   const acct = state.dir?.accounts.find((a) => a.info.id === accountId)
   if (!acct) return false
   const verified = acct.identities.filter((i) => i.verified)
-  const hasAliases = !isAccountGoogle(acct.info.kind)
-  if (verified.length > 1 || acct.sender_aliases.length > 0 || hasAliases) return true
+  const hasAliases = !isAccountGoogle(acct.info.kind) && !isAccountPigeon(acct.info.kind)
+  if (verified.length > 1 || (!isAccountPigeon(acct.info.kind) && acct.sender_aliases.length > 0) || hasAliases) return true
   return verified.length > 0 && verified[0].address.toLowerCase() !== currentFrom.toLowerCase()
 }
 

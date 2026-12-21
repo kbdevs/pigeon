@@ -1,6 +1,6 @@
 import type { Actions } from "../actions"
 import { el, keycaps } from "../dom"
-import { isAccountGoogle } from "../format"
+import { isAccountGoogle, isAccountPigeon } from "../format"
 import { icon } from "../icons"
 import { UI_SKINS } from "../skins"
 import {
@@ -9,6 +9,13 @@ import {
   isDefaultPrefs,
 } from "../theme"
 import type { AppState } from "../types"
+
+const emptyForm = { provider: "", address: "", password: "", error: "", busy: false, providerPicked: false }
+
+const accountFormState = { ...emptyForm }
+export function clearAccountForm(): void {
+  Object.assign(accountFormState, emptyForm)
+}
 
 function segmented<T extends string | number>(
   options: Array<{ id: T; name: string }>,
@@ -40,13 +47,146 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
 
   const accounts = state.dir?.accounts ?? []
   const accountsSection = el("div", null)
+  const providers = [
+    ["gmail", "Google"],
+    ["icloud", "iCloud"],
+    ["yahoo", "Yahoo"],
+    ["fastmail", "Fastmail"],
+    ["aol", "AOL"],
+    ["zoho", "Zoho"],
+  ] as const
+  const provider = el(
+    "select",
+    { class: "account-form-control", name: "provider", required: true, "aria-label": "Email provider" },
+    el("option", { value: "" }, "Choose a provider"),
+    ...providers.map(([id, name]) => el("option", { value: id }, name)),
+  )
+  const address = el("input", {
+    class: "account-form-control",
+    name: "address",
+    type: "email",
+    autocomplete: "email",
+    inputmode: "email",
+    placeholder: "name@example.com",
+    required: true,
+    "aria-label": "Email address",
+  })
+  const password = el("input", {
+    class: "account-form-control",
+    name: "password",
+    type: "password",
+    autocomplete: "new-password",
+    required: true,
+    "aria-label": "App password",
+  })
+  const error = el("p", { class: "account-form-error", role: "alert", hidden: true })
+  const submit = el("button", { class: "key-btn is-primary", type: "submit" }, "Add account")
+  const providerForAddress = (value: string): string | null => {
+    const domain = value.trim().toLowerCase().split("@").pop() ?? ""
+    if (["gmail.com", "googlemail.com"].includes(domain)) return "gmail"
+    if (["icloud.com", "me.com", "mac.com"].includes(domain)) return "icloud"
+    if (["yahoo.com", "ymail.com", "rocketmail.com"].includes(domain) || /^yahoo\.[a-z.]+$/.test(domain)) return "yahoo"
+    if (domain === "fastmail.com" || domain.endsWith(".fastmail.com")) return "fastmail"
+    if (["aol.com", "aim.com"].includes(domain)) return "aol"
+    if (domain === "zoho.com" || /^zoho\.[a-z.]+$/.test(domain)) return "zoho"
+    return null
+  }
+  const providerHelp: Record<string, { label: string; href: string }> = {
+    gmail: { label: "Create a Google app password", href: "https://myaccount.google.com/apppasswords" },
+    icloud: { label: "Create an Apple app-specific password", href: "https://account.apple.com/account/manage" },
+    yahoo: { label: "Create a Yahoo app password", href: "https://help.yahoo.com/kb/SLN15241.html" },
+    fastmail: { label: "Create a Fastmail app password", href: "https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords" },
+    aol: { label: "Create an AOL app password", href: "https://help.aol.com/articles/Create-and-manage-app-password" },
+    zoho: { label: "Create a Zoho app password", href: "https://help.zoho.com/portal/en/kb/accounts/manage-your-zoho-account/security/articles/app-passwords" },
+  }
+  const help = el("a", { class: "account-form-note", target: "_blank", rel: "noopener noreferrer", hidden: true })
+  const updateProviderHelp = () => {
+    const item = providerHelp[provider.value]
+    help.hidden = !item
+    help.textContent = item?.label ?? ""
+    if (item) help.href = item.href
+    else help.removeAttribute("href")
+  }
+  provider.value = accountFormState.provider
+  address.value = accountFormState.address
+  password.value = accountFormState.password
+  updateProviderHelp()
+  provider.addEventListener("change", () => {
+    accountFormState.providerPicked = true
+    accountFormState.provider = provider.value
+    updateProviderHelp()
+  })
+  address.addEventListener("input", () => {
+    accountFormState.address = address.value
+    const known = providerForAddress(address.value)
+    if (known) {
+      provider.value = known
+      accountFormState.provider = known
+      accountFormState.providerPicked = false
+      updateProviderHelp()
+    } else if (!accountFormState.providerPicked) {
+      provider.value = ""
+      accountFormState.provider = ""
+      updateProviderHelp()
+    }
+  })
+  password.addEventListener("input", () => { accountFormState.password = password.value })
+  error.textContent = accountFormState.error
+  error.hidden = !accountFormState.error
+  submit.disabled = accountFormState.busy
+  submit.textContent = accountFormState.busy ? "Adding account…" : "Add account"
+  const accountForm = el(
+    "form",
+    {
+      class: "account-form",
+      id: "account-form",
+      onSubmit: async (ev: SubmitEvent) => {
+        ev.preventDefault()
+        if (accountFormState.busy || !accountForm.reportValidity()) return
+        accountFormState.provider = provider.value
+        accountFormState.address = address.value.trim()
+        accountFormState.password = password.value
+        accountFormState.busy = true
+        accountFormState.error = ""
+        submit.disabled = true
+        submit.textContent = "Adding account…"
+        error.hidden = true
+        try {
+          await actions.addAccount(provider.value as "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho", address.value.trim(), password.value)
+          clearAccountForm()
+          actions.closeSettings()
+        } catch (err) {
+          if (!(err instanceof Error && err.name === "AuthError")) {
+            accountFormState.error = err instanceof Error ? err.message : "Pigeon couldn’t add this account. Check the details and try again."
+            error.textContent = accountFormState.error
+            error.hidden = false
+          }
+        } finally {
+          accountFormState.busy = false
+          submit.disabled = false
+          submit.textContent = "Add account"
+        }
+      },
+    },
+    el("label", { class: "account-form-field" }, el("span", null, "Provider"), provider),
+    el("label", { class: "account-form-field" }, el("span", null, "Email"), address),
+    el("label", { class: "account-form-field" }, el("span", null, "App password"), password),
+    el("p", { class: "account-form-note" }, "For Google Workspace, choose Google. Pigeon uses your passkey to encrypt your app password on Cloudflare."),
+    help,
+    error,
+    submit,
+  )
+  accountsSection.appendChild(el("div", { class: "settings-divider" }))
+  accountsSection.appendChild(el("div", { class: "settings-section" }, "Add account"))
+  accountsSection.appendChild(accountForm)
   if (accounts.length > 0) {
     accountsSection.appendChild(el("div", { class: "settings-divider" }))
-    accountsSection.appendChild(el("div", { class: "settings-section" }, "Accounts"))
+    accountsSection.appendChild(el("div", { class: "settings-section" }, "Connected accounts"))
     for (const acct of accounts) {
-      const nonGoogle = !isAccountGoogle(acct.info.kind)
-      const canChooseDefault = acct.identities.filter((i) => i.verified).length > 1 || acct.sender_aliases.length > 0
-      const aliasCount = acct.sender_aliases.length
+      const nonGoogle = !isAccountGoogle(acct.info.kind) && !isAccountPigeon(acct.info.kind)
+      const aliasesSupported = !isAccountPigeon(acct.info.kind)
+      const canChooseDefault = acct.identities.filter((i) => i.verified).length > 1 || (aliasesSupported && acct.sender_aliases.length > 0)
+      const aliasCount = aliasesSupported ? acct.sender_aliases.length : 0
       accountsSection.appendChild(
         el(
           "div",
@@ -55,11 +195,13 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
             "div",
             { class: "account-info" },
             el("div", { class: "account-name" }, acct.info.name || acct.info.address),
-            el(
-              "div",
-              { class: "account-addr" },
-              acct.info.address + (acct.trouble ? ` · ${acct.trouble}` : ""),
-            ),
+            acct.info.name === acct.info.address
+              ? (acct.trouble ? el("div", { class: "account-addr" }, acct.trouble) : null)
+              : el(
+                  "div",
+                  { class: "account-addr" },
+                  acct.info.address + (acct.trouble ? ` · ${acct.trouble}` : ""),
+                ),
           ),
           el(
             "div",

@@ -291,9 +291,12 @@ export function renderList(
             "p",
             { class: "empty-sub" },
             noAccounts
-              ? "Select Add Account in Pigeon on the host Mac. The account will appear on all your devices."
+              ? "Connect an email account to start reading and sending mail."
               : "Nothing here right now.",
           ),
+          noAccounts
+            ? el("button", { class: "key-btn is-primary", type: "button", onClick: () => actions.openAddAccount() }, "Add account")
+            : null,
         ),
       )
     } else {

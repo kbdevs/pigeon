@@ -1,6 +1,6 @@
 import type { Actions } from "../actions"
 import { el, enterSymbol, keycaps, modSymbol } from "../dom"
-import { isAccountGoogle } from "../format"
+import { isAccountGoogle, isAccountPigeon } from "../format"
 import { UI_SKINS } from "../skins"
 import {
   fuzzyScore,
@@ -77,10 +77,10 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
     const editing = mode.kind === "fromDraft"
     const acct = state.dir?.accounts.find((a) => a.info.id === mode.account)
     const verified = (acct?.identities ?? []).filter((i) => i.verified)
-    const aliases = (acct?.sender_aliases ?? []).map((a) => a.pattern)
+    const aliases = acct && !isAccountPigeon(acct.info.kind) ? acct.sender_aliases.map((a) => a.pattern) : []
     const currentFrom = editing ? (state.compose?.from ?? "") : ""
     const hasAliases = aliases.length > 0
-    const nonGoogle = acct ? !isAccountGoogle(acct.info.kind) : false
+    const nonGoogle = acct ? !isAccountGoogle(acct.info.kind) && !isAccountPigeon(acct.info.kind) : false
 
     const raw: Array<{ score: number; item: PaletteItem }> = []
 
@@ -193,7 +193,7 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
   }
 
   if (mode.kind === "aliasAccount") {
-    const accounts = (state.dir?.accounts ?? []).filter((a) => !isAccountGoogle(a.info.kind))
+    const accounts = (state.dir?.accounts ?? []).filter((a) => !isAccountGoogle(a.info.kind) && !isAccountPigeon(a.info.kind))
     const raw: Array<{ score: number; item: PaletteItem }> = []
     for (const a of accounts) {
       const sc = fuzzyScore(q, `${a.info.name} ${a.info.address}`)
@@ -219,7 +219,14 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
 
   if (mode.kind === "aliases") {
     const acct = state.dir?.accounts.find((a) => a.info.id === mode.account)
-    const aliases = (acct?.sender_aliases ?? []).map((a) => a.pattern)
+    if (acct && isAccountPigeon(acct.info.kind)) {
+      return {
+        placeholder: "Sender aliases unavailable",
+        empty: "Sender aliases are not available for this account.",
+        items: [],
+      }
+    }
+    const aliases = acct && !isAccountPigeon(acct.info.kind) ? acct.sender_aliases.map((a) => a.pattern) : []
     const items: PaletteItem[] = []
     const norm = q ? normalizeSenderAlias(q) : null
     if (norm && !aliases.some((p) => p.toLowerCase() === norm)) {
@@ -253,8 +260,9 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
 
   // Default: global command palette
   const target = activeThreadTarget(state)
-  const hasAccounts = (state.dir?.accounts.length ?? 0) > 0
-  const hasAliasAccount = (state.dir?.accounts ?? []).some((a) => !isAccountGoogle(a.info.kind))
+  const accounts = state.dir?.accounts ?? []
+  const hasAccounts = accounts.length > 0
+  const hasAliasAccount = (state.dir?.accounts ?? []).some((a) => !isAccountGoogle(a.info.kind) && !isAccountPigeon(a.info.kind))
   const commands: PaletteItem[] = []
 
   if (hasAccounts) {
@@ -263,6 +271,25 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
       keys: ["C"],
       keywords: "compose write email",
       run: () => actions.startDraft("New"),
+    })
+  }
+
+  commands.push({
+    title: "Add account",
+    keys: [modSymbol(), "⇧", "A"],
+    keywords: "connect sign in mailbox email",
+    run: () => actions.openAddAccount(),
+  })
+
+  for (const account of accounts) {
+    const inbox = state.dir?.boxes.find((box) => box.account === account.info.id && box.role === "inbox")
+    if (!inbox) continue
+    const name = account.info.name || account.info.address
+    commands.push({
+      title: `${name} inbox`,
+      detail: name !== account.info.address ? account.info.address : undefined,
+      keywords: `inbox account ${name} ${account.info.address}`,
+      run: () => actions.openScope(inbox.id),
     })
   }
   if (target?.inReader && target.lastMsgId) {
@@ -286,7 +313,7 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
         run: () => actions.startDraft("Forward", target.key.account, target.lastMsgId),
       },
     )
-  } else if (hasAccounts) {
+  } else if (target) {
     commands.push(
       {
         title: "Reply",
@@ -341,8 +368,10 @@ export function buildPaletteItems(state: AppState, actions: Actions): {
   commands.push(
     { title: "Inbox", keywords: "important mail home", run: () => actions.openScope("@inboxes", null) },
     { title: "Starred", keywords: "flagged favorites", run: () => actions.openScope("@starred") },
-    { title: "Sent", keywords: "outbox", run: () => actions.openScope("@sent") },
     { title: "Drafts", keywords: "saved unsent", run: () => actions.openScope("@drafts") },
+  )
+  if (accounts.some(a => !isAccountPigeon(a.info.kind))) commands.push(
+    { title: "Sent", keywords: "outbox", run: () => actions.openScope("@sent") },
     { title: "Archive", keywords: "done all mail", run: () => actions.openScope(archiveScopeId(state)) },
     { title: "Trash", keywords: "deleted bin", run: () => actions.openScope("@trash") },
     { title: "All Mail", keywords: "everything live", run: () => actions.openScope("@live") },
@@ -474,6 +503,7 @@ export function renderPalette(state: AppState, actions: Actions): HTMLElement {
         }
       } else if (ev.key === "Escape") {
         ev.preventDefault()
+        ev.stopPropagation()
         actions.closePalette()
       }
     },

@@ -29,8 +29,11 @@ export async function fetchInfo(): Promise<ServerInfo | null> {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
   })
-  if (res.status === 401) return null
-  if (res.status === 503) throw new Error("The Mac running Pigeon is offline. Try again when it’s back online.")
+  if (res.status === 401) {
+    onUnauthorized?.()
+    throw new AuthError()
+  }
+  if (res.status === 503) throw new Error("Pigeon is offline. Try again when it’s back online.")
   if (!res.ok) throw new Error(`Server returned ${res.status}`)
   const info = (await res.json()) as ServerInfo
   if (info.protocol !== 1) throw new Error("This server needs a different version of Pigeon.")
@@ -57,12 +60,13 @@ export function authenticationOptions(native?: string): Promise<PublicKeyCredent
   return authPost("/auth/options", native ? { native } : {})
 }
 
-export function verifyAuthentication(response: AuthenticationResponseJSON): Promise<{ code?: string }> {
-  return authPost("/auth/verify", { response })
+export function verifyAuthentication(response: AuthenticationResponseJSON, vault: string): Promise<{ code?: string }> {
+  return authPost("/auth/verify", { response, vault })
 }
 
-export function registrationOptions(ticket: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
-  return authPost("/auth/register/options", { ticket })
+export async function registrationOptions(ticket: string): Promise<PublicKeyCredentialCreationOptionsJSON> {
+  const options = await authPost<PublicKeyCredentialCreationOptionsJSON>("/auth/register/options", { ticket })
+  return { ...options, extensions: { ...options.extensions, prf: {} } as PublicKeyCredentialCreationOptionsJSON["extensions"] }
 }
 
 export function verifyRegistration(response: RegistrationResponseJSON): Promise<void> {
@@ -72,6 +76,49 @@ export function verifyRegistration(response: RegistrationResponseJSON): Promise<
 export async function logout(): Promise<void> {
   const res = await fetch("/auth/logout", { method: "POST", credentials: "same-origin" })
   if (!res.ok && res.status !== 401) throw new Error("Couldn’t sign out.")
+}
+
+export async function vaultProof(response: AuthenticationResponseJSON): Promise<string> {
+  const extensions = response.clientExtensionResults as typeof response.clientExtensionResults & {
+    prf?: { results?: { first?: ArrayBuffer } }
+  }
+  const first = extensions.prf?.results?.first
+  if (!(first instanceof ArrayBuffer) || first.byteLength !== 32) {
+    throw new Error("This device couldn’t unlock your mail. Use the same passkey in a browser and password manager that support WebAuthn PRF.")
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", first))
+  let binary = ""
+  for (const byte of digest) binary += String.fromCharCode(byte)
+  delete extensions.prf
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+export async function addAccount(account: {
+  provider: "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho"
+  address: string
+  password: string
+}): Promise<void> {
+  let res: Response
+  try {
+    res = await fetch("/api/accounts", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(account),
+    })
+  } catch {
+    throw new Error("Couldn’t reach Pigeon. Check your connection and try again.")
+  }
+  const result = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
+  if (res.status === 401) {
+    onUnauthorized?.()
+    throw new AuthError()
+  }
+  if (!res.ok || result?.ok !== true) {
+    throw new Error(
+      typeof result?.error === "string" ? result.error : "Pigeon couldn’t add this account. Check the details and try again.",
+    )
+  }
 }
 
 export async function cmd<T = unknown>(command: unknown, key?: string): Promise<T> {

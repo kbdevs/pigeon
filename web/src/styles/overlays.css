@@ -279,6 +279,52 @@
   border-top: 1px solid var(--hair);
 }
 
+.account-form {
+  display: grid;
+  gap: 12px;
+  max-width: 420px;
+}
+
+.account-form-field {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: calc(13px * var(--scale));
+}
+
+.account-form-control {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 11px;
+  border: 1px solid var(--float-edge);
+  border-radius: var(--r-key);
+  background: var(--well-sheet);
+  color: var(--text);
+  font-size: max(16px, calc(14px * var(--scale)));
+}
+
+.account-form-note {
+  margin: 0;
+  color: var(--faint);
+  font-size: calc(12.5px * var(--scale));
+  line-height: 1.5;
+}
+
+.account-form-error {
+  margin: 0;
+  color: var(--text);
+  font-size: calc(13px * var(--scale));
+}
+
+.account-form-error[hidden] {
+  display: none;
+}
+
+.account-form > .key-btn {
+  justify-self: start;
+  min-height: 40px;
+}
+
 .account-card:first-of-type {
   border-top: none;
 }

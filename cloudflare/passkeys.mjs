@@ -1,3 +1,4 @@
+import { open, seal, sessionKey } from "./vault.mjs"
 import {
   generateAuthenticationOptions, generateRegistrationOptions,
   verifyAuthenticationResponse, verifyRegistrationResponse,
@@ -22,6 +23,7 @@ export class Passkeys {
     this.sql = sql
     this.rpID = env.RP_ID
     this.enrollmentKey = env.ENROLLMENT_KEY
+    this.secret = env.MAIL_KEY
     sql.exec("CREATE TABLE IF NOT EXISTS owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT UNIQUE, public_key TEXT, counter INTEGER, handle TEXT)")
     sql.exec("CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, kind TEXT NOT NULL, expires INTEGER NOT NULL, binding TEXT)")
     sql.exec("CREATE INDEX IF NOT EXISTS pending_expiry ON pending(expires)")
@@ -48,17 +50,17 @@ export class Passkeys {
     if (path === "/auth/enroll-ticket" || path.startsWith("/auth/register/")) {
       if (owner) return error(409, "Pigeon already has a passkey. Sign in with it.")
       if (path === "/auth/enroll-ticket") {
-        // Only the hosting Mac may initiate setup. This endpoint cannot issue a mail session.
+        // Only the owner may initiate setup. This endpoint cannot issue a mail session.
         const supplied = request.headers.get("Authorization")?.match(/^Bearer ([\w-]{43})$/)?.[1]
         if (!validToken(supplied) || !validToken(this.enrollmentKey) ||
-            !crypto.subtle.timingSafeEqual(encode(supplied), encode(this.enrollmentKey))) return error(403, "Open Pigeon Passkey on your Mac.")
+            !crypto.subtle.timingSafeEqual(encode(supplied), encode(this.enrollmentKey))) return error(403, "Use your private setup link.")
         const ticket = randomToken()
         this.sql.exec("DELETE FROM pending WHERE kind IN ('ticket', 'register')")
         await this.issue("ticket", ticket, 600)
         return json({ ticket })
       }
       if (path === "/auth/register/options") {
-        if (!await this.consume("ticket", body.ticket)) return error(403, "Open Pigeon Passkey on your Mac to start setup again.")
+        if (!await this.consume("ticket", body.ticket)) return error(403, "Open a new setup link and try again.")
         const options = await generateRegistrationOptions({
           rpName: "Pigeon", rpID, userName: "Pigeon", userDisplayName: "Pigeon",
           timeout: 120000, attestationType: "none",
@@ -70,7 +72,7 @@ export class Passkeys {
     }
 
     if (path === "/auth/options") {
-      if (!owner) return error(409, "Open Pigeon Passkey on your Mac to create the first passkey.")
+      if (!owner) return error(409, "Open your private setup link to create the first passkey.")
       if (body.native !== undefined && !validToken(body.native)) return error(400, "Invalid app request.")
       const options = await generateAuthenticationOptions({ rpID, timeout: 120000, userVerification: "required" })
       await this.issue("login", options.challenge, 120, body.native)
@@ -79,8 +81,10 @@ export class Passkeys {
     if (path === "/auth/exchange") {
       if (!validToken(body.verifier)) return invalid()
       const grant = await this.consume("code", body.code)
-      if (!grant || grant.binding !== await digest(body.verifier)) return invalid()
-      return createSession()
+      if (!grant) return invalid()
+      const key = await sessionKey(body.code, this.secret, "native")
+      const proof = await open(key, await digest(body.verifier), grant.binding).catch(() => null)
+      return proof ? createSession(proof) : invalid()
     }
 
     // Read only the challenge for the lookup. SimpleWebAuthn verifies the full response below.
@@ -120,10 +124,12 @@ export class Passkeys {
     } catch {
       return invalid()
     }
-    if (!checked.binding) return createSession()
+    if (!validToken(body.vault)) return error(403, "Sign in with a passkey that supports encrypted mail.")
+    if (!checked.binding) return createSession(body.vault)
     // Native sign-in requires a fresh assertion. Only the originating app has the PKCE verifier.
     const code = randomToken()
-    await this.issue("code", code, 60, checked.binding)
+    const key = await sessionKey(code, this.secret, "native")
+    await this.issue("code", code, 60, await seal(key, checked.binding, body.vault))
     return json({ code })
   }
 }

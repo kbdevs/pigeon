@@ -26,6 +26,7 @@ enum MailClientError: LocalizedError {
     case invalidResponse
     case missingSessionCookie
     case redirectRejected
+    case missingVaultPRF
     case httpStatus(Int)
     case serverFault(String)
 
@@ -36,7 +37,8 @@ enum MailClientError: LocalizedError {
         case .invalidResponse: "The server returned an invalid response."
         case .missingSessionCookie: "The server did not return a session cookie."
         case .redirectRejected: "The server redirected this request. Pigeon stopped it."
-        case .httpStatus(503): "The Mac running Pigeon is offline. Try again when it is online."
+        case .missingVaultPRF: "This passkey can’t unlock the mail vault. Use a passkey with PRF support, then try again."
+        case .httpStatus(503): "Pigeon is offline. Check the server and try again."
         case let .httpStatus(status): "The server returned HTTP \(status)."
         case let .serverFault(message): message
         }
@@ -86,6 +88,47 @@ final class MailClient {
         }
         try keychain.save(sessionCookie, origin: endpoint.origin)
         cookie = sessionCookie
+    }
+
+    func authenticationOptions() async throws -> AuthenticationOptions {
+        let body = try JSONSerialization.data(withJSONObject: [:])
+        let data = try await request(path: "/auth/options", method: "POST", body: body)
+        return try decode(AuthenticationOptions.self, from: data)
+    }
+
+    func verifyAuthentication(response: [String: Any], vault: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["response": response, "vault": vault])
+        let (data, result) = try await send(path: "/auth/verify", method: "POST", body: body, includeCookie: false)
+        guard result.statusCode == 200 else {
+            if result.statusCode == 401 { throw MailClientError.unauthorized }
+            if (300..<400).contains(result.statusCode) { throw MailClientError.redirectRejected }
+            throw Self.serverError(from: data, status: result.statusCode)
+        }
+        guard let sessionCookie = Self.sessionCookie(from: result, for: endpoint.url) else {
+            throw MailClientError.missingSessionCookie
+        }
+        try keychain.save(sessionCookie, origin: endpoint.origin)
+        cookie = sessionCookie
+    }
+
+    func addAccount(provider: String, address: String, password: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "provider": provider,
+            "address": address,
+            "password": password,
+        ])
+        let (data, response) = try await send(path: "/api/accounts", method: "POST", body: body, includeCookie: true)
+        guard response.statusCode == 200 else {
+            if response.statusCode == 401 {
+                clearSession()
+                throw MailClientError.unauthorized
+            }
+            if (300..<400).contains(response.statusCode) { throw MailClientError.redirectRejected }
+            throw Self.serverError(from: data, status: response.statusCode)
+        }
+        guard let result = try? JSONDecoder().decode(AccountCreationResponse.self, from: data), result.ok else {
+            throw MailClientError.invalidResponse
+        }
     }
 
     func logout() async throws -> Bool {
@@ -167,6 +210,14 @@ final class MailClient {
             .map { "\($0.name)=\($0.value)" }
     }
 
+    private static func serverError(from data: Data, status: Int) -> MailClientError {
+        if let payload = try? JSONDecoder().decode(ServerErrorResponse.self, from: data),
+           let message = payload.error?.nonEmpty {
+            return .serverFault(message)
+        }
+        return .httpStatus(status)
+    }
+
     private static func describe(_ fault: Any) -> String {
         if let message = fault as? String {
             switch message {
@@ -181,6 +232,33 @@ final class MailClient {
             if let message = dictionary["message"] as? String { return message }
         }
         return "The server could not complete that request."
+    }
+}
+
+struct AuthenticationOptions: Decodable {
+    let challenge: String
+}
+
+private struct AccountCreationResponse: Decodable {
+    let ok: Bool
+}
+
+private struct ServerErrorResponse: Decodable {
+    let error: String?
+}
+
+extension Data {
+    var base64URL: String {
+        base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    init?(base64URL value: String) {
+        let base64 = value.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let padded = base64 + String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        self.init(base64Encoded: padded)
     }
 }
 

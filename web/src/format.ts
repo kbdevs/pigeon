@@ -11,7 +11,8 @@ function shiftedParts(ms: number, clock: ViewClock | null): {
   hour: number
   minute: number
 } {
-  if (clock) {
+  // The Worker runs on UTC. Display its timestamps in the device’s time zone.
+  if (clock && clock.zone !== "UTC") {
     const d = new Date(ms + clock.offset_s * 1000)
     return {
       year: d.getUTCFullYear(),
@@ -158,4 +159,8 @@ export function isStaleFault(fault: unknown): boolean {
 export function isAccountGoogle(kind: string): boolean {
   const k = kind.toLowerCase()
   return k === "google" || k === "gmail"
+}
+
+export function isAccountPigeon(kind: string): boolean {
+  return kind.toLowerCase() === "pigeon"
 }

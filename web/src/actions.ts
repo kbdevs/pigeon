@@ -15,6 +15,8 @@ export interface Actions {
   login: () => Promise<void>
   enroll: () => Promise<void>
   logout: () => Promise<void>
+  addAccount: (provider: "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho", address: string, password: string) => Promise<void>
+  openAddAccount: () => void
   // Navigation
   openScope: (scope: string, tab?: string | null) => void
   selectTab: (tabId: string) => void

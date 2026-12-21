@@ -3,19 +3,6 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../cloudflare"
 : "${CLOUDFLARE_ACCOUNT_ID:?Select the Cloudflare account first}"
-[ -f wrangler.local.json ] || { echo 'Set your VPC service ID in cloudflare/wrangler.local.json first.' >&2; exit 1; }
 (cd ../web && npm run typecheck && npm run build)
 
-# Send both secrets with the deployment. No key goes on the command line.
-keys=$(mktemp -d "${TMPDIR:-/tmp}/pigeon.XXXXXX")
-trap 'rm -f "$keys/secrets.json"; rmdir "$keys"' EXIT
-node --input-type=module - "$keys/secrets.json" <<'JS'
-import { readFileSync, writeFileSync } from "node:fs"
-const read = name => readFileSync(process.env.HOME + "/Library/Application Support/Pigeon/" + name + ".key", "utf8").trim()
-const ENROLLMENT_KEY = read("enrollment"), ENGINE_KEY = read("engine")
-if (ENROLLMENT_KEY === ENGINE_KEY || ![ENROLLMENT_KEY, ENGINE_KEY].every(key => /^[A-Za-z0-9_-]{43}$/.test(key))) {
-  throw new Error("Set two different 43-character base64url keys for Pigeon")
-}
-writeFileSync(process.argv[2], JSON.stringify({ ENROLLMENT_KEY, ENGINE_KEY }), { mode: 0o600 })
-JS
-./node_modules/.bin/wrangler deploy --config wrangler.local.json --secrets-file "$keys/secrets.json"
+./node_modules/.bin/wrangler deploy --config wrangler.json --keep-vars

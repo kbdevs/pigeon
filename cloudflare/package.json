@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test.mjs"
+    "test": "node --test test.mjs *.test.mjs"
   },
   "devDependencies": {
     "@levischuck/tiny-cbor": "0.2.2",
@@ -12,6 +12,7 @@
     "wrangler": "4.176.0"
   },
   "dependencies": {
-    "@simplewebauthn/server": "13"
+    "@simplewebauthn/server": "13",
+    "postal-mime": "4.2.1"
   }
 }
