@@ -46,6 +46,41 @@ struct InboxInteractionTests {
         #expect(page.rows?.map(\.id) == ["two\u{1f}b"] && page.next == "1", "the next page starts after the rows that are left")
     }
 
+    @Test func unreadRowsComeOutOfAListThisDeviceAlreadyHas() throws {
+        var page = try view()
+        let read = #"{"rows":[{"Thread":{"key":{"account":"one","id":"b"},"facts":{"unread":false}}}],"next":"80"}"#
+        page.appendPage(try JSONDecoder().decode(ViewData.self, from: Data(read.utf8)))
+        let unread = try #require(page.unreadRows())
+        #expect(unread.rows?.map(\.id) == ["one\u{1f}a"] && unread.next == nil, "an offset into the full list would skip mail here")
+        page.apply(.read(true), to: key, starredOnly: false)
+        #expect(page.unreadRows() == nil, "a later page can still hold unread mail")
+        page.next = nil
+        #expect(page.unreadRows()?.rows?.isEmpty == true)
+    }
+
+    @Test @MainActor func unreadFilterStaysOnInEveryInboxAndAfterARestart() async throws {
+        // A store of its own. The real one belongs to the app on this Mac, which has no button to turn this off.
+        let name = "unread-filter-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let model = MailModel(defaults: defaults)
+        #expect(!model.unreadOnly)
+        await model.toggleUnreadOnly()
+        await model.selectScope("one/inbox")
+        #expect(model.unreadOnly)
+
+        await model.selectScope("@starred")
+        #expect(!model.unreadOnly, "Starred opens in full")
+        await model.toggleUnreadOnly()
+        await model.toggleUnreadOnly()
+        #expect(MailModel(defaults: defaults).unreadOnly, "filtering Starred leaves the inboxes alone")
+        await model.selectScope("@inboxes")
+        #expect(model.unreadOnly)
+
+        await model.toggleUnreadOnly()
+        #expect(!MailModel(defaults: defaults).unreadOnly)
+    }
+
     @Test @MainActor func accountsAreInTheInboxUnlessTheServerSaysOtherwise() throws {
         let json = #"{"accounts":[{"info":{"id":"one"}},{"info":{"id":"two"},"in_inbox":false},{"info":{"id":"three"},"in_inbox":true}]}"#
         let accounts = try #require(JSONDecoder().decode(DirectoryData.self, from: Data(json.utf8)).accounts)

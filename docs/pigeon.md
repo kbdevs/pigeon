@@ -55,7 +55,7 @@ Pigeon asks the model to choose one category based on who sent the message and w
 
 After an update to the sorter, Pigeon looks again at everything in Primary and at mail from personal addresses such as Gmail or iCloud. It starts with the newest and keeps the old label until there is a new decision.
 
-Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
+Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. That choice applies to every inbox and stays on after you close the app, until you select it again. **Starred** always opens in full. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
 
 To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All Mail** until you sort it.
 

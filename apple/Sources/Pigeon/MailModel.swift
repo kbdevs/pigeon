@@ -77,6 +77,15 @@ extension ViewData {
         if next != nil { next = String(rows?.count ?? 0) }
     }
 
+    /// The unread mail in a list this device already has. Nil when only a later page could have some.
+    func unreadRows() -> ViewData? {
+        var unread = self
+        unread.rows?.removeAll { if case let .thread(row) = $0 { row.facts?.unread != true } else { false } }
+        if next != nil, unread.rows?.isEmpty != false { return nil }
+        unread.next = nil   // The offset counted rows that are gone.
+        return unread
+    }
+
     mutating func appendPage(_ page: ViewData) {
         var seen = Set((rows ?? []).map(\.id))
         rows = (rows ?? []) + (page.rows ?? []).filter { seen.insert($0.id).inserted }
@@ -235,7 +244,8 @@ final class ComposeDraft: Identifiable {
 @Observable
 @MainActor
 final class MailModel {
-    private var groups = UserDefaults.standard.dictionary(forKey: "mailboxGroups") as? [String: String] ?? [:]
+    private let defaults: UserDefaults
+    private var groups: [String: String]
 
     func group(for account: AccountEntry) -> MailboxGroup {
         groups[account.id].flatMap(MailboxGroup.init(rawValue:)) ?? MailboxGroup.suggested(for: account.address)
@@ -243,7 +253,7 @@ final class MailModel {
 
     func setGroup(_ group: MailboxGroup, for account: AccountEntry) {
         groups[account.id] = group.rawValue
-        UserDefaults.standard.set(groups, forKey: "mailboxGroups")
+        defaults.set(groups, forKey: "mailboxGroups")
     }
 
     /// Inbox choices the server has not confirmed yet. They win over what it last said.
@@ -323,7 +333,8 @@ final class MailModel {
     private(set) var notice: MailNotice?
     private(set) var scope = "@inboxes"
     private(set) var tab: String?
-    private(set) var unreadOnly = false
+    /// Every inbox shares this filter. It stays on until someone turns it off, also after a restart.
+    private(set) var unreadOnly: Bool
     /// A message that left the composer and can still come back, on its way out or into the bin.
     private(set) var leaving: LeavingDraft?
     @ObservationIgnored private var leavingTimer: Task<Void, Never>?
@@ -348,7 +359,10 @@ final class MailModel {
     private var viewEpoch = 0
     private var revision = 0
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        groups = defaults.dictionary(forKey: "mailboxGroups") as? [String: String] ?? [:]
+        unreadOnly = defaults.bool(forKey: "unreadOnly")
         serverAddress = ServerEndpoint.defaultOrigin
     }
 
@@ -621,7 +635,7 @@ final class MailModel {
         inboxChoices = [:]
         inboxSaves = 0
         lastInboxSave = nil
-        unreadOnly = false
+        unreadOnly = defaults.bool(forKey: "unreadOnly")
         serverInfo = nil
         directory = nil
         searchText = ""
@@ -663,9 +677,10 @@ final class MailModel {
         guard newScope != scope else { return }
         remember()
         scope = newScope
-        unreadOnly = false
+        // Starred opens in full. Most of it is read, and the filter would hide it.
+        unreadOnly = isInboxScope && defaults.bool(forKey: "unreadOnly")
         // Every inbox opens on Primary. Show what this device already has while the rest loads.
-        mailboxData = views["\(newScope)|primary|false"] ?? views["\(newScope)||false"]
+        mailboxData = cached("primary") ?? cached(nil)
         tab = mailboxData?.activeTab
         await loadView()
         if isDraftsScope { await loadDraftRows() }
@@ -684,22 +699,32 @@ final class MailModel {
     func toggleUnreadOnly() async {
         remember()
         unreadOnly.toggle()
+        if isInboxScope { defaults.set(unreadOnly, forKey: "unreadOnly") }
+        // The full list on screen is newer than any unread list from the last time this was on.
+        if unreadOnly { views = views.filter { !$0.key.hasSuffix("|true") } }
         showCached()
         await loadView()
+        await loadOtherTabs()
     }
 
-    private var viewKey: String { "\(scope)|\(tab ?? "")|\(unreadOnly)" }
+    private func viewKey(_ tab: String?, unread: Bool) -> String { "\(scope)|\(tab ?? "")|\(unread)" }
 
     private func remember() {
-        guard let mailboxData, !unreadOnly else { return }
-        views[viewKey] = mailboxData
+        if mailboxData?.rows != nil { views[viewKey(tab, unread: unreadOnly)] = mailboxData }
+    }
+
+    /// What this device already has for a tab. Mail read since then has left the unread list,
+    /// and a full list knows some of the unread mail too.
+    private func cached(_ tab: String?) -> ViewData? {
+        let full = views[viewKey(tab, unread: false)]
+        return unreadOnly ? (views[viewKey(tab, unread: true)] ?? full)?.unreadRows() : full
     }
 
     // A tab opens on what this device already has. A new tab keeps the counts and starts empty.
     private func showCached() {
-        if var cached = views[viewKey] {
-            cached.tabs = mailboxData?.tabs ?? cached.tabs
-            mailboxData = cached
+        if var known = cached(tab) {
+            known.tabs = mailboxData?.tabs ?? known.tabs
+            mailboxData = known
         } else {
             mailboxData?.rows = nil
             mailboxData?.next = nil
@@ -1084,6 +1109,9 @@ final class MailModel {
         }
     }
 
+    /// Inboxes have categories and share the unread filter.
+    var isInboxScope: Bool { scope != "@starred" && !isDraftsScope }
+
     var isDraftsScope: Bool {
         scope == "@drafts" || directory?.boxes?.contains(where: { $0.id == scope && $0.role == "drafts" }) == true
     }
@@ -1212,12 +1240,12 @@ final class MailModel {
     /// Filters should open without a wait, so fetch the first page of each one early.
     private func loadOtherTabs() async {
         guard let client else { return }
-        let generation = viewGeneration, scope = scope
-        for other in (mailboxData?.tabs ?? []).map(\.id) where other != tab && views["\(scope)|\(other)|false"] == nil {
-            let command = viewCommand(scope: scope, tab: other, unread: false, after: nil)
+        let generation = viewGeneration, unread = unreadOnly
+        for other in (mailboxData?.tabs ?? []).map(\.id) where other != tab && views[viewKey(other, unread: unread)] == nil {
+            let command = viewCommand(scope: scope, tab: other, unread: unread, after: nil)
             guard let page = try? await client.command(command, as: ViewResponse.self).view,
                   self.client === client, generation == viewGeneration else { return }
-            views["\(scope)|\(other)|false"] = page
+            views[viewKey(other, unread: unread)] = page
         }
     }
 

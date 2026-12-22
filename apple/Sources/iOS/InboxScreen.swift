@@ -11,16 +11,15 @@ struct InboxScreen: View {
     @AppStorage("seenUnread") private var seenUnread = Data()
 
     private var tabs: [ViewTab] {
-        guard model.scope != "@starred", !model.isDraftsScope else { return [] }
+        guard model.isInboxScope else { return [] }
         if let tabs = model.viewData?.tabs, !tabs.isEmpty { return tabs }
         // The names never change, so the filters are on screen before the first answer.
         return ["Primary", "Transactions", "Updates", "Promotions", "All Mail"]
             .map { ViewTab(id: $0 == "All Mail" ? "all" : $0.lowercased(), name: $0, unread: nil) }
     }
     private var tab: String { model.tab ?? model.viewData?.activeTab ?? "primary" }
-    private var unread: Int {
-        tabs.first { $0.id == tab }?.unread ?? model.viewData?.count?.unread ?? 0
-    }
+    /// Nil until the first answer arrives.
+    private var unread: Int? { tabs.first { $0.id == tab }?.unread ?? model.viewData?.count?.unread }
 
     var body: some View {
         list
@@ -65,12 +64,12 @@ struct InboxScreen: View {
                     title
                     Spacer(minLength: 8)
                     if !compact { search }
-                    if unread > 0 || model.unreadOnly {
-                        Button("\(unread.formatted()) unread") { Task { await model.toggleUnreadOnly() } }
+                    if !model.showingSearch, model.unreadOnly || (unread ?? 0) > 0 {
+                        Button(unread.map { "\($0.formatted()) unread" } ?? "Unread") { Task { await model.toggleUnreadOnly() } }
                             .buttonStyle(QuietButtonStyle(on: model.unreadOnly))
                             .monospacedDigit()
                             .fixedSize()
-                            .accessibilityLabel("Show only unread, \(unread)")
+                            .accessibilityLabel("Show only unread" + (unread.map { ", \($0)" } ?? ""))
                             .accessibilityAddTraits(model.unreadOnly ? .isSelected : [])
                     }
                     more
@@ -243,17 +242,18 @@ struct InboxScreen: View {
     }
 
     @ViewBuilder private var emptyMailbox: some View {
-        if model.unreadOnly {
-            EmptyNest(title: "No unread mail") {
-                Button("Show everything") { Task { await model.toggleUnreadOnly() } }.buttonStyle(QuietButtonStyle())
-            }
-        } else if model.scope == "@inboxes", model.inboxAccounts.isEmpty {
+        let name = tab == "all" ? nil : tabs.first { $0.id == tab }?.name
+        if model.scope == "@inboxes", model.inboxAccounts.isEmpty {
             EmptyNest(title: "Every account is off", detail: "Turn one on in Settings to see its mail here.") {
                 Button("Open Settings") { sheet = .settings }.buttonStyle(QuietButtonStyle())
             }
+        } else if model.unreadOnly {
+            EmptyNest(title: name.map { "Nothing unread in \($0)" } ?? "No unread mail") {
+                Button("Show everything") { Task { await model.toggleUnreadOnly() } }.buttonStyle(QuietButtonStyle())
+            }
         } else if model.scope == "@starred" {
             EmptyNest(title: "No starred mail", detail: "Star a message to keep it here.")
-        } else if let name = tabs.first(where: { $0.id == tab })?.name, tab != "all" {
+        } else if let name {
             EmptyNest(title: "Nothing in \(name)", detail: "Mail that isn’t sorted yet is in All Mail.") {
                 Button("Show All Mail") { Task { await model.selectTab("all") } }.buttonStyle(QuietButtonStyle())
             }
