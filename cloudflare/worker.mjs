@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers"
 import { Passkeys, authPaths, digest, error, noStore, randomToken, validToken } from "./passkeys.mjs"
 
 import { MailStore } from "./mail.mjs"
+import { checkPrimary } from "./bulk.mjs"
 import { mailKey, open, seal, sessionKey } from "./vault.mjs"
 import { finishOutlook, startOutlook } from "./outlook.mjs"
 import { imageResponse, pixelPath, recordLoad, tracking } from "./tracking.mjs"
@@ -187,6 +188,8 @@ export class Inbox extends DurableObject {
           const synced = name === "Directory" && await mail.syncDue()
           const sorted = await mail.sortPending(valid)
           if (synced || sorted) this.refresh()
+          // The next round files what this finds. A failure here must not hold up anything else.
+          if (await checkPrimary(mail, valid).catch(() => false)) this.refresh()
           await run()
         })())
       }

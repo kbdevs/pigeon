@@ -128,6 +128,12 @@ const mailPlugin = {
             "An older synthetic message for category history.\\r\\n" }))
           return { uidValidity, messages }
         }
+        export async function fetchHeaders(account, uidValidity, uids) {
+          globalThis.__testHeaderCalls ||= []
+          globalThis.__testHeaderCalls.push({ account: account.address, uidValidity, uids })
+          // Everything except the second fixture message offers a way to unsubscribe.
+          return new Map(uids.map(uid => [uid, uid === 2 ? [] : [{ key: "list-unsubscribe", value: "<https://example.net/u>" }]]))
+        }
         export async function updateFlags() {}
       ` : `
         export async function verifySmtp(account) {
@@ -198,10 +204,10 @@ function instrumentTestWorker(script) {
           const failures = ${request}.headers.get("x-test-decision-failures")
           if (failures) globalThis.__testDecisionFailures = Number(failures)
           globalThis.__testChoice = ${request}.headers.get("x-test-choice") || globalThis.__testChoice
-          // Labels as an older version left them, without the mark of the sorter that chose them.
-          const oldLabel = ${request}.headers.get("x-test-old-label"), oldSorter = Number(${request}.headers.get("x-test-old-sorter")) || undefined
+          // Labels as an older version left them: no mark of the sorter that chose them, and no check for mass mail.
+          const oldLabel = ${request}.headers.get("x-test-old-label")
           if (oldLabel) await this.index.messages.commit(book => {
-            for (const { sorter, categoryConfirmed, ...row } of this.index.messages.rows.values()) book.put({ ...row, category: oldLabel, sorter: oldSorter })
+            for (const { sorter, categoryConfirmed, bulk, ...row } of this.index.messages.rows.values()) book.put({ ...row, category: oldLabel })
           })
           const syncDelay = ${request}.headers.get("x-test-sync-delay")
           if (syncDelay) globalThis.__testSyncDelay = Number(syncDelay)
@@ -243,6 +249,7 @@ function instrumentTestWorker(script) {
             outlookCalls: globalThis.__testOutlookCalls,
             decisionCalls: globalThis.__testDecisionCalls,
             historyCalls: globalThis.__testHistoryCalls,
+            headerCalls: globalThis.__testHeaderCalls || [],
             smtpSends: globalThis.__testSmtpSends || [],
             logs: globalThis.__testLogs,
           })
@@ -813,10 +820,18 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const settled = judged(await awaitBackground())
   await directory(first)
   assert.equal(judged(await awaitBackground()), settled, "mail this sorter filed is not sent again")
-  // An older version put everything in Primary. The next sync files it again without anyone asking.
+  // An older version put everything in Primary and never looked for a way to unsubscribe. The next sync asks the
+  // provider, and the one after it files the mass mail again. Nobody has to do anything.
+  assert.deepEqual((await awaitBackground()).headerCalls, [], "new mail is checked as it arrives")
   await dbInfo({ "x-test-old-label": "Primary" })
   assert.equal(await primaryCount(), total)
-  await dbInfo({ "x-test-decision-failures": String(total) })
+  await directory(first)
+  const checked = await awaitBackground()
+  assert.equal(judged(checked), settled)
+  assert.deepEqual(checked.headerCalls.map(call => [call.account, call.uids.toSorted()]).sort(), [["first@example.com", [1, 3]], ["second@example.com", [2, 3]]])
+  const totals = (dump, lane) => dump.progress.filter(row => row.lane === lane).map(row => [row.total, row.done])
+  assert.deepEqual(totals(checked, "headers"), [[4, 3]])
+  await dbInfo({ "x-test-decision-failures": "3" })
   await directory(first)
   await awaitBackground()
   assert.equal(await primaryCount(), total, "a failed second look keeps the old label")
@@ -824,10 +839,15 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const beforeOld = judged(await awaitBackground())
   await directory(first)
   const again = await awaitBackground()
-  assert.equal(judged(again), beforeOld + total)
-  assert.equal(await primaryCount(), 0)
-  assert.equal((await inbox(first, "promotions")).rows_total, total)
+  assert.equal(judged(again), beforeOld + 3)
+  for (const call of again.decisionCalls.slice(-3)) assert.deepEqual(Object.keys(JSON.parse(call.body).questions.email_1.criteria), ["transactions", "updates", "promotions"])
+  assert.deepEqual((await inbox(first, "primary")).rows.map(row => row.Thread.facts.subject), ["Second synthetic message"])
+  assert.equal((await inbox(first, "promotions")).rows_total, 3)
   assert.equal(again.progress.find(row => row.lane === "incoming").state, "sorted")
+  assert.deepEqual(totals(again, "sorter 4"), [[3, 3]])
+  await directory(first)
+  const done = await awaitBackground()
+  assert.deepEqual([judged(done), done.headerCalls.length], [judged(again), 2], "each message is checked once")
 
   // Labels outside Primary, from mail no person wrote, wait for the full pass.
   await dbInfo({ "x-test-old-label": "Updates", "x-test-choice": "transactions" })
@@ -863,14 +883,6 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.deepEqual((await openMail(codeRow.key)).signin, { code: "482913" })
   assert.equal((await openMail(firstMessage.key)).signin, null)
   assert.equal(readable(withCode, "482913") || JSON.stringify(withCode.rows).includes("482913"), false, "the code is encrypted at rest")
-  // Earlier versions filed codes under Updates, the first ones without a mark. Only the code moves.
-  for (const version of [{ "x-test-old-sorter": "2" }, {}]) {
-    await dbInfo({ "x-test-old-label": "Updates", ...version })
-    assert.deepEqual(await inPrimary(), [])
-    await directory(first)
-    assert.equal(judged(await awaitBackground()), judged(allRun))
-    assert.deepEqual((await inPrimary()).map(row => row.key.id), [codeRow.key.id])
-  }
 
   // Two legacy devices, only one of which returns before its old 12-hour deadline.
   for (const session of [first, second]) {

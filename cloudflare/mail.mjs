@@ -5,6 +5,7 @@ import { verifySmtp, sendSmtp } from "./smtp.mjs"
 import { validEmail } from "./address.mjs"
 import { senderIcon } from "./sender-icons.mjs"
 import { categoryView, classify, decisionFailure, oldPlaceholder, outdated, sorter } from "./categories.mjs"
+import { hasOptOut, isBulk } from "./bulk.mjs"
 import { codeOf, signInCode } from "./codes.mjs"
 import { refreshOutlook } from "./outlook.mjs"
 import { prepareTracking } from "./tracking.mjs"
@@ -93,12 +94,6 @@ async function restoreInlineImages(html, attachments, getFile) {
   return rewrite.transform(new Response(html)).text()
 }
 
-// Mass mail offers a way to unsubscribe. A group discussion does too, and people write in those.
-function isBulk(headers) {
-  const get = name => headers.find(header => header.key === name)?.value.trim() || ""
-  return !!get("list-unsubscribe") && !/^list$/i.test(get("precedence")) && !get("x-google-group-id")
-}
-
 // What the message says, for the list, and the sign-in code in it. Some plain text versions leave the code out.
 async function gist(subject, { text, html }, bulk) {
   const words = text || (html ? await visibleText(html) : "")
@@ -124,8 +119,7 @@ async function parseMessage(raw) {
   })
   const content = { from, to: addresses(mail.to), cc: addresses(mail.cc), replyTo: addresses(mail.replyTo), text, html, attachments,
     messageID: mail.messageId || null, clipped: text.length < (mail.text || "").length || originalHtml.length > 300000 }
-  return { content, files, subject: (mail.subject || "").slice(0, 998), date: Date.parse(mail.date) || Date.now(),
-    bulk: isBulk(mail.headers) }
+  return { content, files, subject: (mail.subject || "").slice(0, 998), date: Date.parse(mail.date) || Date.now(), headers: mail.headers }
 }
 
 // Only random entity IDs, record classes and a revision are indexed. Addresses,
@@ -154,6 +148,11 @@ export class MailStore {
   progress(lane, { state, total, done, failed, unavailable = 0, issue = null }) {
     this.sql.exec("INSERT OR REPLACE INTO sort_progress VALUES(?,?,?,?,?,?,?,?)",
       lane, state, total, done, failed, unavailable, issue, Date.now())
+  }
+  // Running totals of a second look at older mail, as counts only.
+  tally(lane, total, done) {
+    this.sql.exec("INSERT INTO sort_progress VALUES(?,'counting',?,?,0,0,NULL,?) ON CONFLICT(lane) DO UPDATE SET " +
+      "total=total+excluded.total, done=done+excluded.done, updated=excluded.updated", lane, total, done, Date.now())
   }
   bump() { this.sql.exec("UPDATE mailbox_revision SET value=value+1") }
   get revision() { return this.sql.exec("SELECT value FROM mailbox_revision").one().value }
@@ -267,11 +266,13 @@ export class MailStore {
   }
   async prepareMessage(row, msg, writes, summaryOnly = false) {
     const id = row.id
-    const { content, files, date, subject, bulk } = await parseMessage(msg.raw)
-    Object.assign(row, { date, subject, sender: content.from.name.slice(0, 200), address: content.from.address.slice(0, 320),
+    const { content, files, date, subject, headers } = await parseMessage(msg.raw)
+    const address = content.from.address.slice(0, 320), bulk = isBulk(headers)
+    Object.assign(row, { date, subject, sender: content.from.name.slice(0, 200), address,
       ...await gist(subject, content, bulk),
       attachment: !!content.attachments.length || !!msg.hasAttachments })
-    if (bulk) row.bulk = true
+    // A very large Outlook message comes without its headers. checkPrimary asks for those.
+    if (!headers.some(header => header.key === "x-pigeon-outlook-header-only")) row.bulk = bulk || hasOptOut(headers, { address, subject }, content)
     if (summaryOnly || msg.headerOnly) return
     if (msg.truncated) content.clipped = true
     for (const [part, data] of files) {
@@ -407,9 +408,13 @@ export class MailStore {
       for (let i = 0; i < groups.length && valid() && Date.now() < deadline; i += 6) {
         const decisions = (await Promise.all(groups.slice(i, i + 6).map(decide))).flat()
         let visible = false
+        const again = decisions.filter(({ row, category }) => category && row.category)
         const saved = decisions.length && await this.commit(book => {
           for (const decision of decisions) visible = apply(book, decision) || visible
-        }, () => { if (visible) this.bump() }, valid)
+        }, () => {
+          if (visible) this.bump()
+          if (again.length) this.tally("sorter " + sorter, again.length, again.filter(({ row, category }) => row.category !== category).length)
+        }, valid)
         changed ||= saved && visible
         done += decisions.length
         failed += decisions.filter(decision => !decision.category).length
@@ -511,7 +516,7 @@ export class MailStore {
         const current = book.get(row.id)
         if (!current || current.files.length) return false
         book.put({ ...current, snippet: updated.snippet, attachment: current.attachment || updated.attachment, files: updated.files,
-          ...(updated.code ? { code: updated.code } : {}) })
+          bulk: updated.bulk, ...(updated.code ? { code: updated.code } : {}) })
       }, () => {
         for (const write of writes) this.put(...write)
         this.bump()

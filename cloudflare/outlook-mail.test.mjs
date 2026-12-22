@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { fetchOutlookInbox, fetchOutlookByUIDs, fetchOutlookBody, listOutlookSince, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
+import { fetchOutlookInbox, fetchOutlookByUIDs, fetchOutlookBody, fetchOutlookHeaders, listOutlookSince, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
 
 const jsonResponse = body => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
 const inbox = { id: "inbox-id" }
@@ -48,6 +48,26 @@ test("fetch checks known messages outside the first page in Graph batches", asyn
   assert.equal(result.partial, undefined)
   assert.equal(calls.filter(call => call.url.endsWith("/$batch")).length, 1)
   assert.deepEqual(JSON.parse(calls.find(call => call.url.endsWith("/$batch")).init.body).requests.map(item => item.method), ["GET", "GET", "GET"])
+})
+
+test("headers come in batches of 20, and only a definite answer counts", async () => {
+  const sizes = []
+  const fetcher = async (url, init) => {
+    assert.match(String(url), /\/\$batch$/)
+    const { requests } = JSON.parse(init.body)
+    sizes.push(requests.length)
+    assert.match(requests[0].url, /^\/me\/messages\/id%2F\d+\?\$select=id,internetMessageHeaders$/)
+    assert.match(requests[0].headers.Prefer, /ImmutableId/)
+    return jsonResponse({ responses: requests.map(({ id, url }) => {
+      const n = Number(url.match(/%2F(\d+)/)[1])
+      return { id, status: n === 1 ? 404 : n === 2 ? 429 : 200, body: n === 3 ? {} : { internetMessageHeaders: [{ name: "Precedence", value: "list" }] } }
+    }) })
+  }
+  const found = await fetchOutlookHeaders("token", Array.from({ length: 21 }, (_, i) => "id/" + i), fetcher)
+  assert.deepEqual(sizes, [20, 1])
+  assert.equal(found.size, 20)
+  assert.deepEqual([found.get("id/0"), found.get("id/1"), found.get("id/2"), found.get("id/3")], [[{ key: "precedence", value: "list" }], [], undefined, []])
+  await assert.rejects(fetchOutlookHeaders("token", ["one"], async () => new Response(null, { status: 503 })), /Outlook request failed/)
 })
 
 test("fetch bounds old-ID checks and marks the result partial", async () => {

@@ -47,15 +47,17 @@ The combined inbox and each individual inbox open on **Primary**. A refresh keep
 | --- | --- |
 | **Primary** | Mail a person wrote to you, school or work mail about you, meeting invitations, requests for a reply and sign-in codes |
 | **Transactions** | Receipts, orders, deliveries, pickups, invoices, bookings, payments and refunds |
-| **Updates** | Security alerts, account changes, posted grades, build results, social activity, group announcements and informational newsletters |
-| **Promotions** | Sales, discounts, rewards, new products, abandoned carts and anything asking you to buy or come back |
+| **Updates** | Security alerts, account changes, posted grades, news about an application you sent, build results, social activity, group announcements and informational newsletters |
+| **Promotions** | Sales, discounts, rewards, new products, abandoned carts and anything asking you to buy, apply, visit or come back. College recruiting belongs here, even when a counselor signs it |
 | **All Mail** | Every synced message in the selected inbox, including unsorted mail |
 
-Pigeon asks the model to choose one category based on who sent the message and why. Mass mail can’t land in Primary. Pigeon recognizes it by the unsubscribe header and doesn’t offer the model that choice. Group discussions carry the same header, so for those the model decides. A receipt that includes a coupon still belongs in Transactions.
+Pigeon asks the model to choose one category based on who sent the message and why. Mass mail can’t land in Primary. Pigeon recognizes it by the [unsubscribe header or link](../cloudflare/bulk.mjs) and doesn’t offer the model that choice. Replies, forwards and group discussions can contain one too, so for those the model decides. A receipt that includes a coupon still belongs in Transactions.
 
 Sign-in codes skip the model. Pigeon finds them with [plain rules](../cloudflare/codes.mjs) and files the message in Primary, even when it carries an unsubscribe header. The code stays in the encrypted mail list.
 
-After an update to the sorter, Pigeon looks again at the labels that the update affects. It starts with the newest and keeps the old label until there is a new decision. The latest update only moves sign-in codes from the past week to Primary.
+Mail saved before December 21, 2026 was sorted without that check. For whatever is still in Primary, Pigeon asks the mail provider for the headers and then files the mass mail again. It reads headers only and doesn’t mark anything as read.
+
+After an update to the sorter, Pigeon looks again at the labels that the update affects. It starts with the newest and keeps the old label until there is a new decision. The latest update looks at college mail in Primary.
 
 Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. That choice applies to every inbox and stays on after you close the app, until you select it again. **Starred** always opens in full. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
 

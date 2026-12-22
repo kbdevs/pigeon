@@ -40,6 +40,18 @@ async function json(fetcher, token, path, init, allowMissing = false) {
   } catch { throw cleanError() }
 }
 
+// Up to 20 messages in one request. Each answer has its own status.
+async function getBatch(fetcher, token, ids, select) {
+  const requests = ids.map((id, index) => ({ id: String(index + 1), method: "GET",
+    url: `/me/messages/${encodeURIComponent(id)}?$select=${select}`, headers: { Prefer: 'IdType="ImmutableId"' } }))
+  const result = await json(fetcher, token, "/$batch", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requests }),
+  })
+  if (!Array.isArray(result?.responses)) throw cleanError()
+  const responses = new Map(result.responses.map(item => [item.id, item]))
+  return requests.map(({ id }) => responses.get(id))
+}
+
 function messageFlags(row) {
   if (!row || typeof row.id !== "string" || !row.id || typeof row.isRead !== "boolean") throw cleanError()
   return { uid: row.id, unseen: !row.isRead, starred: row.flag?.flagStatus === "flagged" }
@@ -198,6 +210,22 @@ export async function fetchOutlookByUIDs(accessToken, uids, fetcher = fetch) {
   return { uidValidity: "graph", messages }
 }
 
+// The headers of many messages at once. A message that is gone has none. One without an answer can be asked for again.
+export async function fetchOutlookHeaders(accessToken, uids, fetcher = fetch) {
+  const found = new Map()
+  for (let start = 0; start < uids.length; start += 20) {
+    const ids = uids.slice(start, start + 20)
+    const responses = await getBatch(fetcher, accessToken, ids, "id,internetMessageHeaders")
+    ids.forEach((id, i) => {
+      const { status, body } = responses[i] ?? {}
+      if (status !== 200 && status !== 404) return
+      const headers = status === 200 && Array.isArray(body?.internetMessageHeaders) ? body.internetMessageHeaders : []
+      found.set(id, headers.map(({ name, value }) => ({ key: String(name).toLowerCase(), value: String(value) })))
+    })
+  }
+  return found
+}
+
 export async function fetchOutlookInbox(accessToken, known = [], fetcher = fetch) {
   if (!Array.isArray(known) || typeof fetcher !== "function") throw cleanError()
   const folder = await json(fetcher, accessToken, "/me/mailFolders/inbox?$select=id")
@@ -230,17 +258,10 @@ export async function fetchOutlookInbox(accessToken, known = [], fetcher = fetch
   if (oldIds.length > MAX_OLD) partial = true
   for (let start = 0; start < Math.min(oldIds.length, MAX_OLD); start += 20) {
     const ids = oldIds.slice(start, start + 20)
-    const batch = ids.map((id, index) => ({ id: String(index + 1), method: "GET",
-      url: `/me/messages/${encodeURIComponent(id)}?$select=id,isRead,flag,parentFolderId`,
-      headers: { Prefer: 'IdType="ImmutableId"' } }))
     try {
-      const result = await json(fetcher, accessToken, "/$batch", {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requests: batch }),
-      })
-      if (!Array.isArray(result?.responses)) throw cleanError()
-      const responses = new Map(result.responses.map(item => [item.id, item]))
+      const responses = await getBatch(fetcher, accessToken, ids, "id,isRead,flag,parentFolderId")
       for (let i = 0; i < ids.length; i++) {
-        const response = responses.get(String(i + 1))
+        const response = responses[i]
         if (!response || !Number.isInteger(response.status)) { partial = true; continue }
         if (response.status === 404) continue
         if (response.status !== 200 || typeof response.body?.parentFolderId !== "string") { partial = true; continue }

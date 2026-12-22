@@ -421,6 +421,24 @@ async function fetchInboxByUIDsOnImap(imap, uidValidity, uids) {
   return { uidValidity: imap.uidValidity, messages }
 }
 
+// A long header continues on the next line, after a space.
+const headerList = bytes => ascii(bytes).replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/).filter(line => line.includes(":")).map(line => {
+  const at = line.indexOf(":")
+  return { key: line.slice(0, at).trim().toLowerCase(), value: line.slice(at + 1).trim() }
+})
+
+// The headers that tell mass mail apart, for many messages at once. A message that is gone has none.
+async function fetchHeadersOnImap(imap, uidValidity, uids) {
+  if (uidValidity !== imap.uidValidity || uids.some(uid => !Number.isSafeInteger(uid) || uid < 1)) throw cleanError()
+  const found = new Map(uids.map(uid => [uid, []]))
+  for (let i = 0; i < uids.length; i += 250) {
+    const rows = fetchEntries(await imap.command(`UID FETCH ${uids.slice(i, i + 250).join(",")} ` +
+      "(UID BODY.PEEK[HEADER.FIELDS (LIST-UNSUBSCRIBE PRECEDENCE X-GOOGLE-GROUP-ID IN-REPLY-TO)])"))
+    for (const row of rows) if (found.has(row.uid) && row.literal) found.set(row.uid, headerList(row.literal))
+  }
+  return found
+}
+
 // When a burst exceeds the window, find the oldest new sequence number.
 // UIDs can have gaps. A bounded binary search avoids downloading a whole folder.
 async function inboxWindow(imap, limit, cursor) {
@@ -464,6 +482,7 @@ export const createImapAdapter = connector => ({
   }),
   listInboxSince: (account, since) => create(account, connector, imap => listInboxSinceOnImap(imap, since)),
   fetchInboxByUIDs: (account, uidValidity, uids) => create(account, connector, imap => fetchInboxByUIDsOnImap(imap, uidValidity, uids)),
+  fetchHeaders: (account, uidValidity, uids) => create(account, connector, imap => fetchHeadersOnImap(imap, uidValidity, uids)),
   fetchImapBody: (account, uidValidity, uid) => create(account, connector, imap => fetchImapBodyOnImap(imap, uidValidity, uid)),
   updateFlags: (account, uidValidity, uid, changes) => create(account, connector, async imap => {
     if (uidValidity !== imap.uidValidity || !Number.isSafeInteger(uid) || uid < 1 || !changes || typeof changes !== "object") throw cleanError()
@@ -492,5 +511,6 @@ export const verifyImap = account => production.verifyImap(account)
 export const fetchInbox = (account, limit = 40, known = [], cursor) => production.fetchInbox(account, limit, known, cursor)
 export const listInboxSince = (account, since) => production.listInboxSince(account, since)
 export const fetchInboxByUIDs = (account, uidValidity, uids) => production.fetchInboxByUIDs(account, uidValidity, uids)
+export const fetchHeaders = (account, uidValidity, uids) => production.fetchHeaders(account, uidValidity, uids)
 export const fetchImapBody = (account, uidValidity, uid) => production.fetchImapBody(account, uidValidity, uid)
 export const updateFlags = (account, uidValidity, uid, changes) => production.updateFlags(account, uidValidity, uid, changes)

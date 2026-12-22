@@ -27,11 +27,13 @@ test("messages that share a request keep their own question, and mass mail canno
   const { state, questions } = decisionInput([
     { address: "friend@gmail.com", subject: "Lunch" },
     { address: "deals@shop.example.com", subject: "Alex, a personal note", bulk: true },
+    { address: "dana@college.edu", subject: "Alex, where do we stand?", bulk: false },
   ])
-  assert.deepEqual([state.email_1.subject, state.email_2.subject], ["Lunch", "Alex, a personal note"])
+  assert.deepEqual([state.email_1.subject, state.email_2.subject, state.email_3.subject], ["Lunch", "Alex, a personal note", "Alex, where do we stand?"])
   assert.match(questions.email_2.instructions, /^Sort email_2, and only email_2,/)
   assert.deepEqual(Object.keys(questions.email_1.criteria), ["primary", "transactions", "updates", "promotions"])
   assert.deepEqual(Object.keys(questions.email_2.criteria), ["transactions", "updates", "promotions"])
+  assert.deepEqual(questions.email_3.criteria, questions.email_1.criteria)
 })
 
 test("classify returns one filter for each message and accepts only the offered choices", async () => {
@@ -80,19 +82,20 @@ test("classify rejects provider failures, invalid answers, truncation, and inval
   await assert.rejects(classify(rows, "key", async () => { throw new Error("offline") }), { message: "offline" })
 })
 
-test("a new sorter looks again at Primary and at people, and leaves settled mail alone", () => {
-  const old = (category, address, more) => outdated({ category, address, ...more })
-  assert.equal(old("Primary", "deals@shop.example.com"), true)
-  assert.equal(old("Updates", "friend@gmail.com"), true)
-  assert.equal(old("Promotions", "deals@shop.com"), false)
-  assert.equal(old(undefined, "friend@gmail.com"), false, "unsorted mail is not an old label")
-  assert.equal(old("Primary", "friend@gmail.com", { sorter }), false)
-  // Version 2 had those right. It only missed sign-in codes.
-  const code = { sorter: 2, subject: "Your login code is 482913", date: Date.now() }
-  assert.equal(old("Primary", "friend@gmail.com", { sorter: 2, date: Date.now() }), false)
-  assert.equal(old("Updates", "noreply@shop.com", code), true)
-  assert.equal(old("Updates", "noreply@shop.com", { ...code, sorter: undefined }), true, "labels from before versions existed")
-  assert.equal(old("Updates", "noreply@shop.com", { ...code, date: Date.now() - 8 * 86400000 }), false, "an old code is no longer useful")
+test("a second look covers mass mail and college mail in Primary, and leaves settled mail alone", () => {
+  const old = (address, more) => outdated({ category: "Primary", address, sender: "", subject: "", snippet: "", sorter: 3, ...more })
+  assert.equal(old("deals@shop.com", { bulk: true }), true)
+  assert.equal(old("deals@shop.com", { bulk: true, sorter }), true, "mass mail in Primary is wrong, whoever put it there")
+  assert.equal(old("deals@shop.com", { bulk: true, category: "Promotions" }), false)
+  assert.equal(old("noreply@shop.com", { bulk: true, subject: "482913 is your login code" }), false, "a sign-in code stays")
+  for (const more of [{}, { sorter: undefined }, { bulk: false }]) assert.equal(old("dana@admissions.college.edu", more), true)
+  assert.equal(old("dana@northfield.org", { subject: "Visit our campus" }), true)
+  assert.equal(old("dana@northfield.org", { sender: "Northfield Admissions" }), true)
+  assert.equal(old("dana@college.edu", { sorter }), false)
+  assert.equal(old("dana@college.edu", { category: "Updates" }), false)
+  assert.equal(old("friend@gmail.com", { subject: "College visit" }), false)
+  assert.equal(old("sam@northstar.com", { subject: "Roadmap review" }), false)
+  assert.equal(old("dana@college.edu", { category: undefined }), false, "unsorted mail is not an old label")
 })
 
 test("previews drop the invisible padding that marketing mail adds", () => {

@@ -92,6 +92,23 @@ test("fetchInbox switches to headers when new bodies exceed the batch budget", a
   assert.match(socket.writes[6], /BODY\.PEEK\[HEADER\]<0\.65536>/)
 })
 
+test("fetchHeaders reads folded, empty and missing headers without marking anything as read", async () => {
+  const start = "* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n* OK [UIDVALIDITY 77] valid\r\n* 3 EXISTS\r\nA3 OK selected\r\n"
+  const section = "BODY[HEADER.FIELDS (LIST-UNSUBSCRIBE PRECEDENCE X-GOOGLE-GROUP-ID IN-REPLY-TO)]"
+  const folded = enc.encode("List-Unsubscribe: <https://example.test/u?a=1:2>,\r\n <mailto:u@example.test>\r\nPrecedence: bulk\r\n\r\n")
+  const socket = fakeSocket(join(enc.encode(start + `* 1 FETCH (UID 9 ${section} {${folded.length}}\r\n`), folded,
+    enc.encode(`)\r\n* 2 FETCH (${section} {2}\r\n\r\n UID 10)\r\n* 3 FETCH (UID 11 ${section} "")\r\nA4 OK headers\r\n`)))
+  const found = await createImapAdapter(async () => socket).fetchHeaders(account, "77", [9, 10, 11, 12])
+  assert.deepEqual([...found], [[9, [{ key: "list-unsubscribe", value: "<https://example.test/u?a=1:2>, <mailto:u@example.test>" },
+    { key: "precedence", value: "bulk" }]], [10, []], [11, []], [12, []]])
+  assert.match(socket.writes[3], /UID FETCH 9,10,11,12 \(UID BODY\.PEEK\[HEADER\.FIELDS \(LIST-UNSUBSCRIBE /)
+  const many = fakeSocket(start + "A4 OK headers\r\nA5 OK headers\r\n")
+  assert.equal((await createImapAdapter(async () => many).fetchHeaders(account, "77", Array.from({ length: 251 }, (_, i) => i + 1))).size, 251)
+  assert.match(many.writes[4], /UID FETCH 251 /)
+  for (const [validity, uids] of [["78", [9]], ["77", [9, 0]], ["77", ["9"]]])
+    await assert.rejects(createImapAdapter(async () => fakeSocket(start)).fetchHeaders(account, validity, uids), /IMAP request failed/)
+})
+
 test("verifyImap closes the socket and sanitizes connection errors", async () => {
   const adapter = createImapAdapter(async () => { throw new Error("secret host detail") })
   await assert.rejects(adapter.verifyImap(account), error => error.message === "IMAP request failed")
