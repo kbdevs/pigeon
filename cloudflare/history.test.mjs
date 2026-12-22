@@ -110,12 +110,13 @@ test("an explicit Primary review skips confirmed decisions, pending mail and oth
   assert.equal(data.get("message/5").category, undefined)
 })
 
-test("a full pass retries failed decisions without resending mail this sorter already filed", async () => {
+test("a full pass retries failed decisions without resending mail this sorter or the owner already filed", async () => {
   const { mail, data, job } = fixture(8)
   job().request = "one"
   Object.assign(data.get("message/4"), { category: "Updates", categoryConfirmed: true })
   Object.assign(data.get("message/5"), { sortAttempts: 2, retryAfter: Date.now() + 10000 })
   Object.assign(data.get("message/6"), { category: "Updates", sorter })
+  Object.assign(data.get("message/7"), { category: "Primary", sorter: 1, chosen: true })
   const calls = [], outcomes = [
     () => { throw Object.assign(Error("service error"), { status: 503 }) },
     rows => rows.map(row => row.uid === 3 ? null : "Transactions"),
@@ -126,7 +127,7 @@ test("a full pass retries failed decisions without resending mail this sorter al
     return outcomes[calls.length - 1](rows)
   })
   await run()
-  assert.equal(job().done, 1, "the message this sorter already filed")
+  assert.equal(job().done, 2, "the message this sorter already filed and the one the owner did")
   assert.equal(job().issue, "model-http-503")
   await run()
   assert.equal(calls.length, 1, "wait before trying again")
@@ -137,7 +138,8 @@ test("a full pass retries failed decisions without resending mail this sorter al
   assert.deepEqual(data.get("history-page/first").uids, [3])
   job().retryAfter = 0
   await run()
-  assert.deepEqual(calls, [[1, 2, 3, 4, 5, 7, 8], [1, 2, 3, 4, 5, 7, 8], [3]])
+  assert.deepEqual(calls, [[1, 2, 3, 4, 5, 8], [1, 2, 3, 4, 5, 8], [3]])
+  assert.equal(data.get("message/7").category, "Primary")
   assert.equal(job().state, "completed")
   assert.equal(job().failed, 0)
   assert.equal(job().done, 8)

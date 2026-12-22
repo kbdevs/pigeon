@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { categories, categoryView, classify, decisionInput, decisionModel, outdated, sorter } from "./categories.mjs"
+import { basePrompt, categories, categoryView, classify, decisionInput, decisionModel, outdated, sorter } from "./categories.mjs"
 import { preview, savedPreview } from "./text.mjs"
 
 test("decision input sends only a bounded, scrubbed excerpt and the registrable sender domain", () => {
@@ -50,7 +50,7 @@ test("messages that share a request keep their own question, and mass mail canno
 })
 
 test("classify returns one filter for each message and accepts only the offered choices", async () => {
-  const answer = answers => classify(answers.map((_, i) => rows[i]), "offline-key", async (_url, init) => {
+  const answer = answers => classify(answers.map((_, i) => rows[i]), "offline-key", basePrompt, async (_url, init) => {
     assert.equal(init.method, "POST")
     assert.equal(JSON.parse(init.body).model, decisionModel)
     return Response.json({ answers: Object.fromEntries(answers.map((value, i) => ["email_" + (i + 1), value])) })
@@ -69,9 +69,9 @@ test("classify returns one filter for each message and accepts only the offered 
 test("sign-in codes go to Primary without a request, also from mass mail", async () => {
   const code = { address: "noreply@business.com", subject: "Your login code", snippet: "", code: "482913", bulk: true }
   const older = { address: "noreply@business.com", subject: "482913 is your login code", snippet: "" }
-  assert.deepEqual(await classify([code, older], "key", () => assert.fail("no request")), ["Primary", "Primary"])
+  assert.deepEqual(await classify([code, older], "key", basePrompt, () => assert.fail("no request")), ["Primary", "Primary"])
   const other = subject => ({ address: "sender@business.com", subject })
-  assert.deepEqual(await classify([other("One"), code, other("Two")], "key", async (_url, init) => {
+  assert.deepEqual(await classify([other("One"), code, other("Two")], "key", basePrompt, async (_url, init) => {
     const { state } = JSON.parse(init.body)
     assert.deepEqual([state.email_1.subject, state.email_2.subject, state.email_3], ["One", "Two", undefined])
     return Response.json({ answers: { email_1: { type: "choice", choice: "updates" }, email_2: { type: "choice", choice: "promotions" } } })
@@ -80,7 +80,7 @@ test("sign-in codes go to Primary without a request, also from mass mail", async
 
 test("classify rejects provider failures, invalid answers, truncation, and invalid JSON", async () => {
   const rows = [{ address: "sender@example.org" }]
-  await assert.rejects(classify(rows, "key", async () => new Response("", { status: 503 })), { message: "Classification unavailable" })
+  await assert.rejects(classify(rows, "key", basePrompt, async () => new Response("", { status: 503 })), { message: "Classification unavailable" })
   for (const result of [
     { answers: { email_1: { type: "text", choice: "primary" } } },
     { answers: { email_1: { type: "choice", choice: "unknown" } } },
@@ -89,10 +89,10 @@ test("classify rejects provider failures, invalid answers, truncation, and inval
     { answers: { email_1: { type: "choice", choice: "primary" } }, truncated: true },
     {}, null,
   ]) {
-    await assert.rejects(classify(rows, "key", async () => Response.json(result)), { message: "Invalid mail category" })
+    await assert.rejects(classify(rows, "key", basePrompt, async () => Response.json(result)), { message: "Invalid mail category" })
   }
-  await assert.rejects(classify(rows, "key", async () => new Response("not json")), SyntaxError)
-  await assert.rejects(classify(rows, "key", async () => { throw new Error("offline") }), { message: "offline" })
+  await assert.rejects(classify(rows, "key", basePrompt, async () => new Response("not json")), SyntaxError)
+  await assert.rejects(classify(rows, "key", basePrompt, async () => { throw new Error("offline") }), { message: "offline" })
 })
 
 test("a second look covers what an earlier version put in Primary, and leaves people and settled mail alone", () => {

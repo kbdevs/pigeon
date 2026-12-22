@@ -1,5 +1,6 @@
 import { error, noStore } from "./passkeys.mjs"
 import { classify, decisionFailure, oldPlaceholder, sorter } from "./categories.mjs"
+import { currentPrompt } from "./lessons.mjs"
 import { listInboxSince, fetchInboxByUIDs } from "./imap.mjs"
 import { listOutlookSince, fetchOutlookByUIDs } from "./outlook-mail.mjs"
 
@@ -11,7 +12,7 @@ const read = mail => mail.get("history", "current")
 // Before automatic retries, a failed decision and a genuine Primary label
 // looked identical. Only an explicit Primary review may revisit those labels.
 const eligible = (row, primaryOnly) => {
-  if (Number.isInteger(row?.sortAttempts)) return false
+  if (Number.isInteger(row?.sortAttempts) || row?.chosen) return false
   return primaryOnly ? row?.category === "Primary" && !row.categoryConfirmed : !row?.category
 }
 const response = job => {
@@ -171,7 +172,7 @@ async function loadBatch(mail, page, uids, primaryOnly) {
 
 // Each slice runs with an unlocked session. Both the job cursor and the new
 // messages commit together. A stopped job cannot be revived by a late response.
-export async function runHistory(mail, valid, refresh, decide = classify) {
+export async function runHistory(mail, valid, refresh, decide = async (rows, key) => classify(rows, key, await currentPrompt(mail))) {
   if (!mail.env.OPENROUTER_API_KEY || mail.busy.has("history-run") || !valid()) return
   mail.busy.add("history-run")
   const deadline = Date.now() + 18000
@@ -201,7 +202,7 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
           if (!known) { fail(uid, "provider", true); continue }
           const msg = known.get(uid)
           if (!msg) { job.failed++; job.issue = "missing"; continue }
-          if (job.request ? msg.sorter === sorter : !eligible(msg, job.primaryOnly)) continue
+          if (job.request ? msg.sorter === sorter || msg.chosen : !eligible(msg, job.primaryOnly)) continue
           const parts = [], row = msg.id ? { ...msg } : { id: crypto.randomUUID(), account: page.account, validity: page.validity,
             files: [], uid, unseen: msg.unseen, starred: msg.starred }
           try { if (!msg.id) await mail.prepareMessage(row, msg, parts, !!job.request) }

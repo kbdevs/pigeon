@@ -8,12 +8,13 @@ import { finishOutlook, startOutlook } from "./outlook.mjs"
 import { imageResponse, pixelPath, recordLoad, tracking } from "./tracking.mjs"
 import { iconResponse } from "./sender-icons.mjs"
 import { historyRequest, runHistory } from "./history.mjs"
+import { learn, overdue } from "./lessons.mjs"
 const iconPath = /^\/api\/sender-icon\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/
 
 // Browsers cap persistent cookies at 400 days. Renew on launch and inbox refresh.
 const cookieAge = 400 * 24 * 60 * 60
-const reads = new Set(["Directory", "View", "SearchMail", "DraftRows", "ReaderWithBodies", "RichBody", "GetDraft", "Attachment"])
-const writes = new Set(["CheckNow", "SubmitMail", "ShowInInbox", "BeginDraft", "SaveDraft", "SendDraft", "DiscardDraft"])
+const reads = new Set(["Directory", "View", "SearchMail", "DraftRows", "ReaderWithBodies", "RichBody", "GetDraft", "Attachment", "WriteDraft", "SortingRules"])
+const writes = new Set(["CheckNow", "SubmitMail", "ShowInInbox", "BeginDraft", "SaveDraft", "SendDraft", "DiscardDraft", "LearnSorting"])
 
 function cookie(token, age = cookieAge) {
   return { ...noStore, "set-cookie": `crypt_session=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age}` }
@@ -179,12 +180,20 @@ export class Inbox extends DurableObject {
     const name = command === "Directory" ? command : names.length === 1 ? names[0] : null
     if (!reads.has(name) && !writes.has(name)) return error(400, "Unsupported command")
     try {
-      const answer = await mail.command(name, command[name])
       const valid = () => this.valid(id)
+      const work = mail.command(name, command[name], valid)
+      // A lesson takes a while. It goes on when the phone locks or the app closes.
+      if (name === "LearnSorting") this.ctx.waitUntil(work.catch(() => {}))
+      const answer = await work
       if (name === "CheckNow") await mail.sortPending(valid, true)
       if (!this.valid(id)) return error(401, "Sign in required")
       if (name === "Directory" || name === "CheckNow") {
         this.ctx.waitUntil((async () => {
+          // A free Worker may send 50 requests at a time. A lesson needs most of them, so it gets a round of its own.
+          if (await overdue(mail).catch(() => false)) {
+            await learn(mail, valid)
+            return this.refresh()
+          }
           // Show new mail as soon as its account answers. It should not wait for the slowest one.
           if (name === "Directory") await mail.syncDue(false, () => this.refresh())
           if (await mail.sortPending(valid)) this.refresh()

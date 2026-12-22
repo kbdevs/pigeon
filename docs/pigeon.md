@@ -41,6 +41,14 @@ If an account can’t sync, the mailbox list says why, such as an app password t
 
 The first IMAP sync reads the newest 40 messages in each inbox. Later checks keep cached messages while they remain in the inbox. If more than 40 messages arrive, Pigeon reads them in batches on successive checks. Search covers the cached sender, subject and preview. Pigeon can save only the headers when an attachment is large or a sync reaches its download limit. When you open the message, Pigeon requests the missing text and HTML from the provider. Large attachments can still require the provider’s app. Pigeon stores drafts in its own database and sends through the provider.
 
+## Draft with AI
+
+On iPhone, swipe right on the message while you write, or select the sparkles above the keyboard. Say in a few words what the email should say, such as “thank them for replying”, and press Return. Pigeon writes the whole email, and a subject if a new message has none. Read it, change what you like and send it.
+
+Swipe again to change the text, for example “shorter”. The arrow beside the sparkles brings back what was there before. Your words stay in the bar if something goes wrong.
+
+Claude Sonnet 5.6 writes the draft through OpenRouter. The Worker sends your words, the draft, the subject, the names on the message and up to 24,000 characters of the message you answer. It removes links and email addresses. Only providers with zero data retention get the request. Nothing is sent until you ask for a draft. Your name comes from the mail people send you, so Pigeon can sign for you. This uses the same `OPENROUTER_API_KEY` as sorting.
+
 ## Inbox categories
 
 The combined inbox and each individual inbox open on **Primary**. A refresh keeps the current selection.
@@ -62,6 +70,16 @@ Mail saved before December 21, 2026 was sorted without that check. For whatever 
 Apple’s Hide My Email shows every sender with an iCloud address. Pigeon reads the real sender from it, so a company behind it is sorted like any other company and shows its logo.
 
 After an update to the sorter, Pigeon looks again at the labels that the update affects. It starts with the newest and keeps the old label until there is a new decision. The latest update looks once at everything in Primary that didn’t come from a personal address.
+
+### Teach the sorter
+
+On iPhone, hold a message, choose **Change category** and pick where it belongs. An open message has the same choice under **More**. The message moves at once on every device, and the sorter never touches it again. You can undo the move for 5 seconds.
+
+After that, Claude Sonnet 5.6 rewrites the sorting prompt so that similar mail goes there too. It gets the current prompt, your choice, the sender’s name and domain, the subject and the first 1,500 characters, without links, addresses and long numbers. Pigeon tries every rewrite before it keeps it: the message you moved, your last eight lessons and [nine plain examples](../cloudflare/lessons.mjs) all have to land in the right filter. A rewrite that fails gets one more attempt. If that fails too, the old prompt stays and only your message moves. This takes about 10 seconds, and a note says what Pigeon learned. It then looks again at up to 120 messages in the filter you corrected, first from the same sender.
+
+**Settings → Sorting rules** shows the whole prompt and what it learned from you. **Undo last change** takes back the last lesson. **Start over** returns to the original prompt, and you can undo that too. Your messages stay where you put them. The prompt and the lessons are encrypted like your mail.
+
+Sign-in codes teach nothing, because a plain rule files them. Mass mail reaches **Primary** only from a sender you moved there yourself.
 
 Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. That choice applies to every inbox and stays on after you close the app, until you select it again. **Starred** always opens in full. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
 

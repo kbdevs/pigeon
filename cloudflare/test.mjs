@@ -182,8 +182,21 @@ function instrumentTestWorker(script) {
               return new Response("temporary outage", { status: 503 })
             }
             const choice = globalThis.__testChoice || "promotions"
+            // After a lesson, the mock sorter gets the moved message and all the plain examples right.
+            const learned = init.body.includes("Offline test rule.") && Object.entries({ Re: "primary", "Can you approve": "primary", "Your essay": "primary", Interview: "primary",
+              Question: "primary", "Your Jamba": "transactions", Shipped: "transactions" }).find(([start]) => JSON.parse(init.body).state.email_1.subject.startsWith(start))?.[1]
+            if (init.body.includes("Offline test rule.")) return Response.json({ answers: { email_1: { type: "choice", choice: learned || "updates" } } })
             return Response.json({ answers: Object.fromEntries(Object.entries(JSON.parse(init.body).questions).map(([id, { criteria }]) =>
               [id, { type: "choice", choice: globalThis.__testPeople && criteria.primary ? "primary" : choice }])) })
+          }
+          if (url === "https://openrouter.ai/api/v1/chat/completions") {
+            const body = JSON.parse(init.body);
+            (globalThis.__testModelCalls ||= []).push(body)
+            const { questions } = JSON.parse(globalThis.__testDecisionCalls.at(-1)?.body || "{}")
+            // Teaching gets the prompt back with one more rule. Writing gets a letter.
+            const content = body.response_format ? JSON.stringify({ ...questions.email_1.criteria, primary: "A person writing to the reader.", rules: ["Offline test rule."], learned: "Test mail goes elsewhere." })
+              : "Hi,\\n\\nThank you for writing.\\n\\nSam"
+            return Response.json({ choices: [{ finish_reason: "stop", message: { content } }] })
           }
           globalThis.__testOutlookCalls.push({ url, method: init.method, headers: init.headers, body: String(init.body || "") })
           if (url.endsWith("/token")) return Response.json({ access_token: "synthetic-access-token", refresh_token: "synthetic-refresh-token", expires_in: 3600 })
@@ -255,6 +268,7 @@ function instrumentTestWorker(script) {
             headerCalls: globalThis.__testHeaderCalls || [],
             smtpSends: globalThis.__testSmtpSends || [],
             logs: globalThis.__testLogs,
+            modelCalls: globalThis.__testModelCalls || [],
           })
         }
       }
@@ -887,6 +901,39 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.deepEqual((await openMail(codeRow.key)).signin, { code: "482913" })
   assert.equal((await openMail(firstMessage.key)).signin, null)
   assert.equal(readable(withCode, "482913") || JSON.stringify(withCode.rows).includes("482913"), false, "the code is encrypted at rest")
+
+  // The owner moves a message by hand. Every device sees it, the prompt learns from it, and none of that is readable at rest.
+  const byHand = (await inbox(first, "all")).rows.map(row => row.Thread).find(row => row.facts.subject === "First synthetic message")
+  assert.equal(byHand.facts.category, "Transactions")
+  const move = category => ({ SubmitMail: { key: byHand.key, action: { File: category } } })
+  assert.equal((await call("/api/command", "", { command: move("Updates") })).status, 401)
+  assert.ok((await (await call("/api/command", first, { command: move("Spam") })).json()).fault)
+  assert.deepEqual(await cmd(first, move("Updates")), { Action: 0 })
+  assert.ok((await inbox(second, "updates")).rows.some(row => row.Thread.key.id === byHand.key.id))
+  assert.equal((await call("/api/command", "", { command: { LearnSorting: null } })).status, 401)
+  assert.deepEqual(await cmd(first, { LearnSorting: null }), { Learned: { note: "Learned: Test mail goes elsewhere." } })
+  assert.deepEqual(await cmd(second, { LearnSorting: null }), { Learned: null })
+  const { SortingRules: taught } = await cmd(second, { SortingRules: {} })
+  assert.deepEqual([taught.rules, taught.undo, taught.changed], [["Offline test rule."], true, true])
+  assert.deepEqual(taught.lessons.map(({ subject, from, to, note, waiting }) => ({ subject, from, to, note, waiting })),
+    [{ subject: "First synthetic message", from: "Transactions", to: "Updates", note: "Test mail goes elsewhere.", waiting: false }])
+  const afterLesson = await awaitBackground()
+  assert.deepEqual(afterLesson.rows.filter(row => row.kind === "lesson" || row.kind === "sorter").map(row => row.kind).sort(), ["lesson", "sorter", "sorter"])
+  assert.doesNotMatch(JSON.stringify([afterLesson.rows, afterLesson.progress]), /Offline test rule|Test mail goes|First synthetic/)
+  assert.deepEqual((await cmd(first, { SortingRules: { action: "reset" } })).SortingRules.lessons, [])
+  assert.ok((await inbox(first, "updates")).rows.some(row => row.Thread.key.id === byHand.key.id), "starting over leaves the mail where it is")
+
+  // A draft from a few words. It answers the message, and nothing is saved until the person keeps it.
+  const { Draft: answering } = await cmd(first, { BeginDraft: { account: byHand.key.account, mode: "Reply", parent: byHand.key.id } })
+  const wish = { id: answering.id, account: answering.account, mode: "Reply", subject: answering.fields.subject, body: "", readers: ["Apple"], instruction: "thank them for writing" }
+  assert.equal((await call("/api/command", "", { command: { WriteDraft: wish } })).status, 401)
+  assert.deepEqual(await cmd(first, { WriteDraft: wish }), { WrittenDraft: { subject: null, body: "Hi,\n\nThank you for writing.\n\nSam" } })
+  const { modelCalls } = await awaitBackground()
+  assert.match(modelCalls.at(-1).messages[1].content, /<message_being_answered>\nFrom: Apple\n\nThis is the readable first test message\.[\s\S]*<instruction>\nthank them for writing\n/)
+  assert.deepEqual((await cmd(first, { GetDraft: answering.id })).Draft, answering)
+  for (const change of [{ instruction: " " }, { instruction: "x".repeat(4001) }, { mode: "Spam" }, { readers: [5] }, { body: null }, { account: "none", id: null }])
+    assert.ok((await (await call("/api/command", first, { command: { WriteDraft: { ...wish, ...change } } })).json()).fault, JSON.stringify(change).slice(0, 60))
+  await cmd(first, { DiscardDraft: { id: answering.id, revision: answering.revision } })
 
   // Two legacy devices, only one of which returns before its old 12-hour deadline.
   for (const session of [first, second]) {

@@ -12,6 +12,8 @@ import { prepareTracking } from "./tracking.mjs"
 import { fetchOutlookBody, fetchOutlookInbox, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
 import { error, noStore } from "./passkeys.mjs"
 import { MessageList } from "./messages.mjs"
+import { currentPrompt, fileByHand, learn, sortingRules } from "./lessons.mjs"
+import { personName, writeDraft } from "./writer.mjs"
 import { preview, savedPreview, visibleText } from "./text.mjs"
 
 const providers = new Map([
@@ -391,9 +393,9 @@ export class MailStore {
     try {
       let changed = false, done = 0, failed = 0, issue = null
       const deadline = Date.now() + (manual ? 9000 : 16000)
-      const everything = !!this.env.PIGEON_REPROCESS
+      const everything = !!this.env.PIGEON_REPROCESS, prompt = await currentPrompt(this)
       const isNew = m => Number.isInteger(m.sortAttempts)
-      const waiting = m => isNew(m) || outdated(m) || (everything && !m.category)
+      const waiting = m => isNew(m) || m.again || outdated(m, prompt) || (everything && !m.category)
       const due = m => waiting(m) && !this.busy.has(m.account) && (!isNew(m) || manual || !m.retryAfter || m.retryAfter <= Date.now())
       // A free Worker may send 50 requests at a time. Mail sync and the full pass need some of them.
       const room = Math.max(0, 16 - this.asked)
@@ -407,7 +409,7 @@ export class MailStore {
         if (!rows.length || !valid()) return []
         this.asked++
         try {
-          const found = await classify(rows, key)
+          const found = await classify(rows, key, prompt)
           return rows.map((row, i) => ({ row, category: found[i] }))
         } catch (err) {
           issue = decisionFailure(err)
@@ -418,7 +420,8 @@ export class MailStore {
       const apply = (book, { row, category }) => {
         const current = book.get(row.id)
         if (!current || this.busy.has(row.account) || !waiting(current)) return false
-        const message = { ...current }
+        // One second look per lesson, whatever comes of it.
+        const { again, ...message } = current
         if (category) {
           Object.assign(message, { category, categoryConfirmed: true, sorter })
           delete message.sortAttempts
@@ -427,7 +430,10 @@ export class MailStore {
           return isNew(current) || category !== current.category
         }
         // An older label stays until there is a better one.
-        if (!isNew(current)) return false
+        if (!isNew(current)) {
+          if (again) book.put(message)
+          return false
+        }
         // Earlier Worker versions saved a provisional Primary label.
         delete message.category
         const minutes = Math.min(2 ** message.sortAttempts, 24 * 60)
@@ -445,7 +451,9 @@ export class MailStore {
           for (const decision of decisions) visible = apply(book, decision) || visible
         }, () => {
           if (visible) this.bump()
-          if (again.length) this.tally("sorter " + sorter, again.length, again.filter(({ row, category }) => row.category !== category).length)
+          // Lessons count apart from what a new version looks at.
+          for (const [lane, list] of [["sorter " + sorter, again.filter(({ row }) => !row.again)], ["after lessons", again.filter(({ row }) => row.again)]])
+            if (list.length) this.tally(lane, list.length, list.filter(({ row, category }) => row.category !== category).length)
         }, valid)
         changed ||= saved && visible
         done += decisions.length
@@ -588,7 +596,11 @@ export class MailStore {
     return { ReaderWithBodies: { page: { earlier: null, failure: null, failed: 0, ready: 1, total: 1,
       key: { account, id }, title: subject, revision: this.revision, messages: [message] }, bodies: html ? [[id, rich]] : [] } }
   }
-  change(input) { return this.withAccount(input.key.account, () => this.changeAccount(input)) }
+  async change(input) {
+    // The provider knows nothing about categories, so this does not have to wait for it.
+    if (input.action?.File !== undefined) return await fileByHand(this, input) ? { Action: 0 } : missing()
+    return this.withAccount(input.key.account, () => this.changeAccount(input))
+  }
   async changeAccount({ key, action }) {
     const changes = {}
     if (typeof action?.Read === "boolean") changes.unseen = !action.Read
@@ -658,6 +670,45 @@ export class MailStore {
     this.put("draft", draft.id, await this.pack("draft", draft.id, draft))
     this.bump()
     return { Draft: draft }
+  }
+  // What other people call the owner of an account. Their mail says it, so nobody has to type it in.
+  async ownName(a, content) {
+    const mine = new Set(senders(a).map(address => address.toLowerCase()))
+    const named = body => [...body?.to ?? [], ...body?.cc ?? []].filter(person => mine.has(person.address.toLowerCase()))
+      .map(person => personName(person.name, person.address)).find(Boolean)
+    const known = this.index.names ??= new Map()
+    if (named(content)) return named(content)
+    if (!known.has(a.id)) {
+      const recent = (await this.all("message")).filter(row => row.account === a.id).sort((x, y) => y.date - x.date).slice(0, 25)
+      const names = (await Promise.all(recent.map(row => this.get("body", row.id)))).map(named).filter(Boolean)
+      const count = name => names.filter(other => other === name).length
+      known.set(a.id, names.toSorted((x, y) => count(y) - count(x))[0] ?? "")
+    }
+    return known.get(a.id)
+  }
+  // The model writes, the person decides. Nothing is saved here.
+  async write({ id, account, mode, subject, body, readers, instruction }) {
+    const key = this.env.OPENROUTER_API_KEY
+    if (!key) return fault("This server has no OpenRouter key, so it can’t write drafts.")
+    if (typeof instruction !== "string" || !instruction.trim() || instruction.length > 4000 || typeof subject !== "string" || subject.length > 998 ||
+        typeof body !== "string" || body.length > 100000 || !["New", "Reply", "ReplyAll", "Forward"].includes(mode) ||
+        !Array.isArray(readers) || readers.length > 100 || readers.some(name => typeof name !== "string" || name.length > 320))
+      return fault("Say in a few words what the email should be about.")
+    const draft = id ? await this.get("draft", id) : null
+    const a = await this.get("account", draft?.account ?? account)
+    if (!a) return missing()
+    const source = draft?.thread ? await this.get("message", draft.thread) : null
+    // Archiving removes the message, but the draft still quotes it.
+    const loaded = source ? await this.messageBody(source) : null
+    const message = loaded ? loaded.text || (loaded.html ? await visibleText(loaded.html) : "") : draft?.quote ?? ""
+    const names = readers.map(name => personName(name)).filter(Boolean).slice(0, 20)
+    try {
+      return { WrittenDraft: await writeDraft({ instruction: instruction.trim(), draft: body, subject, mode, message,
+        writer: await this.ownName(a, loaded), readers: names, from: personName(source?.sender) }, key) }
+    } catch (err) {
+      return fault(err?.status === 402 ? "Your OpenRouter credits ran out." : err?.status === 429 || err?.status >= 500 ? "The model is busy. Try again in a moment."
+        : "Couldn’t write the draft. Try again.")
+    }
   }
   async drafts({ account, limit }) {
     return (await this.all("draft")).filter(d => !account || d.account === account)
@@ -734,7 +785,7 @@ export class MailStore {
       return "Removed"
     } finally { this.busy.delete(id) }
   }
-  async command(name, arg) {
+  async command(name, arg, valid = () => true) {
     switch (name) {
       case "Directory": return { Directory: await this.directory() }
       case "View": case "SearchMail": return this.view(arg, name === "SearchMail")
@@ -742,6 +793,9 @@ export class MailStore {
       case "CheckNow": await this.syncDue(true); return "Configured"
       case "SubmitMail": return this.change(arg)
       case "ShowInInbox": return this.showInInbox(arg ?? {})
+      case "LearnSorting": return { Learned: await learn(this, valid) }
+      case "SortingRules": return sortingRules(this, arg?.action)
+      case "WriteDraft": return this.write(arg ?? {})
       case "DraftRows": return { DraftRows: await this.drafts(arg) }
       case "BeginDraft": return this.begin(arg)
       case "SaveDraft": case "DiscardDraft": case "GetDraft": case "SendDraft": return this.draft(name, arg)
