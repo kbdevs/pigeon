@@ -76,7 +76,7 @@ function buildRow(
       role: "row",
       "aria-selected": String(isCursor),
       "aria-current": isReading ? "true" : undefined,
-      dataset: { cursorId: id },
+      dataset: { key: id },
       onPointermove: (ev: PointerEvent) => onRowPointerMove(ev, id, actions),
       onFocusin: () => actions.setCursor(id),
       onClick: () => isThread ? actions.openThread(item) : actions.openDraftRow(item),
@@ -148,9 +148,12 @@ export function renderList(
       placeholder: "Search mail",
       "aria-label": "Search mail",
       onKeydown: (ev: KeyboardEvent) => {
+        const field = ev.currentTarget as HTMLInputElement
         if (ev.key === "Enter") {
           ev.preventDefault()
-          actions.runSearch(input.value)
+          // The arrow keys go to the results next.
+          field.blur()
+          actions.runSearch(field.value)
         } else if (ev.key === "Escape") {
           ev.preventDefault()
           actions.exitSearch()
@@ -225,6 +228,8 @@ export function renderList(
 
   const scroll = el("div", {
     class: "list-scroll",
+    // Another mailbox, filter or search starts at the top. The same one stays where it is.
+    dataset: { key: [state.scope, state.tab, state.searchQuery].join("\x1f") },
     role: "grid",
     "aria-label": "Conversations",
     onKeydown: (ev: KeyboardEvent) => {
@@ -234,7 +239,7 @@ export function renderList(
       if (["j", "k", "ArrowUp", "ArrowDown"].includes(ev.key)) ev.target.blur()
     },
     onClick: (ev: MouseEvent) => {
-      if (ev.target === scroll) actions.setCursor(null)
+      if (ev.target === ev.currentTarget) actions.setCursor(null)
     },
   })
 

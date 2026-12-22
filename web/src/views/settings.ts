@@ -151,12 +151,13 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
   ] as const
   const provider = el(
     "select",
-    { class: "account-form-control", name: "provider", required: true, "aria-label": "Email provider" },
+    { class: "account-form-control", id: "account-provider", name: "provider", required: true, "aria-label": "Email provider" },
     el("option", { value: "" }, "Choose a provider"),
     ...providers.map(([id, name]) => el("option", { value: id }, name)),
   )
   const address = el("input", {
     class: "account-form-control",
+    id: "account-address",
     name: "address",
     type: "email",
     autocomplete: "email",
@@ -167,6 +168,7 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
   })
   const password = el("input", {
     class: "account-form-control",
+    id: "account-password",
     name: "password",
     type: "password",
     autocomplete: "new-password",
@@ -175,6 +177,7 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
   })
   const alias = el("input", {
     class: "account-form-control",
+    id: "account-alias",
     name: "alias",
     type: "email",
     autocomplete: "email",
@@ -307,6 +310,7 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
   }
   const historyMode = el("select", {
     class: "account-form-control",
+    id: "history-mode",
     onChange: (event: Event) => {
       historyForm.primaryOnly = (event.currentTarget as HTMLSelectElement).value === "primary"
       resetEstimate()
@@ -315,6 +319,7 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
   const historyNote = el("p", { class: "history-note" })
   const historyDate = el("input", {
     class: "account-form-control history-date",
+    id: "history-date",
     type: "date",
     name: "since",
     max: dateDaysAgo(0),

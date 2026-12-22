@@ -3,6 +3,6 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../cloudflare"
 : "${CLOUDFLARE_ACCOUNT_ID:?Select the Cloudflare account first}"
-(cd ../web && npm run typecheck && npm run build)
+(cd ../web && npm run typecheck && npm test && npm run build)
 
 ./node_modules/.bin/wrangler deploy --config wrangler.json --keep-vars

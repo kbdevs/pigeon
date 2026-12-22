@@ -1,5 +1,5 @@
 import type { Actions } from "../actions"
-import { el, keycaps } from "../dom"
+import { el, keycaps, memo } from "../dom"
 import { fmtAddress, fmtBytes, fmtMessageDate, spacedCode } from "../format"
 import { icon } from "../icons"
 import { renderHtmlFrame, renderPlainText, sanitizeHtml } from "../sanitize"
@@ -34,6 +34,7 @@ function renderMessage(
       {
         class: "msg-collapsed",
         type: "button",
+        dataset: { key: h.id },
         "aria-expanded": "false",
         onClick: toggle,
       },
@@ -100,7 +101,7 @@ function renderMessage(
     trackersRemoved = clean.trackersRemoved
     if (clean.fragment.textContent?.trim() || clean.fragment.querySelector("img")) {
       compactMessageLinks(clean.fragment)
-      bodyEl.appendChild(renderHtmlFrame(clean, loadImages))
+      bodyEl.appendChild(memo(renderHtmlFrame(clean, loadImages), richHtml, loadImages))
     }
   }
 
@@ -131,13 +132,7 @@ function renderMessage(
       el("span", { class: "privacy-bar-text" }, icon("shield", 14), el("span", null, bits.join(" · "))),
       canLoadImages && richHtml ? el("button", {
         class: "key-btn", type: "button", title: "The sender may see that you opened this message.",
-        onClick: () => {
-          r.imagesAllowed.add(h.id)
-          const clean = sanitizeHtml(richHtml, true)
-          compactMessageLinks(clean.fragment)
-          bodyEl.replaceChildren(renderHtmlFrame(clean, true))
-          privacyEl?.remove()
-        },
+        onClick: () => actions.showImages(h.id),
       }, "Load images") : null,
     )
   }
@@ -216,13 +211,14 @@ function renderMessage(
     )
   }
 
-  return el("article", { class: "msg-open" }, head, privacyEl, otpEl, bodyEl, quoteEl, attsEl)
+  return el("article", { class: "msg-open", dataset: { key: h.id } }, head, privacyEl, otpEl, bodyEl, quoteEl, attsEl)
 }
 
 export function renderReader(state: AppState, actions: Actions): HTMLElement {
   const r = state.reader!
   const tray = el("main", {
     class: "tray reader",
+    dataset: { key: `${r.key.account}\x1f${r.key.id}` },
     onKeydown: (ev: KeyboardEvent) => {
       // In a split view the list also handles Enter.
       if (ev.key === "Enter" && (ev.target instanceof HTMLButtonElement || ev.target instanceof HTMLAnchorElement)) {

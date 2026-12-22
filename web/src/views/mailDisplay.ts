@@ -7,17 +7,22 @@ export function validSenderIconPath(path: string | null | undefined): path is st
   )
 }
 
+// Pictures that would not load, and when. The server looks for a missing one again after an hour too.
+const broken = new Map<string, number>()
+
 export function senderIcon(path?: string | null): HTMLElement {
   const fallback = el("span", { class: "sender-silhouette" })
   const wrap = el("span", { class: "sender-icon is-fallback", "aria-hidden": "true" }, fallback)
-  if (!validSenderIconPath(path)) return wrap
+  if (!validSenderIconPath(path) || Date.now() - (broken.get(path) ?? 0) < 3_600_000) return wrap
   const image = el("img", {
     class: "sender-image",
     src: path,
     alt: "",
-    onError: () => {
-      image.remove()
-      wrap.classList.add("is-fallback")
+    onError: (ev: Event) => {
+      const picture = ev.currentTarget as HTMLElement
+      broken.set(path, Date.now())
+      picture.parentElement?.classList.add("is-fallback")
+      picture.remove()
     },
   })
   wrap.classList.remove("is-fallback")

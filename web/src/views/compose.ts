@@ -27,7 +27,7 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     autocomplete: "off",
     spellcheck: "false",
     disabled: c.sending,
-    onInput: () => actions.updateComposeField("toText", toInput.value),
+    onInput: (ev: Event) => actions.updateComposeField("toText", (ev.currentTarget as HTMLInputElement).value),
   })
 
   const ccInput = el("input", {
@@ -38,7 +38,7 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     autocomplete: "off",
     spellcheck: "false",
     disabled: c.sending,
-    onInput: () => actions.updateComposeField("ccText", ccInput.value),
+    onInput: (ev: Event) => actions.updateComposeField("ccText", (ev.currentTarget as HTMLInputElement).value),
   })
 
   const bccInput = el("input", {
@@ -49,7 +49,7 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     autocomplete: "off",
     spellcheck: "false",
     disabled: c.sending,
-    onInput: () => actions.updateComposeField("bccText", bccInput.value),
+    onInput: (ev: Event) => actions.updateComposeField("bccText", (ev.currentTarget as HTMLInputElement).value),
   })
 
   const fromBtn = el(
@@ -74,17 +74,17 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
     placeholder: "Subject",
     "aria-label": "Subject",
     disabled: c.sending,
-    onInput: () => actions.updateComposeField("subject", subjectInput.value),
+    onInput: (ev: Event) => actions.updateComposeField("subject", (ev.currentTarget as HTMLInputElement).value),
   })
 
   const bodyArea = el("textarea", {
     class: "compose-textarea",
     placeholder: "Write your message",
     "aria-label": "Message body",
+    value: c.body,
     disabled: c.sending,
-    onInput: () => actions.updateComposeField("body", bodyArea.value),
+    onInput: (ev: Event) => actions.updateComposeField("body", (ev.currentTarget as HTMLInputElement).value),
   })
-  bodyArea.value = c.body
 
   const fields = el(
     "div",
@@ -203,17 +203,14 @@ export function renderCompose(state: AppState, actions: Actions): HTMLElement {
       checked: c.trackOpens,
       disabled: c.sending,
       "aria-describedby": notice.id,
-      onChange: () => {
-        notice.hidden = !tracking.checked
-        actions.updateComposeField("trackOpens", tracking.checked)
-      },
+      onChange: (ev: Event) => actions.updateComposeField("trackOpens", (ev.currentTarget as HTMLInputElement).checked),
     })
     footerLeft.appendChild(el("label", { class: "compose-tracking" }, tracking, "Track opens"))
   }
 
   const wrap = el(
     "div",
-    { class: "compose-wrap" },
+    { class: "compose-wrap", dataset: { key: c.draft.id } },
     fields,
     subjectInput,
     el(

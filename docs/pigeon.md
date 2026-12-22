@@ -37,6 +37,8 @@ For a new message, select **From** to change the sending account. Pigeon keeps t
 
 The Worker checks mail when a signed-in client requests the mailbox directory. The web client and the iPhone app keep a connection that tells them when mail changes. A browser tab closes it after a minute in the background and reconnects when you return. Other clients refresh about once a minute. Each check covers every account that was last checked more than 90 seconds ago, three at a time, and shows new mail as soon as its account answers. **Check mail** checks all accounts right away. No Mac service or private tunnel is required.
 
+A refresh changes only what is different. The list, search results, an open email and anything you’re typing stay in place while new mail comes in.
+
 If an account can’t sync, the mailbox list says why, such as an app password that stopped working or IMAP that is turned off. One message that Pigeon can’t read never stops the others. It shows what it can and tries the rest again.
 
 The first IMAP sync reads the newest 40 messages in each inbox. Later checks keep cached messages while they remain in the inbox. If more than 40 messages arrive, Pigeon reads them in batches on successive checks. Search covers the cached sender, subject and preview. Pigeon can save only the headers when an attachment is large or a sync reaches its download limit. When you open the message, Pigeon requests the missing text and HTML from the provider. Large attachments can still require the provider’s app. Pigeon stores drafts in its own database and sends through the provider.
@@ -136,10 +138,10 @@ Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For
 
 1. Install Node.js, npm and Bun. Install dependencies in the web and cloudflare directories from their lockfiles. Sign in to Wrangler and set CLOUDFLARE_ACCOUNT_ID for the account that owns your domain.
 2. Choose your own Worker name and domain in [the Worker configuration](../cloudflare/wrangler.json). Keep RP_ID and the custom domain identical. Update the domain in the Apple app and [enrollment helper](../scripts/pigeon-enroll). Update the Apple team and bundle ID in the Worker’s association response and [XcodeGen project](../apple/project.yml).
-3. Run [the deploy script](../scripts/pigeon-deploy). It builds the web assets and deploys the Worker. Until you set the secrets, the service rejects sign-in.
+3. Run [the deploy script](../scripts/pigeon-deploy). It tests and builds the web client, then deploys the Worker. Until you set the secrets, the service rejects sign-in.
 4. In Cloudflare, add two encrypted Worker secrets named MAIL_KEY and ENROLLMENT_KEY. Generate a separate random 32-byte value for each. Encode each as 43 base64url characters without padding. Never commit the secrets. Keep MAIL_KEY stable across deployments. Rotating it ends existing sessions.
 5. Run [the enrollment helper](../scripts/pigeon-enroll) on a device with a browser. Enter ENROLLMENT_KEY at its hidden prompt. Select **Create your passkey** within ten minutes. The Worker blocks further enrollment after registration. You can remove ENROLLMENT_KEY after setup.
-6. Run the test script in [the Worker package](../cloudflare/package.json). Tests use simulated providers and a synthetic passkey. They never send mail.
+6. Run the test scripts in [the Worker package](../cloudflare/package.json) and [the web package](../web/package.json). Tests use simulated providers, a synthetic passkey and invented mail. They never send mail.
 
 For Apple builds, generate the project with XcodeGen from [project.yml](../apple/project.yml). The iPhone and iPad app requires iOS 26. Its screens are in `Sources/iOS`, the Mac screens are in `Sources/Mac`, and both share `Sources/Pigeon`. Select Pigeon-macOS or Pigeon-iOS. Enable Associated Domains for the iOS App ID. Check that the webcredentials entry on the website matches the signed application identifier. Archive Pigeon-iOS to upload it to the matching App Store Connect app.
 

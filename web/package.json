@@ -7,10 +7,12 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.2.0",
+    "@happy-dom/global-registrator": "^21.0.4",
     "typescript": "^5.8.0",
     "vite": "^8.0.0"
   },

@@ -23,7 +23,7 @@ import {
   vaultProof,
 } from "./api"
 import { startAuthentication, startRegistration, type PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser"
-import { clear, el } from "./dom"
+import { clear, el, patch } from "./dom"
 import { formatFault, isAccountGoogle, isAccountPigeon, isStaleFault } from "./format"
 import { parseRecipientInput } from "./sanitize"
 import { getSkin, isUiKind } from "./skins"
@@ -42,10 +42,13 @@ import type {
   PaletteMode,
   ReaderWithBodiesData,
   RichBodyData,
+  SearchHit,
   SearchPageData,
   SubmissionData,
   ThreadRow,
+  ToastState,
   ViewData,
+  ViewRow,
 } from "./types"
 import { renderBand } from "./views/band"
 import { canPickFrom } from "./views/compose"
@@ -113,7 +116,11 @@ const state: AppState = {
 applyPrefs(state.prefs)
 
 const root = document.getElementById("app")!
-let shellEl: HTMLElement | null = null
+let shellEl = root.appendChild(el("div", { class: "shell" }))
+let overlayShown = ""
+let toastShown: ToastState | null = null
+// Where the list was when an email or a draft covered it, for the way back
+let listPlace: { key: string | undefined; top: number } | null = null
 const overlaySlot = el("div", { id: "overlay-slot" })
 const toastSlot = el("div", { id: "toast-slot", "aria-live": "polite" })
 document.body.appendChild(overlaySlot)
@@ -124,7 +131,11 @@ let toastTimer: number | null = null
 let toastSeq = 0
 let autosaveTimer: number | null = null
 let refreshTimer: number | null = null
+let refreshing = false
 let readerSeq = 0
+// The mailbox revisions that the list and the search results come from. Nothing has to load while they are current.
+let rowsRevision = -1
+let hitsRevision = -1
 
 function wireScope(scope: string): unknown {
   if (scope === "@inboxes") return "Inboxes"
@@ -204,62 +215,53 @@ function isInboxScope(scope: string): boolean {
   return scope === "@inboxes" || !!state.dir?.boxes.some((box) => box.id === scope && box.role === "inbox")
 }
 
-function syncOverlayClass(): void {
-  if (!shellEl) return
+function markOverlay(shell: HTMLElement): void {
   const open = state.palette.kind !== "closed" || !!state.settingsOpen || state.foldersOpen
-  shellEl.classList.toggle("has-overlay", open)
-  shellEl.inert = !!state.settingsOpen
+  shell.classList.toggle("has-overlay", open)
+  shell.inert = !!state.settingsOpen
 }
 
-function render(preserveScroll: boolean | { list?: boolean; reader?: boolean } = false): void {
-  const categoryFocused = document.activeElement?.closest("[data-inbox-tabs]") != null
-  const keepList = typeof preserveScroll === "boolean" ? preserveScroll : Boolean(preserveScroll.list)
-  const keepReader = typeof preserveScroll === "boolean" ? preserveScroll : Boolean(preserveScroll.reader)
-  const prevListScroll = keepList ? (root.querySelector<HTMLElement>(".list-scroll")?.scrollTop ?? 0) : 0
-  const prevReaderScroll = keepReader ? (root.querySelector<HTMLElement>(".reader-scroll")?.scrollTop ?? 0) : 0
-  const prevNavScroll = root.querySelector<HTMLElement>(".skin-sidebar-scroll")?.scrollTop ?? 0
+// What the open overlay was built from. While this stays the same, a refresh leaves it alone, with whatever someone types there.
+function overlayContent(): string {
+  const { palette, settingsOpen, foldersOpen, dir, draftRows, scope, prefs } = state
+  return JSON.stringify([palette, settingsOpen && [settingsOpen, dir?.accounts, prefs], foldersOpen && [dir, draftRows.length, scope]])
+}
 
-  clear(root)
+function shell(): HTMLElement {
   if (state.screen === "loading") {
-    shellEl = state.loginError
+    return state.loginError
       ? renderLogin(state, actions, "login", openMailbox)
       : el("div", { class: "shell is-centered" }, el("p", { class: "empty-sub" }, "Connecting…"))
-    root.appendChild(shellEl)
-    return
   }
+  if (state.screen === "login") return renderLogin(state, actions, authRoute?.kind === "enroll" ? "enroll" : "login")
+  return getSkin(state.prefs.layout).renderShell({ state, actions })
+}
 
-  if (state.screen === "login") {
-    shellEl = renderLogin(state, actions, authRoute?.kind === "enroll" ? "enroll" : "login")
-    root.appendChild(shellEl)
-    renderOverlay()
-    renderToast()
-    return
-  }
+/** Brings the page in line with the state. Only what differs is repainted, so this is safe to call at any time. */
+function render(): void {
+  const categoryFocused = document.activeElement?.closest("[data-inbox-tabs]") != null
+  const before = root.querySelector<HTMLElement>(".list-scroll")
+  const top = before?.scrollTop ?? 0
 
-  shellEl = getSkin(state.prefs.layout).renderShell({ state, actions })
-  root.appendChild(shellEl)
-  syncOverlayClass()
+  const next = shell()
+  markOverlay(next)
+  shellEl = patch(shellEl, next) as HTMLDivElement
+
   if (categoryFocused) {
     const selected = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-inbox-tabs] [aria-selected="true"]'))
       .find(tab => tab.offsetWidth > 0)
-    selected?.focus({ preventScroll: true })
-    selected?.scrollIntoView({ block: "nearest", inline: "nearest" })
+    if (selected !== document.activeElement) {
+      selected?.focus({ preventScroll: true })
+      selected?.scrollIntoView({ block: "nearest", inline: "nearest" })
+    }
   }
 
-  if (prevListScroll > 0) {
-    const sc = root.querySelector<HTMLElement>(".list-scroll")
-    if (sc) sc.scrollTop = prevListScroll
-  }
-  if (prevReaderScroll > 0) {
-    const sc = root.querySelector<HTMLElement>(".reader-scroll")
-    if (sc) sc.scrollTop = prevReaderScroll
-  }
-  if (prevNavScroll > 0) {
-    const sc = root.querySelector<HTMLElement>(".skin-sidebar-scroll")
-    if (sc) sc.scrollTop = prevNavScroll
-  }
+  const list = root.querySelector<HTMLElement>(".list-scroll")
+  if (list && list !== before && listPlace && listPlace.key === list.dataset.key) list.scrollTop = listPlace.top
+  if (state.screen === "list") listPlace = null
+  else if (before) listPlace = { key: before.dataset.key, top }
 
-  renderOverlay()
+  refreshOverlay()
   renderToast()
   updateTitle()
 }
@@ -286,12 +288,25 @@ function renderOverlay(): void {
   const body = overlaySlot.querySelector(".settings-body")
   if (body && place) body.scrollTop = place
   if (focused) document.getElementById(focused)?.focus({ preventScroll: true })
-  syncOverlayClass()
+  overlayShown = overlayContent()
+  markOverlay(shellEl)
+}
+
+function refreshOverlay(): void {
+  if (overlayContent() !== overlayShown) return renderOverlay()
+  // Commands depend on what is on the page behind them. The text in the search field and the chosen row stay.
+  const list = document.getElementById("palette-list")
+  if (!list) return
+  const next = list.cloneNode(false) as HTMLElement
+  renderPaletteList(next, state, actions)
+  patch(list, next)
 }
 
 function renderToast(): void {
-  clear(toastSlot)
   const t = state.toast
+  if (t === toastShown) return
+  toastShown = t
+  clear(toastSlot)
   if (!t) return
   toastSlot.appendChild(
     el(
@@ -350,7 +365,7 @@ function dismissToast(): void {
 function applyCursorDom(scrollIntoView: boolean): void {
   const prev = root.querySelector<HTMLElement>(".mail-row.is-cursor")
   if (prev) {
-    if (prev.dataset.cursorId === state.cursorKey) {
+    if (prev.dataset.key === state.cursorKey) {
       if (scrollIntoView) prev.scrollIntoView({ block: "nearest" })
       return
     }
@@ -360,7 +375,7 @@ function applyCursorDom(scrollIntoView: boolean): void {
   if (!state.cursorKey) return
   const rows = root.querySelectorAll<HTMLElement>(".mail-row")
   for (const row of rows) {
-    if (row.dataset.cursorId === state.cursorKey) {
+    if (row.dataset.key === state.cursorKey) {
       row.classList.add("is-cursor")
       row.setAttribute("aria-selected", "true")
       if (scrollIntoView) row.scrollIntoView({ block: "nearest" })
@@ -370,7 +385,7 @@ function applyCursorDom(scrollIntoView: boolean): void {
 }
 
 function updateBandOnly(): void {
-  if (!shellEl || state.screen === "login" || state.screen === "loading") return
+  if (state.screen === "login" || state.screen === "loading") return
   if (state.prefs.layout === "zen") {
     const old = shellEl.querySelector(".band")
     if (old) old.replaceWith(renderBand(state, actions))
@@ -392,6 +407,8 @@ function updateComposeStatus(): void {
     error.hidden = !c.error
     error.textContent = c.error
   }
+  const tracking = document.getElementById("tracking-note")
+  if (tracking) tracking.hidden = !c.trackOpens
   node.textContent = c.sending
     ? "Sending…"
     : c.saving
@@ -421,6 +438,10 @@ function enterLogin(error = ""): void {
   clearHistoryPolling()
   state.epoch += 1
   readerSeq += 1
+  rowsRevision = -1
+  hitsRevision = -1
+  underway.clear()
+  listPlace = null
   state.info = null
   state.undoStack = []
   state.toast = null
@@ -494,85 +515,122 @@ async function loadDraftRows(): Promise<void> {
   }
 }
 
-async function loadView(opts: { more?: boolean; quiet?: boolean; preserveScroll?: boolean } = {}): Promise<void> {
-  const { more = false, quiet = false, preserveScroll = false } = opts
-  const epoch = ++state.epoch
+type MailAction = "Archive" | "Trash" | { Read: boolean } | { Star: boolean }
+
+// What someone just did to a message, and when the server had done it too. An answer from before that still shows the old state.
+const underway = new Set<{ key: ConvKey; action: MailAction; done: number }>()
+
+function keepUnderway(asked: number): void {
+  for (const entry of underway) {
+    const { key, action, done } = entry
+    if (done <= asked) underway.delete(entry)
+    else if (action === "Archive" || action === "Trash") removeThreadLocally(key)
+    else patchThreadLocally(key, "Read" in action ? { unread: !action.Read } : { starred: action.Star })
+  }
+}
+
+// A refresh asks for as many whole pages as the list has now, so new mail never pushes the oldest off its end.
+function sameLength(rows: unknown[]): number {
+  return Math.max(1, Math.ceil(rows.length / PAGE_LIMIT)) * PAGE_LIMIT
+}
+
+function listOnScreen(): boolean {
+  return state.screen === "list" || (state.screen === "reader" && getSkin(state.prefs.layout).hasSplitPane)
+}
+
+/** Adds a page below what is there. Mail that moved between two requests must not show up twice. */
+function joinRows(rows: ViewRow[], page: ViewRow[]): ViewRow[] {
+  const id = (row: ViewRow) => ("Heading" in row ? row.Heading.key : threadCursorId(row.Thread.key))
+  const seen = new Set(rows.map(id))
+  return [...rows, ...page.filter((row) => !seen.has(id(row)))]
+}
+
+// One answer holds 100 rows at most, so a long list takes several.
+async function fetchView(epoch: number, from: string | null, count: number): Promise<ViewData> {
+  const ask = async (after: string | null, limit: number) => (await cmd<{ View: ViewData }>({
+    View: {
+      preset: getSkin(state.prefs.layout).preset,
+      route: {
+        scope: wireScope(state.scope),
+        stack: null,
+        all: false,
+        tab: isInboxScope(state.scope) ? state.tab : null,
+        more: false,
+        open: [],
+      },
+      epoch,
+      after,
+      limit: Math.min(limit, 100),
+      at_revision: null,
+    },
+  })).View
+  const view = await ask(from, count)
+  while (view.next && view.rows.length < count && epoch === state.epoch) {
+    const page = await ask(view.next, count - view.rows.length)
+    view.rows = joinRows(view.rows, page.rows)
+    view.next = page.next
+  }
+  return view
+}
+
+/** `quiet` keeps the list on the page, with everything that was loaded into it, until the new one is here. */
+async function loadView(opts: { more?: boolean; quiet?: boolean } = {}): Promise<void> {
+  const { more = false, quiet = false } = opts
+  const epoch = ++state.epoch, asked = performance.now()
   if (more) state.loadingMore = true
   else if (!quiet) state.loadingList = true
   state.listError = ""
-  if (!quiet) render(preserveScroll)
-
-  const tabParam = isInboxScope(state.scope) ? state.tab : null
-  const after = more ? state.nextCursor : null
+  if (!quiet) render()
 
   try {
-    const [ans] = await Promise.all([
-      cmd<{ View: ViewData }>({
-        View: {
-          preset: getSkin(state.prefs.layout).preset,
-          route: {
-            scope: wireScope(state.scope),
-            stack: null,
-            all: false,
-            tab: tabParam,
-            more: false,
-            open: [],
-          },
-          epoch,
-          after,
-          limit: PAGE_LIMIT,
-          at_revision: null,
-        },
-      }),
+    const [v] = await Promise.all([
+      more ? fetchView(epoch, state.nextCursor, PAGE_LIMIT) : fetchView(epoch, null, quiet ? sameLength(state.rows) : PAGE_LIMIT),
       isDraftsScope(state) && !more ? loadDraftRows() : Promise.resolve(),
     ])
     if (epoch !== state.epoch) return
-    const v = ans.View
     state.view = v
     if (v.revision >= state.revision) state.revision = v.revision
     if (isInboxScope(state.scope) && !v.tabs.some((tab) => tab.id === state.tab)) {
       state.tab = v.active_tab
     }
     state.nextCursor = v.next ?? null
-    if (more) {
-      // Avoid duplicate trailing day heading when paging
-      const lastHeading = [...state.rows].reverse().find((r) => "Heading" in r)
-      const incoming = v.rows.filter((r, i) => {
-        if (i === 0 && "Heading" in r && lastHeading && "Heading" in lastHeading) {
-          return r.Heading.key !== lastHeading.Heading.key
-        }
-        return true
-      })
-      state.rows = [...state.rows, ...incoming]
-    } else {
-      state.rows = v.rows
-    }
+    state.rows = more ? joinRows(state.rows, v.rows) : v.rows
+    if (!more) rowsRevision = v.revision
+    // The rows above this page are older than it.
+    else if (rowsRevision !== v.revision) scheduleRefresh()
+    keepUnderway(asked)
     state.loadingList = false
     state.loadingMore = false
-    const splitReader = state.screen === "reader" && getSkin(state.prefs.layout).hasSplitPane
-    if ((state.screen === "list" || splitReader) && state.searchQuery === null) {
-      render(preserveScroll || more)
-    } else {
-      updateTitle()
-    }
+    if (listOnScreen() && state.searchQuery === null) render()
   } catch (err) {
-    if (epoch !== state.epoch || err instanceof AuthError) return
-    state.loadingList = false
-    state.loadingMore = false
-    if (more) {
-      handleError(err, "Couldn't load more mail.")
-      render(true)
-    } else {
-      state.listError = err instanceof CommandFault ? formatFault(err.fault) : formatFault(err)
-      render()
-    }
+    loadFailed(err, epoch, { more, quiet })
   }
 }
 
-async function loadSearch(query: string, more = false): Promise<void> {
-  const epoch = ++state.epoch
+async function fetchSearch(epoch: number, text: string, from: string | null, count: number): Promise<SearchPageData> {
+  const ask = async (after: string | null, limit: number) => (await cmd<{ SearchPage: SearchPageData }>({
+    SearchMail: { text, scope: "@live", limit: Math.min(limit, 100), after },
+  })).SearchPage
+  const found = await ask(from, count)
+  while (found.more && found.hits.length < count && epoch === state.epoch) {
+    const page = await ask(found.next, count - found.hits.length)
+    found.hits = joinHits(found.hits, page.hits)
+    found.next = page.next
+    found.more = page.more
+  }
+  return found
+}
+
+function joinHits(hits: SearchHit[], page: SearchHit[]): SearchHit[] {
+  const seen = new Set(hits.map((hit) => threadCursorId(hit.row.key)))
+  return [...hits, ...page.filter((hit) => !seen.has(threadCursorId(hit.row.key)))]
+}
+
+async function loadSearch(query: string, opts: { more?: boolean; quiet?: boolean } = {}): Promise<void> {
+  const { more = false, quiet = false } = opts
+  const epoch = ++state.epoch, asked = performance.now()
   if (more) state.loadingMore = true
-  else {
+  else if (!quiet) {
     state.loadingList = true
     state.searchHits = []
     state.searchTotal = 0
@@ -580,33 +638,40 @@ async function loadSearch(query: string, more = false): Promise<void> {
     state.cursorKey = null
   }
   state.listError = ""
-  render(more)
+  if (!quiet) render()
 
   try {
-    const ans = await cmd<{ SearchPage: SearchPageData }>({
-      SearchMail: {
-        text: query,
-        scope: "@live",
-        limit: PAGE_LIMIT,
-        after: more ? state.searchNext : null,
-      },
-    })
+    const p = more ? await fetchSearch(epoch, query, state.searchNext, PAGE_LIMIT)
+      : await fetchSearch(epoch, query, null, sameLength(state.searchHits))
     if (epoch !== state.epoch) return
-    const p = ans.SearchPage
     if (p.revision >= state.revision) state.revision = p.revision
-    state.searchHits = more ? [...state.searchHits, ...p.hits] : p.hits
+    state.searchHits = more ? joinHits(state.searchHits, p.hits) : p.hits
     state.searchTotal = p.total
     state.searchNext = p.more ? p.next : null
+    if (!more) hitsRevision = p.revision
+    else if (hitsRevision !== p.revision) scheduleRefresh()
+    keepUnderway(asked)
     state.loadingList = false
     state.loadingMore = false
-    render(more)
+    if (listOnScreen()) render()
   } catch (err) {
-    if (epoch !== state.epoch || err instanceof AuthError) return
-    state.loadingList = false
-    state.loadingMore = false
-    state.listError = err instanceof CommandFault ? formatFault(err.fault) : formatFault(err)
-    render(more)
+    loadFailed(err, epoch, { more, quiet })
   }
+}
+
+function loadFailed(err: unknown, epoch: number, { more, quiet }: { more: boolean; quiet: boolean }): void {
+  if (epoch !== state.epoch || err instanceof AuthError) return
+  // A refresh that fails leaves the list as it is. The next one tries again.
+  if (more) handleError(err, "Couldn't load more mail.")
+  else if (!quiet || state.loadingList) state.listError = err instanceof CommandFault ? formatFault(err.fault) : formatFault(err)
+  state.loadingList = false
+  state.loadingMore = false
+  if (listOnScreen()) render()
+}
+
+/** Loads the list or the search results again without showing that it does. */
+function reloadList(): Promise<void> {
+  return state.searchQuery !== null ? loadSearch(state.searchQuery, { quiet: true }) : loadView({ quiet: true })
 }
 
 function scheduleRefresh(): void {
@@ -614,25 +679,32 @@ function scheduleRefresh(): void {
   refreshTimer = window.setTimeout(async () => {
     refreshTimer = null
     if (state.screen === "login" || state.screen === "loading") return
+    // One at a time, and never in the middle of something someone asked for.
+    if (refreshing || state.loadingList || state.loadingMore) return scheduleRefresh()
+    refreshing = true
     try {
-      await loadDirectory()
-      if (state.searchQuery !== null) {
-        await loadSearch(state.searchQuery, false)
-      } else {
-        await loadView({ quiet: true, preserveScroll: true })
-      }
-      if (state.screen === "reader" && state.reader) {
-        await refreshReader(state.reader.key)
-      }
-      if (state.palette.kind === "aliases" || state.palette.kind === "fromDraft" || state.palette.kind === "fromDefault") {
-        const listEl = document.getElementById("palette-list")
-        if (listEl) renderPaletteList(listEl, state, actions)
-      }
-      if (state.settingsOpen || state.foldersOpen) renderOverlay()
+      await refresh()
     } catch {
-      // Quiet background refresh
+      // The next notice tries again.
+    } finally {
+      refreshing = false
     }
   }, 300)
+}
+
+async function refresh(): Promise<void> {
+  const dir = await loadDirectory()
+  if (!dir) return
+  // The server also sends a notice when it only wants this page to call again. Then nothing here is out of date.
+  const current = dir.revision === (state.searchQuery !== null ? hitsRevision : rowsRevision)
+  if (!current) await reloadList()
+  if (state.screen === "reader" && state.reader && !state.reader.loading && state.reader.page?.revision !== dir.revision) {
+    await refreshReader(state.reader.key)
+  }
+  // Counts, and labels that depend on the time
+  if (state.view) state.view.clock.now_ms = Date.now()
+  if (state.screen === "compose") refreshOverlay()
+  else if (!current || listOnScreen()) render()
 }
 
 async function openConversation(key: ConvKey): Promise<void> {
@@ -660,7 +732,7 @@ async function openConversation(key: ConvKey): Promise<void> {
     imagesAllowed: new Set(),
     downloading: new Set(),
   }
-  render(getSkin(state.prefs.layout).hasSplitPane ? { list: true } : false)
+  render()
 
   try {
     const ans = await cmd<{ ReaderWithBodies: ReaderWithBodiesData }>({
@@ -689,7 +761,7 @@ async function openConversation(key: ConvKey): Promise<void> {
       patchThreadLocally(key, { unread: false })
       void submitMailAction(key, { Read: true }, { opened: true, silent: true })
     }
-    render(getSkin(state.prefs.layout).hasSplitPane ? { list: true } : false)
+    render()
 
     // Ensure HTML/hydrated content for expanded messages
     for (const m of msgs) {
@@ -701,7 +773,7 @@ async function openConversation(key: ConvKey): Promise<void> {
     if (seq !== readerSeq || err instanceof AuthError || !state.reader) return
     state.reader.loading = false
     state.reader.error = err instanceof CommandFault ? formatFault(err.fault) : formatFault(err)
-    render(getSkin(state.prefs.layout).hasSplitPane ? { list: true } : false)
+    render()
   }
 }
 
@@ -721,7 +793,7 @@ async function refreshReader(key: ConvKey): Promise<void> {
     if (page.messages.length > 0) {
       state.reader.expanded.add(page.messages[page.messages.length - 1].header.id)
     }
-    render(true)
+    render()
   } catch {
     // Ignore background reader refresh error
   }
@@ -757,7 +829,7 @@ async function ensureMessageBody(key: ConvKey, messageId: string): Promise<void>
       })
       if (state.reader && state.reader.key.id === key.id && ans?.RichBody?.html) {
         state.reader.bodies.set(messageId, ans.RichBody.html)
-        render(true)
+        render()
       }
     } catch {
       // Fall back to plain text
@@ -852,7 +924,7 @@ function patchThreadLocally(key: ConvKey, patch: { unread?: boolean; starred?: b
 
 async function submitMailAction(
   key: ConvKey,
-  action: "Archive" | "Trash" | { Read: boolean } | { Star: boolean },
+  action: MailAction,
   opts: { opened?: boolean; silent?: boolean; toastLabel?: string; retried?: boolean } = {},
 ): Promise<void> {
   const payload: Record<string, unknown> = {
@@ -863,8 +935,11 @@ async function submitMailAction(
   }
   if (opts.opened) payload.opened = true
 
+  const entry = { key, action, done: Infinity }
+  underway.add(entry)
   try {
     const ans = await cmd<{ Action: number } | "NoChange">({ SubmitMail: payload })
+    entry.done = performance.now()
     if (ans === "NoChange") return
     if (ans && typeof ans === "object" && typeof ans.Action === "number" && ans.Action > 0) {
       state.revision += 1
@@ -884,11 +959,12 @@ async function submitMailAction(
           getSkin(state.prefs.layout).hasSidebar &&
           (state.screen === "list" || state.screen === "reader")
         ) {
-          render(true)
+          render()
         }
       })
     }
   } catch (err) {
+    underway.delete(entry)
     if (err instanceof CommandFault && isStaleFault(err.fault) && !opts.retried) {
       await loadDirectory()
       await submitMailAction(key, action, { ...opts, retried: true })
@@ -896,8 +972,7 @@ async function submitMailAction(
     }
     if (!opts.silent) handleError(err)
     // Re-sync from server on failure
-    if (state.searchQuery !== null) void loadSearch(state.searchQuery, false)
-    else void loadView({ quiet: true, preserveScroll: true })
+    void reloadList()
   }
 }
 
@@ -945,7 +1020,7 @@ function openDraftInCompose(draft: DraftData, returnTo: "list" | "reader", resto
   }
   state.screen = "compose"
   state.foldersOpen = false
-  render(getSkin(state.prefs.layout).hasSplitPane ? { list: true } : false)
+  render()
   focusComposeInitial()
 }
 
@@ -1120,7 +1195,7 @@ const actions: Actions = {
       if (err instanceof AuthError) return
       showToast("Couldn’t save that. Check your connection and try again.", "bad", 6000)
     }
-    await Promise.allSettled([loadDirectory(), loadView({ quiet: true, preserveScroll: true })])
+    await Promise.allSettled([loadDirectory(), loadView({ quiet: true })])
     renderOverlay()
   },
 
@@ -1155,6 +1230,7 @@ const actions: Actions = {
     state.searchHits = []
     state.searchNext = null
     state.rows = []
+    rowsRevision = -1
     state.nextCursor = null
     state.cursorKey = null
     state.reader = null
@@ -1170,7 +1246,7 @@ const actions: Actions = {
       if (state.screen === "compose" && state.compose) actions.closeCompose()
       state.screen = "list"
       state.reader = null
-      render(true)
+      render()
       return
     }
     if (state.screen === "compose" && state.compose) actions.closeCompose()
@@ -1179,6 +1255,7 @@ const actions: Actions = {
     state.tab = tabId
     state.searchQuery = null
     state.rows = []
+    rowsRevision = -1
     state.nextCursor = null
     state.cursorKey = null
     void loadView()
@@ -1281,9 +1358,9 @@ const actions: Actions = {
   loadMore() {
     if (state.loadingMore) return
     if (state.searchQuery !== null && state.searchNext) {
-      void loadSearch(state.searchQuery, true)
+      void loadSearch(state.searchQuery, { more: true })
     } else if (state.nextCursor) {
-      void loadView({ more: true, preserveScroll: true })
+      void loadView({ more: true })
     }
   },
 
@@ -1297,7 +1374,7 @@ const actions: Actions = {
     state.reader = null
     state.searchQuery = q
     state.foldersOpen = false
-    void loadSearch(q, false)
+    void loadSearch(q)
   },
 
   exitSearch() {
@@ -1307,6 +1384,8 @@ const actions: Actions = {
     state.searchNext = null
     state.searchTotal = 0
     state.cursorKey = null
+    // The mailbox did not follow along behind the search.
+    if (rowsRevision !== state.revision) void loadView({ quiet: rowsRevision >= 0 })
     render()
   },
 
@@ -1317,7 +1396,7 @@ const actions: Actions = {
     try {
       await cmd({ CheckNow: null })
       const directory = await loadDirectory()
-      await loadView({ quiet: true, preserveScroll: true })
+      await reloadList()
       if (!directory) return
       const issue = directory.accounts.find(account => account.trouble)?.trouble
       if (issue) showToast(issue, "warn")
@@ -1336,7 +1415,7 @@ const actions: Actions = {
       state.screen = "list"
       state.reader = null
     }
-    render(true)
+    render()
     void submitMailAction(key, "Archive", { toastLabel: "Marked done" })
   },
 
@@ -1346,14 +1425,14 @@ const actions: Actions = {
       state.screen = "list"
       state.reader = null
     }
-    render(true)
+    render()
     void submitMailAction(key, "Trash", { toastLabel: "Deleted" })
   },
 
   toggleStar(key: ConvKey, currentlyStarred: boolean) {
     const next = !currentlyStarred
     patchThreadLocally(key, { starred: next })
-    render(true)
+    render()
     void submitMailAction(key, { Star: next }, { toastLabel: next ? "Starred" : "Star removed" })
   },
 
@@ -1364,7 +1443,7 @@ const actions: Actions = {
       state.screen = "list"
       state.reader = null
     }
-    render(true)
+    render()
     void submitMailAction(key, { Read: markRead }, { toastLabel: markRead ? "Marked read" : "Marked unread" })
   },
 
@@ -1382,8 +1461,7 @@ const actions: Actions = {
         showToast("Undone")
       }
       await loadDirectory()
-      if (state.searchQuery !== null) await loadSearch(state.searchQuery, false)
-      else await loadView({ quiet: true, preserveScroll: true })
+      await reloadList()
     } catch (err) {
       handleError(err, "Couldn't undo.")
     }
@@ -1392,7 +1470,7 @@ const actions: Actions = {
   backFromReader() {
     state.screen = "list"
     state.reader = null
-    render(true)
+    render()
   },
 
   toggleMessage(msgId: string) {
@@ -1404,7 +1482,12 @@ const actions: Actions = {
       r.expanded.add(msgId)
       void ensureMessageBody(r.key, msgId)
     }
-    render(true)
+    render()
+  },
+
+  showImages(msgId: string) {
+    state.reader?.imagesAllowed.add(msgId)
+    render()
   },
 
   toggleQuoted(msgId: string) {
@@ -1412,14 +1495,14 @@ const actions: Actions = {
     if (!r) return
     if (r.showQuoted.has(msgId)) r.showQuoted.delete(msgId)
     else r.showQuoted.add(msgId)
-    render(true)
+    render()
   },
 
   async loadEarlierMessages() {
     const r = state.reader
     if (!r?.page?.earlier || r.loadingEarlier) return
     r.loadingEarlier = true
-    render(true)
+    render()
     try {
       const ans = await cmd<{ ReaderWithBodies: ReaderWithBodiesData }>({
         ReaderWithBodies: { key: r.key, after: r.page.earlier, bodies: null },
@@ -1434,11 +1517,11 @@ const actions: Actions = {
         if (rich?.html) state.reader.bodies.set(mid, rich.html)
       }
       state.reader.loadingEarlier = false
-      render(true)
+      render()
     } catch (err) {
       if (state.reader) state.reader.loadingEarlier = false
       handleError(err, "Couldn't load earlier messages.")
-      render(true)
+      render()
     }
   },
 
@@ -1447,7 +1530,7 @@ const actions: Actions = {
       await navigator.clipboard.writeText(code)
       if (state.reader) state.reader.copiedCode = code
       showToast(`Copied ${code}`)
-      render(true)
+      render()
     } catch {
       showToast("Couldn't copy code.", "warn")
     }
@@ -1459,7 +1542,7 @@ const actions: Actions = {
     const dlKey = `${messageId}\x1f${att.id}`
     if (r.downloading.has(dlKey)) return
     r.downloading.add(dlKey)
-    render(true)
+    render()
     try {
       const ans = await cmd<{ Attachment: AttachmentData }>({
         Attachment: { key, message: messageId, part: att.id },
@@ -1481,7 +1564,7 @@ const actions: Actions = {
       handleError(err, "Couldn't download attachment.")
     } finally {
       state.reader?.downloading.delete(dlKey)
-      render(true)
+      render()
     }
   },
 
@@ -1567,7 +1650,7 @@ const actions: Actions = {
       const ret = c.returnTo
       state.compose = null
       state.screen = ret === "reader" && state.reader ? "reader" : "list"
-      render(true)
+      render()
 
       const acct = state.dir?.accounts.find((a) => a.info.id === sub.account)
       const manual = sub.waiting?.reason === "manual" || (acct && !acct.rights.can_send)
@@ -1609,7 +1692,7 @@ const actions: Actions = {
     const ret = c.returnTo
     state.compose = null
     state.screen = ret === "reader" && state.reader ? "reader" : "list"
-    render(true)
+    render()
     try {
       if (c.saving) await c.saving
       if (state.info !== session) return
@@ -1617,7 +1700,7 @@ const actions: Actions = {
       await cmd({ DiscardDraft: { id, revision } })
       showToast("Draft discarded")
       await loadDraftRows()
-      if (isDraftsScope(state) && state.screen === "list") render(true)
+      if (isDraftsScope(state) && state.screen === "list") render()
     } catch (err) {
       handleError(err, "Couldn't discard draft.")
     }
@@ -1643,7 +1726,7 @@ const actions: Actions = {
     const ret = c.returnTo
     state.compose = null
     state.screen = ret === "reader" && state.reader ? "reader" : "list"
-    render(true)
+    render()
   },
 
   pickDraftFrom(address: string) {
@@ -1732,9 +1815,9 @@ const actions: Actions = {
     state.prefs = { ...state.prefs, layout }
     savePrefs(state.prefs)
     applyPrefs(state.prefs)
-    render(true)
+    render()
     if (getSkin(layout).preset !== prevPreset && state.screen !== "login" && state.screen !== "loading") {
-      void loadView({ quiet: true, preserveScroll: true })
+      void loadView({ quiet: true })
     }
   },
 
@@ -2023,7 +2106,7 @@ async function openMailbox(): Promise<void> {
 
   try {
     await Promise.all([loadDirectory(), loadView(), loadDraftRows()])
-    if (state.screen === "list") render(true)
+    if (state.screen === "list") render()
   } catch (err) {
     if (!(err instanceof AuthError)) {
       state.listError = formatFault(err)
