@@ -863,12 +863,14 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.deepEqual((await openMail(codeRow.key)).signin, { code: "482913" })
   assert.equal((await openMail(firstMessage.key)).signin, null)
   assert.equal(readable(withCode, "482913") || JSON.stringify(withCode.rows).includes("482913"), false, "the code is encrypted at rest")
-  // The version before this one filed codes under Updates. Only the code moves.
-  await dbInfo({ "x-test-old-label": "Updates", "x-test-old-sorter": "2" })
-  assert.deepEqual(await inPrimary(), [])
-  await directory(first)
-  assert.equal(judged(await awaitBackground()), judged(allRun))
-  assert.deepEqual((await inPrimary()).map(row => row.key.id), [codeRow.key.id])
+  // Earlier versions filed codes under Updates, the first ones without a mark. Only the code moves.
+  for (const version of [{ "x-test-old-sorter": "2" }, {}]) {
+    await dbInfo({ "x-test-old-label": "Updates", ...version })
+    assert.deepEqual(await inPrimary(), [])
+    await directory(first)
+    assert.equal(judged(await awaitBackground()), judged(allRun))
+    assert.deepEqual((await inPrimary()).map(row => row.key.id), [codeRow.key.id])
+  }
 
   // Two legacy devices, only one of which returns before its old 12-hour deadline.
   for (const session of [first, second]) {

@@ -27,10 +27,10 @@ const choices = row => row.bulk ? categories.slice(1) : categories
 const label = i => "email_" + (i + 1)
 
 // Which of those labels. Version 3 moved sign-in codes to Primary, and only this week's are worth moving.
-// Version 2 looked at Primary and at personal addresses. Mistakes there are the ones people notice.
+// Labels without a version are the oldest. In those, look at everything in Primary and at personal addresses too.
 const week = 7 * 24 * 60 * 60 * 1000
-export const outdated = row => !!row.category && row.sorter !== sorter && (row.sorter === 2
-  ? row.date > Date.now() - week && !!codeOf(row) : row.category === "Primary" || isPersonal(row.address))
+export const outdated = row => !!row.category && row.sorter !== sorter &&
+  (!row.sorter && (row.category === "Primary" || isPersonal(row.address)) || row.date > Date.now() - week && !!codeOf(row))
 
 // No raw MIME, full addresses, links, HTML, attachment data or thread history.
 function excerpt(value, limit) {

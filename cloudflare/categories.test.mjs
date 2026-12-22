@@ -91,6 +91,7 @@ test("a new sorter looks again at Primary and at people, and leaves settled mail
   const code = { sorter: 2, subject: "Your login code is 482913", date: Date.now() }
   assert.equal(old("Primary", "friend@gmail.com", { sorter: 2, date: Date.now() }), false)
   assert.equal(old("Updates", "noreply@shop.com", code), true)
+  assert.equal(old("Updates", "noreply@shop.com", { ...code, sorter: undefined }), true, "labels from before versions existed")
   assert.equal(old("Updates", "noreply@shop.com", { ...code, date: Date.now() - 8 * 86400000 }), false, "an old code is no longer useful")
 })
 
