@@ -44,6 +44,13 @@ function fmtClockTime(hour: number, minute: number, hour12: boolean): string {
   return `${h}:${pad2(minute)} ${hour >= 12 ? "PM" : "AM"}`
 }
 
+/** A code in the groups people read it in: "482 913". */
+export function spacedCode(code: string): string {
+  if (!/^\d{6,}$/.test(code)) return code
+  const half = code.length === 8 ? 4 : 3
+  return `${code.slice(0, half)} ${code.slice(half)}`
+}
+
 export function fmtRowTime(ms: number, clock: ViewClock | null): string {
   if (!ms) return ""
   const nowMs = clock ? clock.now_ms : Date.now()

@@ -141,15 +141,27 @@ struct ThreadFacts: Decodable {
     }
 }
 
+/// What the server found in a sign-in email.
+struct SignInMail: Decodable {
+    let code: String?
+}
+
 struct ThreadRow: Decodable, Identifiable {
     let key: MailKey
     var facts: ThreadFacts?
     let participants: String?
+    let signin: SignInMail?
 
     var id: String { "\(key.account)\u{1f}\(key.id)" }
     var title: String { facts?.subject?.nonEmpty ?? "(No subject)" }
     var sender: String {
         participants?.nonEmpty ?? facts?.sender?.nonEmpty ?? facts?.senderAddress?.nonEmpty ?? "Unknown sender"
+    }
+    var code: String? { signin?.code?.nonEmpty }
+
+    /// Codes stop working within minutes, so the list only offers one while it is new.
+    func freshCode(now: Date) -> String? {
+        now.timeIntervalSince1970 - (facts?.date ?? 0) / 1000 < 3600 ? code : nil
     }
 }
 
@@ -261,10 +273,12 @@ struct ReaderMessage: Decodable, Identifiable {
     let header: ReaderMessageHeader?
     let text: String?
     let content: String?
+    let signin: SignInMail?
 
-    private enum CodingKeys: CodingKey { case header, text, content }
+    private enum CodingKeys: CodingKey { case header, text, content, signin }
     private let fallbackID = UUID().uuidString
     var id: String { header?.id ?? fallbackID }
+    var code: String? { signin?.code?.nonEmpty }
 }
 
 struct ReaderPage: Decodable {

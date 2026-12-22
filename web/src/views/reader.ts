@@ -1,8 +1,8 @@
 import type { Actions } from "../actions"
 import { el, keycaps } from "../dom"
-import { fmtAddress, fmtBytes, fmtMessageDate } from "../format"
+import { fmtAddress, fmtBytes, fmtMessageDate, spacedCode } from "../format"
 import { icon } from "../icons"
-import { extractOtpCode, renderHtmlFrame, renderPlainText, sanitizeHtml } from "../sanitize"
+import { renderHtmlFrame, renderPlainText, sanitizeHtml } from "../sanitize"
 import type { AppState, MailAddress, ReaderMessage } from "../types"
 import { compactMessageLinks, mailPreview, senderIcon } from "./mailDisplay"
 
@@ -15,7 +15,6 @@ function renderMessage(
   msg: ReaderMessage,
   isOnly: boolean,
   isLast: boolean,
-  subject: string,
   state: AppState,
   actions: Actions,
 ): HTMLElement {
@@ -146,10 +145,9 @@ function renderMessage(
   // OTP sign-in code strip (on latest message)
   let otpEl: HTMLElement | null = null
   if (isLast) {
-    const code = extractOtpCode(subject, h.text || h.preview || "", msg.from_me, msg.impostor)
+    const code = msg.signin?.code
     if (code) {
       const copied = r.copiedCode === code
-      const display = /^\d{6}$/.test(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code
       otpEl = el(
         "div",
         { class: "otp-bar" },
@@ -162,7 +160,7 @@ function renderMessage(
           },
           icon(copied ? "check" : "copy", 14),
           el("span", null, copied ? "Copied" : "Copy code"),
-          el("span", { class: "otp-code" }, display),
+          el("span", { class: "otp-code" }, spacedCode(code)),
         ),
       )
     }
@@ -286,7 +284,7 @@ export function renderReader(state: AppState, actions: Actions): HTMLElement {
           ),
         )
       : null,
-    ...messages.map((m, i) => renderMessage(m, isOnly, i === messages.length - 1, subject, state, actions)),
+    ...messages.map((m, i) => renderMessage(m, isOnly, i === messages.length - 1, state, actions)),
   )
   tray.appendChild(el("div", { class: "reader-scroll" }, col))
   if (lastMsg && acct?.rights.can_draft !== false) {

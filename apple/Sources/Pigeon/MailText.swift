@@ -26,6 +26,13 @@ enum MailText {
         return text.trimmingCharacters(in: CharacterSet(charactersIn: " |·•-–—:"))
     }
 
+    /// A code in the groups people read it in: “482 913”.
+    static func spaced(code: String) -> String {
+        guard code.count > 5, code.allSatisfy(\.isNumber) else { return code }
+        let half = code.count == 8 ? 4 : 3
+        return code.prefix(half) + " " + code.dropFirst(half)
+    }
+
     /// Splits a plain-text reply from the conversation underneath it.
     /// A message that only forwards something has nothing to split.
     static func splitReply(_ text: String) -> (reply: String, earlier: String?) {

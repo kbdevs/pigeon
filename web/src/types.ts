@@ -119,6 +119,13 @@ export interface ThreadPerson {
   sender: boolean
 }
 
+/** What the server found in a sign-in email. */
+export interface SignInMail {
+  code?: string
+  link?: string
+  service?: string
+}
+
 export interface ThreadRow {
   key: ConvKey
   facts: ThreadFacts
@@ -128,7 +135,7 @@ export interface ThreadRow {
   mailboxes: string[]
   fresh: boolean
   impostor: unknown
-  signin: { code?: string; link?: string; service?: string } | null
+  signin: SignInMail | null
 }
 
 export type ViewRow =
@@ -232,6 +239,7 @@ export interface ReaderMessage {
   header: ReaderMessageHeader
   content: string
   impostor: unknown
+  signin?: SignInMail | null
 }
 
 export interface RichBodyData {

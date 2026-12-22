@@ -120,7 +120,7 @@ struct InboxScreen: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).foregroundStyle(.ink3)
             TextField("Search mail", text: $model.searchText, prompt: Text("Search mail").foregroundStyle(.ink3))
-                .font(.pigeon(.subheadline)).foregroundStyle(.ink)
+                .font(.pigeon(.subheadline)).foregroundStyle(.ink).tint(.blue)
                 .autocorrectionDisabled().textInputAutocapitalization(.never)
                 .submitLabel(.search)
                 .onSubmit { if model.viewData == nil { model.search() } }

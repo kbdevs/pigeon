@@ -73,6 +73,7 @@ struct ComposeScreen: View {
                 .padding(.horizontal, 20)
                 .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
+                .tint(.blue).blueSelection()   // The cursor, and selected text.
             }
             .scrollDismissesKeyboard(.interactively)
             .disabled(compose.action != nil)

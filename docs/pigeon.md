@@ -45,15 +45,17 @@ The combined inbox and each individual inbox open on **Primary**. A refresh keep
 
 | Filter | What appears here |
 | --- | --- |
-| **Primary** | Mail a person wrote to you, school or work mail about you, meeting invitations and requests for a reply |
+| **Primary** | Mail a person wrote to you, school or work mail about you, meeting invitations, requests for a reply and sign-in codes |
 | **Transactions** | Receipts, orders, deliveries, pickups, invoices, bookings, payments and refunds |
-| **Updates** | Security alerts, account changes, build results, social activity, group announcements and informational newsletters |
+| **Updates** | Security alerts, account changes, posted grades, build results, social activity, group announcements and informational newsletters |
 | **Promotions** | Sales, discounts, rewards, new products, abandoned carts and anything asking you to buy or come back |
 | **All Mail** | Every synced message in the selected inbox, including unsorted mail |
 
 Pigeon asks the model to choose one category based on who sent the message and why. Mass mail can’t land in Primary. Pigeon recognizes it by the unsubscribe header and doesn’t offer the model that choice. Group discussions carry the same header, so for those the model decides. A receipt that includes a coupon still belongs in Transactions.
 
-After an update to the sorter, Pigeon looks again at everything in Primary and at mail from personal addresses such as Gmail or iCloud. It starts with the newest and keeps the old label until there is a new decision.
+Sign-in codes skip the model. Pigeon finds them with [plain rules](../cloudflare/codes.mjs) and files the message in Primary, even when it carries an unsubscribe header. The code stays in the encrypted mail list.
+
+After an update to the sorter, Pigeon looks again at the labels that the update affects. It starts with the newest and keeps the old label until there is a new decision. The latest update only moves sign-in codes from the past week to Primary.
 
 Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. That choice applies to every inbox and stays on after you close the app, until you select it again. **Starred** always opens in full. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
 
@@ -62,6 +64,10 @@ To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This au
 New messages appear in **All Mail** as soon as they sync. Pigeon adds each message to a category when the model returns a decision. If sorting fails, the account shows **Sorting delayed**. Pigeon retries during sync after 1 minute, then 2 minutes, then 4 minutes. The delay doubles up to 24 hours. **Check mail** can retry a batch immediately.
 
 For each decision, the Worker sends the sender’s base domain, up to 150 characters of the subject and up to 170 characters of the preview. When many messages wait, up to 12 share a request. It filters links, email addresses and common codes. The remaining text can still contain sensitive information. Pigeon uses `liquid/d1.3-ultra`, requires zero data retention, and disables data collection and fallback providers. It encrypts the result with the mail record.
+
+### Copy a sign-in code
+
+For an hour after a code arrives, iPhone and the web show it on a button in the list. Select the button to copy the code. Pigeon also marks the message as read. The open message shows the code above the text. On iPhone, you can hold a message and select **Copy code**, also when the code is older.
 
 ### Sort earlier mail
 

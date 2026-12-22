@@ -54,5 +54,6 @@ func configureMailTypography() {
         UITextField.appearance(whenContainedInInstancesOf: [UISearchBar.self]).font =
             UIFontMetrics(forTextStyle: .body).scaledFont(for: search)
     }
+    UISearchTextField.appearance().tintColor = .systemBlue   // The cursor, and selected text.
 }
 #endif

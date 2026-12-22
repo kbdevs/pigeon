@@ -14,6 +14,7 @@ struct MailRow: View {
     private var unread: Bool { thread.facts?.unread == true }
     private var starred: Bool { thread.facts?.starred == true }
     private var large: Bool { typeSize.isAccessibilitySize }
+    private var code: String? { selecting ? nil : thread.freshCode(now: .now) }
 
     var body: some View {
         Group {
@@ -35,6 +36,14 @@ struct MailRow: View {
             trashButton.labelStyle(.iconOnly).tint(Color(white: 0.26))
         }
         .contextMenu {
+            if let code = thread.code {
+                Button { copy(code) } label: {
+                    Text("Copy code")
+                    Text(MailText.spaced(code: code))
+                    Image(systemName: "doc.on.doc")
+                }
+                Divider()
+            }
             readButton
             starButton
             Button("Select", systemImage: "checkmark.circle", action: toggle)
@@ -68,21 +77,30 @@ struct MailRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if !large { trailing }
                 }
-                Text(thread.title).font(.pigeon(.callout, weight: unread ? .medium : .regular))
-                    .foregroundStyle(unread ? Color.ink : .ink2)
-                    .lineLimit(large ? 3 : 1)
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(preview).font(.pigeon(.subheadline)).foregroundStyle(.ink3)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let account, !large {
-                        Text(account).font(.pigeon(.caption)).foregroundStyle(.ink3)
-                            .lineLimit(1).truncationMode(.middle)
-                            .frame(maxWidth: 112, alignment: .trailing)
-                            .fixedSize()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(thread.title).font(.pigeon(.callout, weight: unread ? .medium : .regular))
+                            .foregroundStyle(unread ? Color.ink : .ink2)
+                            .lineLimit(large ? 3 : 1)
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            // The code button already says what the preview would. The account tells two logins apart.
+                            Text(code == nil ? preview : account ?? preview).font(.pigeon(.subheadline)).foregroundStyle(.ink3)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let account, code == nil, !large {
+                                Text(account).font(.pigeon(.caption)).foregroundStyle(.ink3)
+                                    .lineLimit(1).truncationMode(.middle)
+                                    .frame(maxWidth: 112, alignment: .trailing)
+                                    .fixedSize()
+                            }
+                        }
                     }
+                    if let code, !large { CodePill(code: code, onCopy: read) }
                 }
-                if large { trailing }
+                if large {
+                    trailing
+                    if let code { CodePill(code: code, onCopy: read).padding(.top, 6) }
+                }
             }
         }
         .padding(.leading, 16)
@@ -96,6 +114,7 @@ struct MailRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
+        .accessibilityActions { if let code = thread.code { Button("Copy code") { copy(code) } } }
     }
 
     private var trailing: some View {
@@ -116,6 +135,17 @@ struct MailRow: View {
         [unread ? "Unread" : nil, thread.sender, thread.title, preview.nonEmpty, date.nonEmpty,
          starred ? "Starred" : nil, thread.facts?.attachment == true ? "Has attachment" : nil,
          account.map { "Sent to \($0)" }].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private func copy(_ code: String) {
+        UIPasteboard.general.string = code
+        model.show("Code copied")
+        read()
+    }
+
+    /// Whoever took the code is done with the message.
+    private func read() {
+        if unread { Task { await model.applyAction(.read(true), to: thread.key) } }
     }
 
     private var readButton: some View {

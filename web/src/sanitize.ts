@@ -364,30 +364,6 @@ function appendLinkified(parent: Node, line: string): void {
   if (last < line.length) parent.appendChild(document.createTextNode(line.slice(last)))
 }
 
-// OTP sign-in code extraction (mirrors client/code_strip.blood spirit; skips sent & impostor)
-const SIGNIN_INTENT =
-  /\b(verification code|verify|security code|sign[- ]?in|log[- ]?in|one[- ]?time|otp|passcode|two[- ]?factor|2fa|authentication code|confirm your|login code|access code)\b/i
-
-const CODE_CANDIDATE =
-  /(?:code(?:\s+is)?|pin(?:\s+is)?|otp(?:\s+is)?|passcode(?:\s+is)?|enter|use)\s*[:#-]?\s*\b([0-9]{4,8}|[0-9]{3}-[0-9]{3}|[A-Z0-9]{4}-[A-Z0-9]{4})\b/i
-
-const STANDALONE_CODE = /^\s*([0-9]{4,8}|[0-9]{3}[\s-][0-9]{3})\s*$/m
-
-const EXCLUDE_YEAR = /^(19|20)\d{2}$/
-
-export function extractOtpCode(subject: string, text: string, fromMe: boolean, impostor: unknown): string | null {
-  if (fromMe || impostor) return null
-  const combined = `${subject}\n${text.slice(0, 2000)}`
-  if (!SIGNIN_INTENT.test(combined)) return null
-  const direct = combined.match(CODE_CANDIDATE)
-  if (direct && !EXCLUDE_YEAR.test(direct[1])) return direct[1]
-  const line = text.slice(0, 1200).match(STANDALONE_CODE)
-  if (line && !EXCLUDE_YEAR.test(line[1])) return line[1].replace(/\s+/g, "")
-  const subj = subject.match(/\b([0-9]{4,8})\b/)
-  if (subj && !EXCLUDE_YEAR.test(subj[1])) return subj[1]
-  return null
-}
-
 // Mailbox validation and sender alias normalization/matching (mirrors libs/post/identities.blood)
 const MAILBOX_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i
 

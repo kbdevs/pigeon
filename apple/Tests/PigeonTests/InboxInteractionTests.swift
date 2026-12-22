@@ -38,6 +38,21 @@ struct InboxInteractionTests {
         #expect(page.rows?.isEmpty == true)
     }
 
+    @Test func theListOffersACodeOnlyWhileItIsNew() throws {
+        func row(_ signin: String) throws -> ThreadRow {
+            let json = #"{"key":{"account":"one","id":"a"},"facts":{"date":1000000000},"signin":\#(signin)}"#
+            return try JSONDecoder().decode(ThreadRow.self, from: Data(json.utf8))
+        }
+        let arrived = Date(timeIntervalSince1970: 1_000_000), mail = try row(#"{"code":"482913"}"#)
+        #expect(mail.freshCode(now: arrived.addingTimeInterval(59 * 60)) == "482913")
+        #expect(mail.freshCode(now: arrived.addingTimeInterval(61 * 60)) == nil)
+        #expect(mail.code == "482913", "the menu and the open message keep it")
+        #expect(try row("null").code == nil)
+        let message = #"{"text":"Hi","signin":{"code":"482913"}}"#
+        #expect(try JSONDecoder().decode(ReaderMessage.self, from: Data(message.utf8)).code == "482913")
+        #expect(try JSONDecoder().decode(ReaderMessage.self, from: Data(#"{"text":"Hi"}"#.utf8)).code == nil, "an older server sends nothing")
+    }
+
     @Test func turningAnAccountOffRemovesOnlyItsRows() throws {
         var page = try view()
         let other = #"{"rows":[{"Thread":{"key":{"account":"two","id":"b"}}}],"next":"80"}"#

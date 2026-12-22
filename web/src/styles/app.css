@@ -377,6 +377,20 @@
   min-width: 0;
 }
 
+.mail-row .row-code {
+  flex: none;
+  height: 28px;
+  margin: -4px 0 -4px auto;
+}
+
+.row-main:has(.row-code) {
+  align-items: center;
+}
+
+.row-main:has(.row-code) .row-subject {
+  flex-shrink: 1;
+}
+
 .row-account {
   grid-area: account;
   align-items: center;
@@ -506,6 +520,12 @@
 
   .row-preview {
     font-size: calc(13px * var(--scale));
+  }
+
+  .mail-row .row-code {
+    justify-self: start;
+    height: 34px;
+    margin: 5px 0 3px;
   }
 
   .row-account {

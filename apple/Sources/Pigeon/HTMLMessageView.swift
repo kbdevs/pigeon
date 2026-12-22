@@ -80,6 +80,7 @@ struct HTMLMessageView: WebViewRepresentable {
         view.scrollView.contentInsetAdjustmentBehavior = .never
         view.isOpaque = false
         view.backgroundColor = .white
+        view.tintColor = .systemBlue   // Selected text. The app’s near-white vanishes on a white email.
         #endif
         view.loadHTMLString(message.document(showEarlier: showEarlier), baseURL: nil)
         return view

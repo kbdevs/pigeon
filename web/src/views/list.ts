@@ -1,6 +1,6 @@
 import type { Actions } from "../actions"
 import { el, keycaps, modSymbol } from "../dom"
-import { fmtCount, fmtRowTime } from "../format"
+import { fmtCount, fmtRowTime, spacedCode } from "../format"
 import { icon } from "../icons"
 import type { AppState, ConvKey, DraftRowData, ThreadRow } from "../types"
 import { mailPreview, senderIcon } from "./mailDisplay"
@@ -48,6 +48,8 @@ function buildRow(
     : item.to.join(", ") || "Draft"
   const senderLabel = sender || "(No sender)"
   const subject = data.subject || "(No subject)"
+  // Codes stop working within minutes, so the list only offers one while it is new.
+  const code = isThread && Date.now() - item.facts.date < 3_600_000 ? item.signin?.code : undefined
   const isCursor = state.cursorKey === id
   const isReading = activeKey === id
   const tools: HTMLElement[] = []
@@ -94,7 +96,16 @@ function buildRow(
       "div",
       { class: "row-main", role: "gridcell" },
       el("span", { class: "row-subject", title: subject, dir: "auto" }, mailPreview(subject)),
-      data.preview ? el("span", { class: "row-preview", dir: "auto" }, mailPreview(data.preview)) : null,
+      data.preview && !code ? el("span", { class: "row-preview", dir: "auto" }, mailPreview(data.preview)) : null,
+      isThread && code ? el("button", {
+        class: "otp-btn row-code", type: "button", title: "Copy code", "aria-label": `Copy code ${code}`,
+        onClick: (ev: MouseEvent) => {
+          ev.stopPropagation()
+          // Whoever took the code is done with the message.
+          if (item.facts.unread) actions.toggleRead(item.key, true)
+          actions.copyOtp(code)
+        },
+      }, icon("copy", 13), el("span", { class: "otp-code" }, spacedCode(code))) : null,
     ),
     showAccount && address
       ? el("div", { class: "row-account", title: address, role: "gridcell" },

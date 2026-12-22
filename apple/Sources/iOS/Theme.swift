@@ -11,6 +11,29 @@ extension ShapeStyle where Self == Color {
     static var ink3: Color { Color(white: 0.54) }
 }
 
+extension View {
+    /// Text selected inside this scroll view’s content is the system blue. The app’s near-white vanishes on a white email.
+    func blueSelection() -> some View { background { SelectionTint().accessibilityHidden(true) } }
+}
+
+/// Text that is only read ignores `tint` and takes the color of the UIKit view around it. A text field follows `tint`.
+private struct SelectionTint: UIViewRepresentable {
+    final class Finder: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            // The view that holds the content, so the refresh spinner beside it stays gray.
+            sequence(first: self as UIView, next: \.superview).first { $0.superview is UIScrollView }?.tintColor = .systemBlue
+        }
+    }
+
+    func makeUIView(context: Context) -> Finder {
+        let view = Finder()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+    func updateUIView(_ view: Finder, context: Context) {}
+}
+
 /// The one thing to do on a screen.
 struct SolidButtonStyle: ButtonStyle {
     var wide = false

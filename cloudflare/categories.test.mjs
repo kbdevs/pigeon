@@ -51,6 +51,18 @@ test("classify returns one filter for each message and accepts only the offered 
   await assert.rejects(answer([choice("unknown"), choice("unknown"), choice("primary")]), { message: "Invalid mail category" })
 })
 
+test("sign-in codes go to Primary without a request, also from mass mail", async () => {
+  const code = { address: "noreply@business.com", subject: "Your login code", snippet: "", code: "482913", bulk: true }
+  const older = { address: "noreply@business.com", subject: "482913 is your login code", snippet: "" }
+  assert.deepEqual(await classify([code, older], "key", () => assert.fail("no request")), ["Primary", "Primary"])
+  const other = subject => ({ address: "sender@business.com", subject })
+  assert.deepEqual(await classify([other("One"), code, other("Two")], "key", async (_url, init) => {
+    const { state } = JSON.parse(init.body)
+    assert.deepEqual([state.email_1.subject, state.email_2.subject, state.email_3], ["One", "Two", undefined])
+    return Response.json({ answers: { email_1: { type: "choice", choice: "updates" }, email_2: { type: "choice", choice: "promotions" } } })
+  }), ["Updates", "Primary", "Promotions"])
+})
+
 test("classify rejects provider failures, invalid answers, truncation, and invalid JSON", async () => {
   const rows = [{ address: "sender@example.org" }]
   await assert.rejects(classify(rows, "key", async () => new Response("", { status: 503 })), { message: "Classification unavailable" })
@@ -75,6 +87,11 @@ test("a new sorter looks again at Primary and at people, and leaves settled mail
   assert.equal(old("Promotions", "deals@shop.com"), false)
   assert.equal(old(undefined, "friend@gmail.com"), false, "unsorted mail is not an old label")
   assert.equal(old("Primary", "friend@gmail.com", { sorter }), false)
+  // Version 2 had those right. It only missed sign-in codes.
+  const code = { sorter: 2, subject: "Your login code is 482913", date: Date.now() }
+  assert.equal(old("Primary", "friend@gmail.com", { sorter: 2, date: Date.now() }), false)
+  assert.equal(old("Updates", "noreply@shop.com", code), true)
+  assert.equal(old("Updates", "noreply@shop.com", { ...code, date: Date.now() - 8 * 86400000 }), false, "an old code is no longer useful")
 })
 
 test("previews drop the invisible padding that marketing mail adds", () => {

@@ -57,6 +57,7 @@ struct AddAccountScreen: View {
                 .contentShape(Rectangle())
                 .onTapGesture { focus = .password }
             }
+            .tint(.blue)
             Link(destination: provider.passwordHelp) {
                 HStack(spacing: 6) {
                     Text("Create an app password at \(provider.name)")

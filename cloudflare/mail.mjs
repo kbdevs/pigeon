@@ -5,6 +5,7 @@ import { verifySmtp, sendSmtp } from "./smtp.mjs"
 import { validEmail } from "./address.mjs"
 import { senderIcon } from "./sender-icons.mjs"
 import { categoryView, classify, decisionFailure, oldPlaceholder, outdated, sorter } from "./categories.mjs"
+import { codeOf, signInCode } from "./codes.mjs"
 import { refreshOutlook } from "./outlook.mjs"
 import { prepareTracking } from "./tracking.mjs"
 import { fetchOutlookBody, fetchOutlookInbox, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
@@ -41,12 +42,12 @@ function connection({ provider, address, alias }, password) {
 
 function thread(row) {
   const { id, account, date, subject, sender, address, snippet, attachment } = row
-  const key = { id, account }
+  const key = { id, account }, code = codeOf(row)
   const facts = { ...key, subject, date, category: row.category ?? null, sender_icon: senderIcon(row), team: false, unread: !!row.unseen,
     starred: !!row.starred, attachment: !!attachment, invite: false, messages: 1, sender, preview: savedPreview(snippet),
     sender_address: address, unread_count: Number(row.unseen), draft: false }
   return { key, facts, participants: sender || address, people: [{ name: sender, address, me: false, sender: true }],
-    lead: id, mailboxes: [account + "/inbox"], fresh: false, impostor: null, signin: null }
+    lead: id, mailboxes: [account + "/inbox"], fresh: false, impostor: null, signin: code ? { code } : null }
 }
 
 function addresses(items = []) {
@@ -96,6 +97,13 @@ async function restoreInlineImages(html, attachments, getFile) {
 function isBulk(headers) {
   const get = name => headers.find(header => header.key === name)?.value.trim() || ""
   return !!get("list-unsubscribe") && !/^list$/i.test(get("precedence")) && !get("x-google-group-id")
+}
+
+// What the message says, for the list, and the sign-in code in it. Some plain text versions leave the code out.
+async function gist(subject, { text, html }, bulk) {
+  const words = text || (html ? await visibleText(html) : "")
+  const code = signInCode(subject, words, bulk) ?? (text && html && /\bcode\b/i.test(subject + text) ? signInCode(subject, await visibleText(html), bulk) : null)
+  return { snippet: preview(words), ...(code ? { code } : {}) }
 }
 
 async function parseMessage(raw) {
@@ -261,7 +269,7 @@ export class MailStore {
     const id = row.id
     const { content, files, date, subject, bulk } = await parseMessage(msg.raw)
     Object.assign(row, { date, subject, sender: content.from.name.slice(0, 200), address: content.from.address.slice(0, 320),
-      snippet: preview(content.text || (content.html && await visibleText(content.html))),
+      ...await gist(subject, content, bulk),
       attachment: !!content.attachments.length || !!msg.hasAttachments })
     if (bulk) row.bulk = true
     if (summaryOnly || msg.headerOnly) return
@@ -502,7 +510,8 @@ export class MailStore {
       const saved = await this.commit(book => {
         const current = book.get(row.id)
         if (!current || current.files.length) return false
-        book.put({ ...current, snippet: updated.snippet, attachment: current.attachment || updated.attachment, files: updated.files })
+        book.put({ ...current, snippet: updated.snippet, attachment: current.attachment || updated.attachment, files: updated.files,
+          ...(updated.code ? { code: updated.code } : {}) })
       }, () => {
         for (const write of writes) this.put(...write)
         this.bump()
@@ -531,7 +540,9 @@ export class MailStore {
     const header = { ...body, attachments: (body.attachments || []).filter(file => !file.inline), id, date, sender_icon: senderIcon(row), preview: snippet, quoted: null, parts: [], mailboxes: [account + "/inbox"],
       mime: html ? "text/html" : "text/plain", fetchable: false, unread: !!row.unseen, starred: !!row.starred,
       images_allowed: false, images_guarded: true, automated: null, problem: null, arrived_at: null }
-    const message = { header, text: body.text, text_cut: null, content: "Loaded", from_raw: row.address, from_me: false, impostor: null }
+    const { code } = row.code ? row : await gist(subject, loaded, row.bulk)
+    const message = { header, text: body.text, text_cut: null, content: "Loaded", from_raw: row.address, from_me: false, impostor: null,
+      signin: code ? { code } : null }
     return { ReaderWithBodies: { page: { earlier: null, failure: null, failed: 0, ready: 1, total: 1,
       key: { account, id }, title: subject, revision: this.revision, messages: [message] }, bodies: html ? [[id, rich]] : [] } }
   }

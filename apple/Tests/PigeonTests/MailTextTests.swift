@@ -18,6 +18,12 @@ struct MailTextTests {
         #expect(MailText.preview(raw) == clean)
     }
 
+    @Test(arguments: [("4821", "4821"), ("48213", "48213"), ("482913", "482 913"), ("7710342", "771 0342"),
+                      ("30719264", "3071 9264"), ("M4P-2TQ", "M4P-2TQ"), ("k3x9m2pq", "k3x9m2pq")])
+    func codesReadInGroups(code: String, shown: String) {
+        #expect(MailText.spaced(code: code) == shown)
+    }
+
     @Test func previewsDoNotRepeatTheSubject() {
         #expect(MailText.preview("Security alert New sign-in on Mac", subject: "Security alert") == "New sign-in on Mac")
         #expect(MailText.preview("Security alert", subject: "Security alert") == "Security alert")

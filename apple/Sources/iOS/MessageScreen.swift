@@ -57,6 +57,7 @@ struct MessageScreen: View {
             }
             .frame(maxWidth: 720, minHeight: viewport, alignment: .top)
             .frame(maxWidth: .infinity)
+            .blueSelection()
         }
         .id(key)
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 44 } action: { _, past in
@@ -96,6 +97,7 @@ struct MessageScreen: View {
             SenderLine(model: model, name: message.header?.from?.title ?? row?.sender ?? "Unknown sender",
                        address: message.header?.from?.address, icon: message.header?.senderIcon,
                        date: message.header?.date, recipients: recipients(of: message.header)) { details = message.header }
+            if let code = message.code ?? row?.code { CodeStrip(code: code).padding(.top, 14) }
             let files = (message.header?.attachments ?? []).filter { $0.inline != true }
             if !files.isEmpty { AttachmentStrip(model: model, key: key, message: message.header?.id, files: files) }
             Letter(html: plainText ? nil : reader?.bodies[message.id]?.html,
@@ -116,6 +118,7 @@ struct MessageScreen: View {
             SenderLine(model: model, name: row.sender, address: row.facts?.senderAddress, icon: row.facts?.senderIcon,
                        date: row.facts?.date, recipients: account.map { "to " + $0.label } ?? " ") {}
                 .disabled(true)
+            if let code = row.code { CodeStrip(code: code).padding(.top, 14) }
         }
         if model.readerKey == key, !model.loadingReader {
             VStack(spacing: 14) {

@@ -199,9 +199,9 @@ function instrumentTestWorker(script) {
           if (failures) globalThis.__testDecisionFailures = Number(failures)
           globalThis.__testChoice = ${request}.headers.get("x-test-choice") || globalThis.__testChoice
           // Labels as an older version left them, without the mark of the sorter that chose them.
-          const oldLabel = ${request}.headers.get("x-test-old-label")
+          const oldLabel = ${request}.headers.get("x-test-old-label"), oldSorter = Number(${request}.headers.get("x-test-old-sorter")) || undefined
           if (oldLabel) await this.index.messages.commit(book => {
-            for (const { sorter, categoryConfirmed, ...row } of this.index.messages.rows.values()) book.put({ ...row, category: oldLabel })
+            for (const { sorter, categoryConfirmed, ...row } of this.index.messages.rows.values()) book.put({ ...row, category: oldLabel, sorter: oldSorter })
           })
           const syncDelay = ${request}.headers.get("x-test-sync-delay")
           if (syncDelay) globalThis.__testSyncDelay = Number(syncDelay)
@@ -227,6 +227,13 @@ function instrumentTestWorker(script) {
               "--inline-boundary\\r\\nContent-Type: image/png\\r\\nContent-ID: <big>\\r\\nContent-Disposition: inline; filename=big.png\\r\\n" +
               "Content-Transfer-Encoding: base64\\r\\n\\r\\n" + "AQID".repeat(21846) + "\\r\\n--inline-boundary--\\r\\n" }]
           }
+          const codeUID = ${request}.headers.get("x-test-add-code")
+          if (codeUID) (globalThis.__testNewMail[codeUID] ||= []).push({ uid: 50, unseen: true, starred: false, raw:
+            "From: Example Access <noreply@access.sample-store.net>\\r\\nTo: " + codeUID + "\\r\\nDate: " + new Date().toUTCString() +
+            "\\r\\nMessage-ID: <code@sample-store.net>\\r\\nSubject: Example Access login code\\r\\nList-Unsubscribe: <https://sample-store.net/u>\\r\\n" +
+            "MIME-Version: 1.0\\r\\nContent-Type: text/html; charset=UTF-8\\r\\n\\r\\n" +
+            "<h1>Your Example Access code</h1><table><tr>" + [..."482913"].map(n => "<td>" + n + "</td>").join("") +
+            "</tr></table><p>This code expires after 10 minutes.</p>" })
           if (${request}.headers.get("x-test-await")) await globalThis.__testBackground
           return Response.json({
             progress: this.sql.exec("SELECT * FROM sort_progress").toArray(),
@@ -842,6 +849,26 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   await dbInfo({ "x-test-queue-sort": "1" })
   await directory(nativeSession)
   assert.equal(judged(await awaitBackground()), judged(allRun), "never replay a completed request")
+
+  // A sign-in code goes straight to Primary. The model never hears about it, and every device gets the code to copy.
+  await dbInfo({ "x-test-add-code": "first@example.com" })
+  await cmd(first, { CheckNow: null })
+  const withCode = await awaitBackground()
+  assert.equal(judged(withCode), judged(allRun))
+  const inPrimary = async () => (await inbox(second, "primary")).rows.map(row => row.Thread)
+  const [codeRow, ...rest] = await inPrimary()
+  assert.deepEqual([codeRow.facts.subject, codeRow.signin, rest.length], ["Example Access login code", { code: "482913" }, 0])
+  assert.ok((await inbox(first, "all")).rows.every(row => row.Thread.signin === null || row.Thread.key.id === codeRow.key.id))
+  const openMail = async key => (await cmd(first, { ReaderWithBodies: { key, after: null, bodies: null } })).ReaderWithBodies.page.messages[0]
+  assert.deepEqual((await openMail(codeRow.key)).signin, { code: "482913" })
+  assert.equal((await openMail(firstMessage.key)).signin, null)
+  assert.equal(readable(withCode, "482913") || JSON.stringify(withCode.rows).includes("482913"), false, "the code is encrypted at rest")
+  // The version before this one filed codes under Updates. Only the code moves.
+  await dbInfo({ "x-test-old-label": "Updates", "x-test-old-sorter": "2" })
+  assert.deepEqual(await inPrimary(), [])
+  await directory(first)
+  assert.equal(judged(await awaitBackground()), judged(allRun))
+  assert.deepEqual((await inPrimary()).map(row => row.key.id), [codeRow.key.id])
 
   // Two legacy devices, only one of which returns before its old 12-hour deadline.
   for (const session of [first, second]) {
