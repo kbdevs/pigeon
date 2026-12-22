@@ -26,6 +26,10 @@ const encode = s => new TextEncoder().encode(s)
 const asCount = rows => ({ total: rows.length, unread: rows.filter(r => r.unseen).length })
 const fault = reason => ({ fault: { reason } })
 const missing = () => fault("This item changed. Refresh and try again.")
+// What a person can do about a sync that fails. The words come from imap.mjs.
+const troubles = { password: "The app password stopped working", "app-password": "This account needs an app password",
+  "imap-off": "Mail access (IMAP) is turned off", busy: "The mail provider asked Pigeon to wait",
+  timeout: "Couldn’t reach the mail provider", connection: "Couldn’t reach the mail provider" }
 const inlineImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 const maxInlineImage = 256 * 1024
 const maxInlineImages = 1024 * 1024
@@ -91,7 +95,8 @@ async function restoreInlineImages(html, attachments, getFile) {
       file.inline = true
     },
   })
-  return rewrite.transform(new Response(html)).text()
+  // Without its embedded pictures, a message with broken markup still opens.
+  return rewrite.transform(new Response(html)).text().catch(() => html)
 }
 
 // What the message says, for the list, and the sign-in code in it. Some plain text versions leave the code out.
@@ -101,8 +106,17 @@ async function gist(subject, { text, html }, bulk) {
   return { snippet: preview(words), ...(code ? { code } : {}) }
 }
 
+// Everything above the first empty line
+function headersOf(raw) {
+  const bytes = typeof raw === "string" ? encode(raw) : raw
+  const end = bytes.findIndex((byte, i) => byte === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10)
+  return end < 0 ? bytes : bytes.subarray(0, end + 4)
+}
+
 async function parseMessage(raw) {
-  const mail = await PostalMime.parse(raw)
+  // A message with too many layers to read still says who sent it and why.
+  let layered = false
+  const mail = await PostalMime.parse(raw).catch(() => { layered = true; return PostalMime.parse(headersOf(raw)) })
   const text = (mail.text || "").slice(0, 200000)
   const originalHtml = mail.html || ""
   const html = originalHtml.slice(0, 300000)
@@ -118,7 +132,7 @@ async function parseMessage(raw) {
       downloadable, cached: downloadable, too_large: !downloadable, inline: false, ...(contentId ? { contentId } : {}) }
   })
   const content = { from, to: addresses(mail.to), cc: addresses(mail.cc), replyTo: addresses(mail.replyTo), text, html, attachments,
-    messageID: mail.messageId || null, clipped: text.length < (mail.text || "").length || originalHtml.length > 300000 }
+    messageID: mail.messageId || null, clipped: layered || text.length < (mail.text || "").length || originalHtml.length > 300000 }
   return { content, files, subject: (mail.subject || "").slice(0, 998), date: Date.parse(mail.date) || Date.now(), headers: mail.headers }
 }
 
@@ -153,6 +167,18 @@ export class MailStore {
   tally(lane, total, done) {
     this.sql.exec("INSERT INTO sort_progress VALUES(?,'counting',?,?,0,0,NULL,?) ON CONFLICT(lane) DO UPDATE SET " +
       "total=total+excluded.total, done=done+excluded.done, updated=excluded.updated", lane, total, done, Date.now())
+  }
+  // How the checks of one account go, to find out why it stopped. Counts and one fixed word, under a random ID.
+  // A healthy account writes this every ten minutes at most.
+  health(id, issue, started) {
+    const all = this.index.health ??= new Map(), now = Date.now(), last = all.get(id) ?? { total: 0, failed: 0, written: 0 }
+    const next = { total: last.total + 1, failed: last.failed + (issue ? 1 : 0), issue, written: last.written }
+    if (issue || last.issue || now - last.written > 600000) {
+      this.progress("sync " + id.slice(0, 6), { state: issue ? "failed" : "ok", total: next.total, done: next.total - next.failed,
+        failed: next.failed, unavailable: now - started, issue })
+      next.written = now
+    }
+    all.set(id, next)
   }
   bump() { this.sql.exec("UPDATE mailbox_revision SET value=value+1") }
   get revision() { return this.sql.exec("SELECT value FROM mailbox_revision").one().value }
@@ -296,6 +322,8 @@ export class MailStore {
     if (this.index.batch?.account === a.id) await this.index.batch.finished
     if (this.busy.has(a.id)) return
     this.busy.add(a.id)
+    const started = Date.now()
+    let issue = null
     try {
       const known = (await this.all("message")).filter(m => m.account === a.id)
       const baseline = a.uidValidity ?? known[0]?.validity
@@ -316,7 +344,9 @@ export class MailStore {
         row.unseen = msg.unseen
         row.starred = msg.starred
         if (!old) {
-          await this.prepareMessage(row, msg, writes)
+          // One message nobody can read must not stop the whole account. It stays in the list without a name.
+          try { await this.prepareMessage(row, msg, writes) }
+          catch { Object.assign(row, { subject: "", sender: "", address: "", snippet: "", date: Date.now(), attachment: false, ...row }) }
           if (established) {
             row.sortAttempts = 0
           }
@@ -340,13 +370,15 @@ export class MailStore {
       a.trouble = null
       a.uidValidity = uidValidity
       if (a.provider !== "outlook") a.lastUID = messages.reduce((max, msg) => Math.max(max, msg.uid), established ? previousUID : 0)
-    } catch {
-      a.trouble = "Couldn’t sync mail"
+    } catch (err) {
+      issue = err?.reason ?? "pigeon " + err?.name
+      a.trouble = troubles[issue] ?? "Couldn’t sync mail"
       this.bump()
     } finally {
       try {
         a.checked = Date.now()
         this.put("account", a.id, await this.pack("account", a.id, a))
+        this.health(a.id, issue, started)
       } finally { this.busy.delete(a.id) }
     }
   }
@@ -367,8 +399,8 @@ export class MailStore {
       const room = Math.max(0, 16 - this.asked)
       const queue = (await this.all("message")).filter(due)
         .sort((a, b) => isNew(b) - isNew(a) || (a.sortAttempts || 0) - (b.sortAttempts || 0) || b.date - a.date)
-      // The model judges a message best on its own. Only a long backlog shares requests.
-      const size = queue.length > room * 12 ? 12 : 1, pending = queue.slice(0, room * size), groups = []
+      // The model judges a message best on its own. Only a long backlog of unsorted mail shares requests.
+      const size = queue.filter(row => !row.category).length > room * 12 ? 12 : 1, pending = queue.slice(0, room * size), groups = []
       for (let i = 0; i < pending.length; i += size) groups.push(pending.slice(i, i + size))
       const decide = async group => {
         const rows = group.filter(row => !this.busy.has(row.account))
@@ -421,18 +453,23 @@ export class MailStore {
         if (failed === done) break
       }
       if (done) this.progress("incoming", { state: failed ? "retry" : "sorted", total: pending.length, done, failed, issue })
-      return changed
+      // With more waiting, ask the devices to come back for the next round.
+      return changed || !failed && done > 0 && queue.length > done
     } finally { this.busy.delete("sort") }
   }
-  async syncDue(force = false) {
+  // Every account that is due, three at a time. A slow one holds up its own place only.
+  async syncDue(force = false, changed = () => {}) {
     const due = (await this.all("account")).filter(a => force || Date.now() - a.checked > 90000)
       .sort((a, b) => a.checked - b.checked)
-    const before = this.revision
-    const count = force ? due.length : Math.min(3, due.length)
-    for (let i = 0; i < count; i += 3) {
-      await Promise.all(due.slice(i, i + 3).map(a => this.sync(a)))
-    }
-    return this.revision !== before
+    const start = this.revision
+    let shown = start
+    await Promise.all([0, 1, 2].map(async () => {
+      for (let a; (a = due.shift());) {
+        await this.sync(a)
+        if (this.revision !== shown) { shown = this.revision; changed() }
+      }
+    }))
+    return this.revision !== start
   }
   // Accounts the owner took out of the combined Inbox. Kept apart from the account row,
   // so a sync that started earlier cannot undo the choice.

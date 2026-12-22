@@ -35,7 +35,9 @@ To keep an account out of **Inbox**, turn it off in the same place, or under **S
 
 For a new message, select **From** to change the sending account. Pigeon keeps the same draft when you switch. Replies and forwarded messages use the original account. On Mac and web, discarding a draft removes it from all devices immediately. On iPhone, you can undo sending, discarding, archiving and moving to Trash for 5 seconds. If you leave the app during that time, Pigeon finishes the action.
 
-The Worker checks mail when a signed-in client requests the mailbox directory. The web client and the iPhone app keep a connection that tells them when mail changes. A browser tab closes it after a minute in the background and reconnects when you return. Other clients refresh about once a minute. Automatic checks cover up to three accounts at a time, starting with the oldest check. **Check mail** requests all accounts. No Mac service or private tunnel is required.
+The Worker checks mail when a signed-in client requests the mailbox directory. The web client and the iPhone app keep a connection that tells them when mail changes. A browser tab closes it after a minute in the background and reconnects when you return. Other clients refresh about once a minute. Each check covers every account that was last checked more than 90 seconds ago, three at a time, and shows new mail as soon as its account answers. **Check mail** checks all accounts right away. No Mac service or private tunnel is required.
+
+If an account can’t sync, the mailbox list says why, such as an app password that stopped working or IMAP that is turned off. One message that Pigeon can’t read never stops the others. It shows what it can and tries the rest again.
 
 The first IMAP sync reads the newest 40 messages in each inbox. Later checks keep cached messages while they remain in the inbox. If more than 40 messages arrive, Pigeon reads them in batches on successive checks. Search covers the cached sender, subject and preview. Pigeon can save only the headers when an attachment is large or a sync reaches its download limit. When you open the message, Pigeon requests the missing text and HTML from the provider. Large attachments can still require the provider’s app. Pigeon stores drafts in its own database and sends through the provider.
 
@@ -57,7 +59,9 @@ Sign-in codes skip the model. Pigeon finds them with [plain rules](../cloudflare
 
 Mail saved before December 21, 2026 was sorted without that check. For whatever is still in Primary, Pigeon asks the mail provider for the headers and then files the mass mail again. It reads headers only and doesn’t mark anything as read.
 
-After an update to the sorter, Pigeon looks again at the labels that the update affects. It starts with the newest and keeps the old label until there is a new decision. The latest update looks at college mail in Primary.
+Apple’s Hide My Email shows every sender with an iCloud address. Pigeon reads the real sender from it, so a company behind it is sorted like any other company and shows its logo.
+
+After an update to the sorter, Pigeon looks again at the labels that the update affects. It starts with the newest and keeps the old label until there is a new decision. The latest update looks once at everything in Primary that didn’t come from a personal address.
 
 Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. That choice applies to every inbox and stays on after you close the app, until you select it again. **Starred** always opens in full. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
 

@@ -24,10 +24,30 @@ export function savedPreview(text) {
 export async function visibleText(html) {
   let text = "", hidden = 0
   const add = more => { if (!hidden && text.length < 8000) text += more }
-  await new HTMLRewriter()
-    .on("*", { element: () => add("\n") })
-    .on("style, script, title", { element(tag) { hidden++; tag.onEndTag(() => { hidden-- }) } })
-    .onDocument({ text: chunk => add(chunk.text) })
-    .transform(new Response(html)).arrayBuffer()
+  try {
+    await new HTMLRewriter()
+      .on("*", { element: () => { if (!text.endsWith("\n")) add("\n") } })
+      .on("style, script, title", { element(tag) { hidden++; tag.onEndTag(() => { hidden-- }) } })
+      .onDocument({ text: chunk => add(chunk.text) })
+      .transform(new Response(html)).arrayBuffer()
+    return text
+  } catch { return roughText(html) }
+}
+
+// HTMLRewriter gives up on some broken markup, such as a style inside a select. That must not stop the mail around it.
+export function roughText(html) {
+  const lower = html.toLowerCase()
+  let text = "", at = 0
+  while (at < html.length && text.length < 8000) {
+    const open = html.indexOf("<", at)
+    if (open < 0) return text + html.slice(at, at + 8000)
+    text += html.slice(at, open)
+    if (!text.endsWith("\n")) text += "\n"
+    const name = /^<(style|script|title|!--)/.exec(lower.slice(open, open + 8))?.[1]
+    const end = name === "!--" ? lower.indexOf("-->", open) : name ? lower.indexOf("</" + name, open) : open
+    const close = end < 0 ? -1 : html.indexOf(">", end)
+    if (close < 0) return text
+    at = close + 1
+  }
   return text
 }

@@ -185,9 +185,9 @@ export class Inbox extends DurableObject {
       if (!this.valid(id)) return error(401, "Sign in required")
       if (name === "Directory" || name === "CheckNow") {
         this.ctx.waitUntil((async () => {
-          const synced = name === "Directory" && await mail.syncDue()
-          const sorted = await mail.sortPending(valid)
-          if (synced || sorted) this.refresh()
+          // Show new mail as soon as its account answers. It should not wait for the slowest one.
+          if (name === "Directory") await mail.syncDue(false, () => this.refresh())
+          if (await mail.sortPending(valid)) this.refresh()
           // The next round files what this finds. A failure here must not hold up anything else.
           if (await checkPrimary(mail, valid).catch(() => false)) this.refresh()
           await run()

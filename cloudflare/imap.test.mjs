@@ -109,6 +109,52 @@ test("fetchHeaders reads folded, empty and missing headers without marking anyth
     await assert.rejects(createImapAdapter(async () => fakeSocket(start)).fetchHeaders(account, validity, uids), /IMAP request failed/)
 })
 
+const ready = "* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n* OK [UIDVALIDITY 77] valid\r\n* 2 EXISTS\r\nA3 OK selected\r\n"
+
+test("one message the server cannot hand over does not stop the inbox", async () => {
+  const raw = enc.encode("Subject: fine\r\n\r\nbody"), header = enc.encode("Subject: damaged\r\n\r\n")
+  const socket = fakeSocket(join(enc.encode(ready + "* 1 FETCH (UID 4 FLAGS () RFC822.SIZE 20)\r\n* 2 FETCH (UID 7 FLAGS () RFC822.SIZE 20)\r\nA4 OK metadata\r\n" +
+    `* 1 FETCH (UID 4 BODY[] {${raw.length}}\r\n`), raw, enc.encode(" )\r\nA5 NO Some messages could not be FETCHed (Failure)\r\n" +
+    `* 2 FETCH (UID 7 BODY[HEADER]<0> {${header.length}}\r\n`), header, enc.encode(")\r\nA6 OK header\r\n")))
+  const { messages, partial } = await createImapAdapter(async () => socket).fetchInbox(account)
+  assert.deepEqual(messages.map(m => [m.uid, m.headerOnly, new TextDecoder().decode(m.raw).slice(9, 16)]), [[7, true, "damaged"], [4, undefined, "fine\r\n\r"]])
+  assert.equal(partial, true, "a message without an answer must not count as archived")
+  const gone = fakeSocket(ready + "* 2 FETCH (UID 7 FLAGS () RFC822.SIZE 20)\r\nA4 OK metadata\r\n* 2 FETCH (UID 7 BODY[] NIL)\r\nA5 OK body\r\nA6 OK header\r\n")
+  assert.deepEqual(await createImapAdapter(async () => gone).fetchInbox(account), { uidValidity: "77", messages: [] })
+})
+
+test("a failed connection says what kind it was, never what the provider wrote", async () => {
+  const reason = async (reply, action = "verifyImap") => {
+    const err = await createImapAdapter(async () => fakeSocket(reply))[action](account).then(() => null, err => err)
+    assert.deepEqual([err.message, Object.keys(err)], ["IMAP request failed", ["reason"]])
+    return err.reason
+  }
+  for (const [text, expected] of [
+    ["[AUTHENTICATIONFAILED] Invalid credentials (Failure)", "password"], ["LOGIN failed for someone@example.test", "password"],
+    ["[ALERT] Application-specific password required: https://example.test (Failure)", "app-password"],
+    ["[ALERT] IMAP access is disabled for your domain. Please contact your domain administrator.", "imap-off"],
+    ["[ALERT] Your account is not enabled for IMAP use.", "imap-off"], ["[ALERT] Too many simultaneous connections. (Failure)", "busy"],
+    ["[OVERQUOTA] Account exceeded command or bandwidth limits. (Failure)", "busy"], ["[UNAVAILABLE] Temporary System Error", "busy"],
+  ]) assert.equal(await reason("* OK ready\r\nA1 NO " + text + "\r\n"), expected, text)
+  assert.equal(await reason("* BYE come back later\r\n"), "busy")
+  assert.equal(await reason("* OK ready\r\n"), "connection")
+  assert.equal(await reason(ready + "A4 BAD what\r\n", "fetchInbox"), "answer")
+})
+
+test("a server that never picks up lets go of the account", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const never = () => new Promise(() => {})
+  const socket = { readable: new ReadableStream({ pull: never }), writable: new WritableStream({ write: never }), close: never }
+  let reason
+  createImapAdapter(async () => socket).fetchInbox(account).catch(err => { reason = err.reason })
+  for (const [wait, expected] of [[9999, undefined], [1, undefined], [1000, "timeout"]]) {
+    await new Promise(done => setImmediate(done))
+    t.mock.timers.tick(wait)
+    await new Promise(done => setImmediate(done))
+    assert.equal(reason, expected, `after another ${wait} ms`)
+  }
+})
+
 test("verifyImap closes the socket and sanitizes connection errors", async () => {
   const adapter = createImapAdapter(async () => { throw new Error("secret host detail") })
   await assert.rejects(adapter.verifyImap(account), error => error.message === "IMAP request failed")
@@ -159,7 +205,7 @@ test("fetchInboxByUIDs returns only present requested messages without changing 
   const response = join(enc.encode("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
     "* OK [UIDVALIDITY 77] valid\r\n* 3 EXISTS\r\nA3 OK selected\r\n" +
     "* 1 FETCH (UID 4 FLAGS (\\Seen) RFC822.SIZE 20)\r\n* 2 FETCH (UID 7 FLAGS (\\Flagged) RFC822.SIZE 20)\r\nA4 OK metadata\r\n" +
-    `* 1 FETCH (UID 4 BODY[] {${raw.length}}\r\n`), raw, enc.encode(" )\r\nA5 OK body\r\n"))
+    `* 1 FETCH (UID 4 BODY[] {${raw.length}}\r\n`), raw, enc.encode(" )\r\nA5 OK body\r\nA6 OK no header either\r\n"))
   const socket = fakeSocket(response)
   const adapter = createImapAdapter(async () => socket)
   const result = await adapter.fetchInboxByUIDs(account, "77", [4, 7, 8])

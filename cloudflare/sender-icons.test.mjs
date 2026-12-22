@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { iconResponse, senderDomain, senderIcon } from "./sender-icons.mjs"
+import { iconResponse, isPersonal, realAddress, senderDomain, senderIcon } from "./sender-icons.mjs"
 
 test("sender domains strip subdomains and reject shared or invalid domains", () => {
   assert.equal(senderDomain("noreply@news.mail.example.co.uk"), "example.co.uk")
@@ -8,6 +8,21 @@ test("sender domains strip subdomains and reject shared or invalid domains", () 
   assert.equal(senderDomain("noreply@gmail.com"), "gmail.com")
   assert.equal(senderDomain("display name <x@example.test>"), null)
   assert.equal(senderDomain("x@127.0.0.1"), null)
+})
+
+test("mail through Hide My Email counts as mail from the real sender", () => {
+  for (const [address, real, domain, personal] of [
+    ["sales_at_example-shop_com_x7k2m9p4@icloud.com", "sales@example-shop.com", "example-shop.com", false],
+    ["the.person_at_mail_northstar_co_uk_iwkd9485nfisu8_62a85f4e@icloud.com", "the.person@mail.northstar.co.uk", "northstar.co.uk", false],
+    ["look_at_me_at_northstar_io_ab12cd34ef@privaterelay.appleid.com", "look_at_me@northstar.io", "northstar.io", false],
+    ["jo_at_gmail_com_ab12cd34ef@private.icloud.com", "jo@gmail.com", "gmail.com", true],
+  ]) assert.deepEqual([realAddress(address), senderDomain(address), isPersonal(address)], [real, domain, personal])
+  for (const address of ["dana@icloud.com", "meet_at_noon_today@icloud.com", "look_at_my_photos_please@icloud.com"])
+    assert.deepEqual([realAddress(address), isPersonal(address)], [address, true], "a name a person chose")
+  assert.equal(realAddress("a_at_b_com_ab12cd34ef@northstar.com"), "a_at_b_com_ab12cd34ef@northstar.com", "only Apple rewrites senders")
+  assert.deepEqual([realAddress(null), realAddress(undefined), isPersonal(null)], [null, undefined, false])
+  assert.equal(senderIcon({ id: "hidden", address: "sales_at_example-shop_com_x7k2m9p4@icloud.com" }), "/api/sender-icon/hidden")
+  assert.equal(senderIcon({ address: "receipt_at_apple_com_x7k2m9p4@icloud.com", sender: "Apple" }), "/sender-icons/apple.png")
 })
 
 test("known brands match their real registrable domain and other senders use a generic icon", () => {

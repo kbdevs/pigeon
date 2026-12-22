@@ -13,7 +13,11 @@ const MAX_INLINE_TOTAL = 1024 * 1024
 const TIMEOUT = 10_000
 const MAX_MESSAGES = 40
 
-const cleanError = () => new Error("IMAP request failed")
+// Why a request failed, as one of a few fixed words. The provider’s own text can quote an address, so it stops here.
+const cleanError = (reason = "answer") => Object.assign(new Error("IMAP request failed"), { reason })
+const signInProblem = line => /application-specific/i.test(line) ? "app-password"
+  : /\bIMAP\b/i.test(line) && /disabled|not enabled/i.test(line) ? "imap-off"
+  : /simultaneous|\[(?:OVERQUOTA|LIMIT|UNAVAILABLE|INUSE)\]|bandwidth|try again|temporar/i.test(line) ? "busy" : "password"
 const quote = value => {
   if (typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value)) throw cleanError()
   return '"' + value.replace(/[\\"]/g, "\\$&") + '"'
@@ -34,14 +38,14 @@ class Imap {
     this.tag = 0
     this.total = 0
   }
-  async timed(promise) {
+  async timed(promise, limit = TIMEOUT) {
     let timer
-    try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(cleanError()), TIMEOUT) })]) }
+    try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(cleanError("timeout")), limit) })]) }
     finally { clearTimeout(timer) }
   }
   async fill() {
     const { value, done } = await this.timed(this.reader.read())
-    if (done || !value?.length) throw cleanError()
+    if (done || !value?.length) throw cleanError("connection")
     if (this.total + value.length > MAX_TOTAL) throw cleanError()
     this.total += value.length
     const used = this.end - this.bufferStart
@@ -88,7 +92,7 @@ class Imap {
       const value = literal ? await this.exact(Number(literal[1])) : null
       rows.push({ line, literal: value })
       if (line.startsWith(tag + " ")) {
-        if (!okTag(line, tag)) throw cleanError()
+        if (!okTag(line, tag)) throw Object.assign(cleanError(), { line, rows })
         return rows
       }
     }
@@ -98,11 +102,21 @@ class Imap {
     await this.send(`${tag} ${command}`)
     return this.response(tag, lineLimit)
   }
+  // Gmail answers NO when it cannot hand over one of the messages, after it sent all the others.
+  async fetch(command) {
+    try { return fetchEntries(await this.command(command)) }
+    catch (err) {
+      if (!/^\S+ NO\b/i.test(err.line || "")) throw err
+      this.partial = true
+      return fetchEntries(err.rows)
+    }
+  }
   async start(account) {
     if (!validAccount(account)) throw cleanError()
     const greeting = ascii(await this.line())
-    if (!/^\* (OK|PREAUTH)(?: |$)/i.test(greeting)) throw cleanError()
+    if (!/^\* (OK|PREAUTH)(?: |$)/i.test(greeting)) throw cleanError("busy")
     await this.command(`LOGIN ${quote(account.address)} ${quote(account.password)}`)
+      .catch(err => { throw err.line ? cleanError(signInProblem(err.line)) : err })
     const caps = await this.command("CAPABILITY")
     this.capabilities = caps.flatMap(x => x.line.toUpperCase().split(/\s+/)).filter(x => /^[A-Z0-9=._-]+$/.test(x))
     const selected = await this.command('SELECT "INBOX"')
@@ -110,13 +124,18 @@ class Imap {
     this.exists = Number(selected.find(x => /^\* \d+ EXISTS$/i.test(x.line))?.line.match(/^\* (\d+) EXISTS/i)?.[1] || 0)
     if (!this.uidValidity || !selected.some(x => /^\* \d+ EXISTS$/i.test(x.line))) throw cleanError()
   }
+  // A server that never picked up also never takes the goodbye. Waiting for it would hold up the account.
   async close() {
-    try { await this.writer.write(encoder.encode(`A${++this.tag} LOGOUT\r\n`)) } catch {}
-    try { await this.reader.cancel() } catch {}
-    try { await this.writer.close() } catch {}
-    try { await this.socket.close() } catch {}
+    const goodbye = async () => {
+      await this.writer.write(encoder.encode(`A${++this.tag} LOGOUT\r\n`)).catch(() => {})
+      await this.reader.cancel().catch(() => {})
+      await this.writer.close().catch(() => {})
+    }
+    await this.timed(goodbye(), 1000).catch(() => {})
+    hangUp(this.socket)
   }
 }
+const hangUp = async socket => { try { await socket?.close() } catch {} }
 
 const create = async (account, connector, action) => {
   let socket
@@ -126,7 +145,10 @@ const create = async (account, connector, action) => {
     const imap = new Imap(socket)
     try { await imap.start(account); return await action(imap) }
     finally { await imap.close() }
-  } catch { if (socket) try { await socket.close() } catch {}; throw cleanError() }
+  } catch (err) {
+    hangUp(socket)
+    throw cleanError(err?.reason ?? "connection")
+  }
 }
 
 const defaultConnector = async host => (await import("cloudflare:sockets")).connect({ hostname: host, port: 993 }, { secureTransport: "on" })
@@ -378,19 +400,21 @@ async function listInboxSinceOnImap(imap, since) {
   return { uidValidity: imap.uidValidity, uids: [...new Set(uids)].sort((a, b) => b - a) }
 }
 
-async function downloadMessages(imap, metadata, knownUids = new Set(), skipMissing = false) {
+async function downloadMessages(imap, metadata, knownUids = new Set()) {
   const messages = metadata.map(row => ({
     uid: row.uid, unseen: !/\\Seen/i.test(row.flags), starred: /\\Flagged/i.test(row.flags),
     ...(knownUids.has(row.uid) ? {} : { raw: null }),
   }))
   let fetched = 0
-  const unknown = metadata.filter(row => !knownUids.has(row.uid))
+  const unknown = metadata.filter(row => !knownUids.has(row.uid)), whole = []
+  const headerOf = async row => {
+    const raw = (await imap.fetch(`UID FETCH ${row.uid} (UID BODY.PEEK[HEADER]<0.${MAX_HEADER}>)`)).find(r => r.uid === row.uid)?.literal
+    if (raw) Object.assign(messages.find(x => x.uid === row.uid), { raw, headerOnly: true })
+  }
   for (let i = 0; i < unknown.length;) {
     const firstRow = unknown[i]
     if (!Number.isSafeInteger(firstRow.size) || firstRow.size > MAX_LITERAL || fetched + firstRow.size > MAX_BODY_TOTAL) {
-      const rows = fetchEntries(await imap.command(`UID FETCH ${firstRow.uid} (UID BODY.PEEK[HEADER]<0.${MAX_HEADER}>)`))
-      const header = rows.find(r => r.uid === firstRow.uid)?.literal
-      if (header) Object.assign(messages.find(x => x.uid === firstRow.uid), { raw: header, headerOnly: true })
+      await headerOf(firstRow)
       i++
       continue
     }
@@ -400,15 +424,16 @@ async function downloadMessages(imap, metadata, knownUids = new Set(), skipMissi
       batch.push(unknown[i++]); estimate += batch.at(-1).size
     }
     if (!batch.length) continue
-    const rows = fetchEntries(await imap.command(`UID FETCH ${batch.map(x => x.uid).join(",")} (UID BODY.PEEK[])`))
+    whole.push(...batch)
+    const rows = await imap.fetch(`UID FETCH ${batch.map(x => x.uid).join(",")} (UID BODY.PEEK[])`)
     for (const row of rows) if (row.literal) {
       const message = messages.find(x => x.uid === row.uid)
       if (message) { message.raw = row.literal; fetched += row.literal.length }
     }
   }
-  if (skipMissing) return messages.filter(msg => msg.raw !== null)
-  if (messages.some(msg => msg.raw === null)) throw cleanError()
-  return messages
+  // One message the server cannot hand over must not stop the others. Ask for its headers, and try again next time if there are none.
+  for (const row of whole) if (messages.find(x => x.uid === row.uid).raw === null) await headerOf(row)
+  return messages.filter(msg => msg.raw !== null)
 }
 
 async function fetchInboxByUIDsOnImap(imap, uidValidity, uids) {
@@ -417,7 +442,7 @@ async function fetchInboxByUIDsOnImap(imap, uidValidity, uids) {
   const requested = new Set(uids)
   const metadata = fetchEntries(await imap.command(`UID FETCH ${[...requested].join(",")} (UID FLAGS RFC822.SIZE)`))
     .filter(row => requested.has(row.uid)).sort((a, b) => b.uid - a.uid)
-  const messages = await downloadMessages(imap, metadata, new Set(), true)
+  const messages = await downloadMessages(imap, metadata)
   return { uidValidity: imap.uidValidity, messages }
 }
 
@@ -443,7 +468,7 @@ async function fetchHeadersOnImap(imap, uidValidity, uids) {
 // UIDs can have gaps. A bounded binary search avoids downloading a whole folder.
 async function inboxWindow(imap, limit, cursor) {
   const first = Math.max(1, imap.exists - limit + 1)
-  const metadata = async range => fetchEntries(await imap.command(`FETCH ${range} (UID FLAGS RFC822.SIZE)`))
+  const metadata = async range => (await imap.fetch(`FETCH ${range} (UID FLAGS RFC822.SIZE)`))
     .sort((a, b) => b.sequence - a.sequence)
   const latest = await metadata(first + ":*")
   if (first === 1 || cursor?.validity !== imap.uidValidity || !Number.isSafeInteger(cursor.uid) ||
@@ -474,11 +499,12 @@ export const createImapAdapter = connector => ({
     const older = [...knownUids].filter(uid => !recent.has(uid) && Number.isSafeInteger(uid) && uid > 0)
     for (let i = 0; i < older.length; i += 250) {
       const ids = older.slice(i, i + 250)
-      const rows = fetchEntries(await imap.command("UID FETCH " + ids.join(",") + " (UID FLAGS)"))
+      const rows = await imap.fetch("UID FETCH " + ids.join(",") + " (UID FLAGS)")
       metadata.push(...rows.filter(row => ids.includes(row.uid)))
     }
     const messages = await downloadMessages(imap, metadata, knownUids)
-    return { uidValidity: imap.uidValidity, messages }
+    // After a NO, a message without an answer may still be there.
+    return { uidValidity: imap.uidValidity, messages, ...(imap.partial ? { partial: true } : {}) }
   }),
   listInboxSince: (account, since) => create(account, connector, imap => listInboxSinceOnImap(imap, since)),
   fetchInboxByUIDs: (account, uidValidity, uids) => create(account, connector, imap => fetchInboxByUIDsOnImap(imap, uidValidity, uids)),

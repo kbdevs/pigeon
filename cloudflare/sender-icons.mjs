@@ -4,7 +4,21 @@ const shared = new Set(["gmail.com", "googlemail.com", "icloud.com", "me.com", "
   "live.com", "msn.com", "aol.com", "yahoo.com", "protonmail.com", "proton.me", "pm.me", "fastmail.com", "hey.com",
   "yandex.com", "mail.com", "gmx.com", "gmx.de", "qq.com", "example.com", "example.net", "example.org"])
 
+// Apple’s Hide My Email forwards mail from sales@example.com as sales_at_example_com_x7k2m9p4@icloud.com.
+// This is who really wrote. The random part at the end has digits, which tells it from a name a person chose.
+const relay = /^(.+)_at_([a-z\d._-]+)@(?:icloud\.com|privaterelay\.appleid\.com|private\.icloud\.com)$/i
+export function realAddress(address) {
+  const [, name, rest] = typeof address === "string" && address.includes("_at_") && address.match(relay) || []
+  const parts = rest?.toLowerCase().split("_") ?? []
+  for (let n = parts.length - 1; n > 1; n--) {
+    const host = parts.slice(0, n).join("."), info = parse(host, { extractHostname: false })
+    if (info.isIcann && info.domain && /^(?=.*\d).{8,}$/.test(parts.slice(n).join(""))) return name + "@" + host
+  }
+  return address
+}
+
 export function senderDomain(address) {
+  address = realAddress(address)
   if (typeof address !== "string" || !/^[^@\s]+@[a-z\d.-]+$/i.test(address)) return null
   const host = address.split("@")[1].toLowerCase()
   const info = parse(host, { allowPrivateDomains: true, extractHostname: false })
@@ -12,7 +26,10 @@ export function senderDomain(address) {
 }
 
 // Addresses people get for themselves. This runs over the whole mail list, so it stays a plain lookup.
-export const isPersonal = address => shared.has(String(address).slice(String(address).lastIndexOf("@") + 1).toLowerCase())
+export function isPersonal(address) {
+  const real = String(realAddress(address))
+  return shared.has(real.slice(real.lastIndexOf("@") + 1).toLowerCase())
+}
 
 export function senderIcon(row) {
   const domain = senderDomain(row.address)

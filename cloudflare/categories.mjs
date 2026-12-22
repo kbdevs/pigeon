@@ -1,12 +1,12 @@
 import { codeOf } from "./codes.mjs"
-import { isPersonal, senderDomain } from "./sender-icons.mjs"
+import { isPersonal, realAddress, senderDomain } from "./sender-icons.mjs"
 import { savedPreview } from "./text.mjs"
 
 export const categories = ["Primary", "Transactions", "Updates", "Promotions"]
 export const decisionModel = "liquid/d1.3-ultra"
 export const oldPlaceholder = "This message is too large to show here. Open it with your mail provider."
 // Raise this when a change here should look again at labels that an earlier version chose.
-export const sorter = 5
+export const sorter = 6
 
 const criteria = {
   Primary: "A person writing to the reader: conversations, forwards, school or work correspondence, meeting invitations and requests that need an answer. Also a sign-in code or sign-in link the reader just asked for.",
@@ -20,6 +20,7 @@ const instructions = email => `Sort ${email}, and only ${email}, by who sent it 
   "The one exception is a sign-in code or sign-in link, which is primary. " +
   "A reply or forward from a personal address such as gmail.com, outlook.com or icloud.com is primary, whatever it quotes. " +
   "Other mass or automated company mail is never primary, even when it uses a first name, sounds urgent or says you are invited. " +
+  "A founder or team that writes to people who signed up for, tried or bought a product is never primary, even when a person signs it or asks for a reply. " +
   "Mail from a college or its admissions office is promotions when it wants the reader to apply, visit or show interest, " +
   "even when a counselor writes by name, asks for a reply or extends a deadline. " +
   "A teacher, or someone who sets up an interview or answers the reader's question, is primary. " +
@@ -29,11 +30,11 @@ const instructions = email => `Sort ${email}, and only ${email}, by who sent it 
 const choices = row => row.bulk ? categories.slice(1) : categories
 const label = i => "email_" + (i + 1)
 
-// Which labels to choose again. Mass mail in Primary is always wrong. Version 5 knows that colleges advertise too,
-// so it also looks at what an earlier version put there that comes from a college or mentions one.
-const college = /\.edu$|\b(?:admissions?|colleges?|university|campus|scholarships?)\b/i
-export const outdated = row => row.category === "Primary" && (!!row.bulk || row.sorter !== sorter && !isPersonal(row.address) &&
-  [row.address, row.sender, row.subject, row.snippet].some(text => college.test(text))) && !codeOf(row)
+// Which labels to choose again. Mass mail in Primary is always wrong. Version 6 knows founders who write to all their users
+// and who is behind Hide My Email, so it also looks at everything in Primary that an earlier version put there,
+// once it is known whether that is mass mail. Mail from a personal address stays.
+export const outdated = row => row.category === "Primary" && (row.bulk === undefined ? false : row.bulk ||
+  row.sorter !== sorter && !isPersonal(row.address)) && !codeOf(row)
 
 // No raw MIME, full addresses, links, HTML, attachment data or thread history.
 function excerpt(value, limit) {
@@ -46,7 +47,8 @@ function excerpt(value, limit) {
 }
 
 // An admissions office can write like a friend, and only its name gives it away. The model learns that much and no more.
-const isAdmissions = row => /admissions?\b/i.test(row.sender + " " + row.address) || /^(?:apply|admit|futurestudents?)\b[^@]*@/i.test(row.address)
+const isAdmissions = row => /admissions?\b/i.test(row.sender + " " + realAddress(row.address)) ||
+  /^(?:apply|admit|futurestudents?)\b[^@]*@/i.test(realAddress(row.address))
 
 // Several messages can share a request. Each one gets its own question.
 export function decisionInput(rows, model = decisionModel) {

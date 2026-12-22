@@ -182,7 +182,8 @@ function instrumentTestWorker(script) {
               return new Response("temporary outage", { status: 503 })
             }
             const choice = globalThis.__testChoice || "promotions"
-            return Response.json({ answers: Object.fromEntries(Object.keys(JSON.parse(init.body).questions).map(id => [id, { type: "choice", choice }])) })
+            return Response.json({ answers: Object.fromEntries(Object.entries(JSON.parse(init.body).questions).map(([id, { criteria }]) =>
+              [id, { type: "choice", choice: globalThis.__testPeople && criteria.primary ? "primary" : choice }])) })
           }
           globalThis.__testOutlookCalls.push({ url, method: init.method, headers: init.headers, body: String(init.body || "") })
           if (url.endsWith("/token")) return Response.json({ access_token: "synthetic-access-token", refresh_token: "synthetic-refresh-token", expires_in: 3600 })
@@ -204,6 +205,8 @@ function instrumentTestWorker(script) {
           const failures = ${request}.headers.get("x-test-decision-failures")
           if (failures) globalThis.__testDecisionFailures = Number(failures)
           globalThis.__testChoice = ${request}.headers.get("x-test-choice") || globalThis.__testChoice
+          // Everything that may stay in Primary does.
+          if (${request}.headers.has("x-test-people")) globalThis.__testPeople = ${request}.headers.get("x-test-people") === "1"
           // Labels as an older version left them: no mark of the sorter that chose them, and no check for mass mail.
           const oldLabel = ${request}.headers.get("x-test-old-label")
           if (oldLabel) await this.index.messages.commit(book => {
@@ -831,26 +834,27 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.deepEqual(checked.headerCalls.map(call => [call.account, call.uids.toSorted()]).sort(), [["first@example.com", [1, 3]], ["second@example.com", [2, 3]]])
   const totals = (dump, lane) => dump.progress.filter(row => row.lane === lane).map(row => [row.total, row.done])
   assert.deepEqual(totals(checked, "headers"), [[4, 3]])
-  await dbInfo({ "x-test-decision-failures": "3" })
+  await dbInfo({ "x-test-decision-failures": "4" })
   await directory(first)
   await awaitBackground()
   assert.equal(await primaryCount(), total, "a failed second look keeps the old label")
-  await dbInfo({ "x-test-decision-failures": "0" })
+  await dbInfo({ "x-test-decision-failures": "0", "x-test-people": "1" })
   const beforeOld = judged(await awaitBackground())
   await directory(first)
   const again = await awaitBackground()
-  assert.equal(judged(again), beforeOld + 3)
-  for (const call of again.decisionCalls.slice(-3)) assert.deepEqual(Object.keys(JSON.parse(call.body).questions.email_1.criteria), ["transactions", "updates", "promotions"])
+  assert.equal(judged(again), beforeOld + 4)
+  assert.deepEqual(again.decisionCalls.slice(-4).map(call => Object.keys(JSON.parse(call.body).questions.email_1.criteria).length).sort(), [3, 3, 3, 4],
+    "mass mail cannot stay in Primary")
   assert.deepEqual((await inbox(first, "primary")).rows.map(row => row.Thread.facts.subject), ["Second synthetic message"])
   assert.equal((await inbox(first, "promotions")).rows_total, 3)
   assert.equal(again.progress.find(row => row.lane === "incoming").state, "sorted")
-  assert.deepEqual(totals(again, "sorter 5"), [[3, 3]])
+  assert.deepEqual(totals(again, "sorter 6"), [[4, 3]])
   await directory(first)
   const done = await awaitBackground()
   assert.deepEqual([judged(done), done.headerCalls.length], [judged(again), 2], "each message is checked once")
 
   // Labels outside Primary, from mail no person wrote, wait for the full pass.
-  await dbInfo({ "x-test-old-label": "Updates", "x-test-choice": "transactions" })
+  await dbInfo({ "x-test-old-label": "Updates", "x-test-choice": "transactions", "x-test-people": "0" })
   await directory(first)
   const beforeAll = judged(await awaitBackground())
   await dbInfo({ "x-test-queue-sort": "1" })

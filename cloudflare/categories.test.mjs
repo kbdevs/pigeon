@@ -95,19 +95,19 @@ test("classify rejects provider failures, invalid answers, truncation, and inval
   await assert.rejects(classify(rows, "key", async () => { throw new Error("offline") }), { message: "offline" })
 })
 
-test("a second look covers mass mail and college mail in Primary, and leaves settled mail alone", () => {
-  const old = (address, more) => outdated({ category: "Primary", address, sender: "", subject: "", snippet: "", sorter: 3, ...more })
+test("a second look covers what an earlier version put in Primary, and leaves people and settled mail alone", () => {
+  const old = (address, more) => outdated({ category: "Primary", address, sender: "", subject: "", snippet: "", sorter: 3, bulk: false, ...more })
   assert.equal(old("deals@shop.com", { bulk: true }), true)
   assert.equal(old("deals@shop.com", { bulk: true, sorter }), true, "mass mail in Primary is wrong, whoever put it there")
   assert.equal(old("deals@shop.com", { bulk: true, category: "Promotions" }), false)
   assert.equal(old("noreply@shop.com", { bulk: true, subject: "482913 is your login code" }), false, "a sign-in code stays")
-  for (const more of [{}, { sorter: undefined }, { bulk: false }]) assert.equal(old("dana@admissions.college.edu", more), true)
-  assert.equal(old("dana@northfield.org", { subject: "Visit our campus" }), true)
-  assert.equal(old("dana@northfield.org", { sender: "Northfield Admissions" }), true)
+  for (const more of [{}, { sorter: undefined }, { sorter: sorter - 1 }]) assert.equal(old("sam@northstar.com", more), true)
+  assert.equal(old("sam@northstar.com", { bulk: undefined }), false, "first find out whether it is mass mail")
   assert.equal(old("dana@college.edu", { sorter }), false)
   assert.equal(old("dana@college.edu", { category: "Updates" }), false)
   assert.equal(old("friend@gmail.com", { subject: "College visit" }), false)
-  assert.equal(old("sam@northstar.com", { subject: "Roadmap review" }), false)
+  assert.equal(old("sam_at_northstar_com_x7k2m9p4@icloud.com"), true, "Hide My Email is not a personal address")
+  assert.equal(old("sam_at_gmail_com_x7k2m9p4@icloud.com"), false)
   assert.equal(old("dana@college.edu", { category: undefined }), false, "unsorted mail is not an old label")
 })
 
