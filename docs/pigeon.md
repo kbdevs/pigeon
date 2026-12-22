@@ -29,7 +29,9 @@ On the web, use J and K to move, Return to open, R to reply, A to reply to all, 
 
 ## What syncs
 
-On iPhone, select the inbox name to switch mailboxes. **Personal**, **Work** and **School** each open as one combined inbox. To move an account to another group, open **Settings → Accounts** on iPhone or **Settings → Mailbox groups** on Mac. Each device saves its own groups. Select an address to open that inbox or select **Inbox** to see mail from all accounts. Scroll down to load older mail.
+On iPhone, select the inbox name to switch mailboxes. **Personal**, **Work** and **School** each open as one combined inbox. To move an account to another group, open **Settings → Accounts** on iPhone or **Settings → Groups and Inbox** on Mac. Each device saves its own groups. Select an address to open that inbox or select **Inbox** to see mail from all accounts. Scroll down to load older mail.
+
+To keep an account out of **Inbox**, turn it off in the same place, or under **Settings → Connected accounts** on the web. On iPhone, you can also hold the address in the mailbox list and select **Show in Inbox**. All your devices follow this choice. The account keeps its own inbox, and its mail still appears in its group, Starred and search.
 
 For a new message, select **From** to change the sending account. Pigeon keeps the same draft when you switch. Replies and forwarded messages use the original account. On Mac and web, discarding a draft removes it from all devices immediately. On iPhone, you can undo sending, discarding, archiving and moving to Trash for 5 seconds. If you leave the app during that time, Pigeon finishes the action.
 
@@ -43,19 +45,23 @@ The combined inbox and each individual inbox open on **Primary**. A refresh keep
 
 | Filter | What appears here |
 | --- | --- |
-| **Primary** | Personal conversations, direct school or work mail, invitations and requests for a reply |
-| **Transactions** | Receipts, orders, deliveries, invoices, bookings, payments and refunds |
-| **Updates** | Security alerts, account changes, social activity, product news and informational newsletters |
-| **Promotions** | Sales, discounts, abandoned carts and messages asking you to buy or subscribe |
+| **Primary** | Mail a person wrote to you, school or work mail about you, meeting invitations and requests for a reply |
+| **Transactions** | Receipts, orders, deliveries, pickups, invoices, bookings, payments and refunds |
+| **Updates** | Security alerts, account changes, build results, social activity, group announcements and informational newsletters |
+| **Promotions** | Sales, discounts, rewards, new products, abandoned carts and anything asking you to buy or come back |
 | **All Mail** | Every synced message in the selected inbox, including unsorted mail |
 
-Pigeon asks the model to choose one category based on the main purpose of the message. It favors Primary for direct requests, deadlines and uncertain cases. A receipt that includes a coupon still belongs in Transactions. Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
+Pigeon asks the model to choose one category based on who sent the message and why. Mass mail can’t land in Primary. Pigeon recognizes it by the unsubscribe header and doesn’t offer the model that choice. Group discussions carry the same header, so for those the model decides. A receipt that includes a coupon still belongs in Transactions.
+
+After an update to the sorter, Pigeon looks again at everything in Primary and at mail from personal addresses such as Gmail or iCloud. It starts with the newest and keeps the old label until there is a new decision.
+
+Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
 
 To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All Mail** until you sort it.
 
 New messages appear in **All Mail** as soon as they sync. Pigeon adds each message to a category when the model returns a decision. If sorting fails, the account shows **Sorting delayed**. Pigeon retries during sync after 1 minute, then 2 minutes, then 4 minutes. The delay doubles up to 24 hours. **Check mail** can retry a batch immediately.
 
-For each decision, the Worker sends the sender’s base domain, up to 150 characters of the subject and up to 170 characters of the preview. It filters links, email addresses and common codes. The remaining text can still contain sensitive information. Pigeon uses `liquid/d1.3-ultra`, requires zero data retention, and disables data collection and fallback providers. It encrypts the result with the mail record.
+For each decision, the Worker sends the sender’s base domain, up to 150 characters of the subject and up to 170 characters of the preview. When many messages wait, up to 12 share a request. It filters links, email addresses and common codes. The remaining text can still contain sensitive information. Pigeon uses `liquid/d1.3-ultra`, requires zero data retention, and disables data collection and fallback providers. It encrypts the result with the mail record.
 
 ### Sort earlier mail
 
@@ -66,9 +72,9 @@ For each decision, the Worker sends the sender’s base domain, up to 150 charac
 
 Earlier versions saved some failed decisions as **Primary**. To review those labels on the web, open **Settings → Sort earlier mail** and choose **Recheck Primary**. Set the date and select **Estimate cost**. The estimate includes older Primary messages that may already be correct. Select **Recheck** to start. A confirmed result syncs to every device and stays out of future reviews.
 
-The estimate uses 250 input tokens per message at $0.042 per million tokens, or about $0.0105 for 1,000 messages. Actual usage and provider rates can change. The Worker saves an encrypted list of the selected IDs. If the connection drops, an active client can resume the work. Run a new estimate to retry unsorted messages.
+The estimate uses 360 input tokens per message at $0.042 per million tokens, or about $0.015 for 1,000 messages. Actual usage and provider rates can change. The Worker saves an encrypted list of the selected IDs. If the connection drops, an active client can resume the work. Run a new estimate to retry unsorted messages.
 
-For an owner-approved full pass, the operator can set the Worker variable `PIGEON_REPROCESS` to a new unique request ID. Each new ID authorizes one paid pass through every connected inbox, including mail that already has a category. Reusing an ID cannot restart a completed or cancelled pass. The next signed-in sync starts the work. Keep Pigeon open while it runs. The full pass replaces any older sorting job once all inboxes respond. It skips folders outside Inbox. Older messages load their bodies when opened.
+For an owner-approved full pass, the operator can set the Worker variable `PIGEON_REPROCESS` to a new unique request ID. Each new ID authorizes one paid pass through every connected inbox, including mail that an older sorter filed. While an ID is set, Pigeon sorts mail that is already in the list first, newest first. Reusing an ID cannot restart a completed or cancelled pass. The next signed-in sync starts the work. Keep Pigeon open while it runs. The full pass replaces any older sorting job once all inboxes respond. It skips folders outside Inbox. Older messages load their bodies when opened.
 
 The Worker keeps the request state, aggregate progress counts, update time and a short error code in private Cloudflare tables. These records contain no message text, account names or provider IDs.
 

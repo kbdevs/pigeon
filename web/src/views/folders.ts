@@ -2,7 +2,13 @@ import type { Actions } from "../actions"
 import { el } from "../dom"
 import { fmtCount } from "../format"
 import { icon, type IconName } from "../icons"
-import type { AppState, MailboxEntry } from "../types"
+import type { AppState, DirectoryData, MailboxEntry } from "../types"
+
+// “All inboxes” is only true while none is left out.
+export function inboxName(dir: DirectoryData | null): string {
+  const accounts = dir?.accounts ?? []
+  return accounts.length > 1 && accounts.every((a) => a.in_inbox !== false) ? "All inboxes" : "Inbox"
+}
 
 function roleIcon(role: string): IconName {
   switch (role) {
@@ -56,7 +62,7 @@ export function populateFolderNav(container: HTMLElement, state: AppState, actio
     const many = dir.accounts.length > 1
     const unified = dir.unified.filter((b) => !b.hidden)
     for (const b of unified) {
-      const label = many && b.role === "inbox" ? "All inboxes" : b.name
+      const label = b.role === "inbox" ? inboxName(dir) : b.name
       const count =
         b.role === "inbox"
           ? b.count.unread

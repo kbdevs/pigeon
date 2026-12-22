@@ -176,8 +176,8 @@ function defaultAccountId(): string {
   if (!state.dir || state.dir.accounts.length === 0) return ""
   const box = state.dir.boxes.find((b) => b.id === state.scope)
   if (box?.account) return box.account
-  const canSend = state.dir.accounts.find((a) => a.rights.can_send)
-  return (canSend ?? state.dir.accounts[0]).info.id
+  const senders = state.dir.accounts.filter((a) => a.rights.can_send)
+  return (senders.find((a) => a.in_inbox !== false) ?? senders[0] ?? state.dir.accounts[0]).info.id
 }
 
 function backLabelForCurrentList(): string {
@@ -272,6 +272,8 @@ function updateTitle(): void {
 function renderOverlay(): void {
   // Keep the open list and any pending stop request during background mail refreshes.
   if (state.settingsOpen === "tracking" && overlaySlot.querySelector("#tracked-mail")) return
+  const place = overlaySlot.querySelector(".settings-body")?.scrollTop ?? 0
+  const focused = overlaySlot.contains(document.activeElement) ? document.activeElement?.id : ""
   clear(overlaySlot)
   if (state.palette.kind !== "closed") {
     overlaySlot.appendChild(renderPalette(state, actions))
@@ -280,6 +282,10 @@ function renderOverlay(): void {
   } else if (state.foldersOpen) {
     overlaySlot.appendChild(renderFolders(state, actions))
   }
+  // A background refresh must not move someone who is halfway down Settings.
+  const body = overlaySlot.querySelector(".settings-body")
+  if (body && place) body.scrollTop = place
+  if (focused) document.getElementById(focused)?.focus({ preventScroll: true })
   syncOverlayClass()
 }
 
@@ -1102,6 +1108,20 @@ const actions: Actions = {
   async addAccount(provider, address, password, alias) {
     await postAccount({ provider, address, password, ...(provider === "icloud" && alias ? { alias } : {}) })
     await Promise.allSettled([loadDirectory(), loadView(), loadDraftRows()])
+  },
+
+  async setInInbox(account, shown) {
+    const entry = state.dir?.accounts.find((a) => a.info.id === account)
+    if (!entry) return
+    entry.in_inbox = shown
+    try {
+      await cmd({ ShowInInbox: { account, shown } })
+    } catch (err) {
+      if (err instanceof AuthError) return
+      showToast("Couldn’t save that. Check your connection and try again.", "bad", 6000)
+    }
+    await Promise.allSettled([loadDirectory(), loadView({ quiet: true, preserveScroll: true })])
+    renderOverlay()
   },
 
   async connectOutlook() {

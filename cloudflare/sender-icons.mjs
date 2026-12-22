@@ -11,6 +11,9 @@ export function senderDomain(address) {
   return info.isIcann && !info.isPrivate && !info.isIp && info.domain ? info.domain : null
 }
 
+// Addresses people get for themselves. This runs over the whole mail list, so it stays a plain lookup.
+export const isPersonal = address => shared.has(String(address).slice(String(address).lastIndexOf("@") + 1).toLowerCase())
+
 export function senderIcon(row) {
   const domain = senderDomain(row.address)
   if (!domain || shared.has(domain)) return null

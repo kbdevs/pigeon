@@ -39,6 +39,12 @@ struct AccountEntry: Decodable, Identifiable {
     let identities: [DraftIdentity]?
     let rights: AccountRights?
     let trouble: String?
+    var inInbox: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case info, identities, rights, trouble
+        case inInbox = "in_inbox"
+    }
 
     var id: String { info?.id ?? info?.address ?? UUID().uuidString }
     var title: String { info?.name?.nonEmpty ?? info?.address?.nonEmpty ?? "Account" }
@@ -75,7 +81,7 @@ struct MailboxEntry: Decodable, Identifiable {
 
 struct DirectoryData: Decodable {
     let revision: Int?
-    let accounts: [AccountEntry]?
+    var accounts: [AccountEntry]?
     let boxes: [MailboxEntry]?
     let unified: [MailboxEntry]?
     let inbox: CountPair?

@@ -49,6 +49,7 @@ export interface AccountEntry {
   info: AccountInfo
   identities: Identity[]
   sender_aliases: SenderAlias[]
+  in_inbox?: boolean
   rights: AccountRights
   trouble: string | null
   sync: string

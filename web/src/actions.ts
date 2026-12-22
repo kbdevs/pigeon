@@ -18,6 +18,7 @@ export interface Actions {
   logout: () => Promise<void>
   addAccount: (provider: "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho", address: string, password: string, alias?: string) => Promise<void>
   connectOutlook: () => Promise<void>
+  setInInbox: (account: string, shown: boolean) => Promise<void>
   openAddAccount: () => void
   // Navigation
   openScope: (scope: string, tab?: string | null) => void

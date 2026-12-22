@@ -292,6 +292,10 @@
   font-size: calc(13px * var(--scale));
 }
 
+.account-form-field[hidden] {
+  display: none;
+}
+
 .account-form-control {
   width: 100%;
   min-height: 42px;
@@ -355,6 +359,62 @@
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.inbox-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  font-size: calc(13px * var(--scale));
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.inbox-switch input {
+  appearance: none;
+  flex-shrink: 0;
+  width: 36px;
+  height: 22px;
+  margin: 0;
+  padding: 3px;
+  border: 1px solid var(--well-edge);
+  border-radius: 999px;
+  background: var(--well-sheet);
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+
+.inbox-switch input::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--faint);
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+
+.inbox-switch input:checked {
+  border-color: var(--text);
+  background: var(--text);
+}
+
+.inbox-switch input:checked::before {
+  background: var(--sheet);
+  transform: translateX(14px);
+}
+
+.inbox-switch input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inbox-switch input,
+  .inbox-switch input::before {
+    transition: none;
+  }
 }
 
 .settings-divider {

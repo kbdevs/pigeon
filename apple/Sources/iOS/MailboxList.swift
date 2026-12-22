@@ -9,7 +9,7 @@ struct MailboxList: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
-                row("Inbox", "tray.full", "@inboxes", model.directory?.inbox?.unread)
+                row("Inbox", "tray.full", "@inboxes", model.inboxUnread)
                 row("Starred", "star", "@starred", model.directory?.starred?.unread)
                 row("Drafts", "pencil", "@drafts", model.draftRows.count)
                 Button { sheet = .tracked } label: { line("Tracked", "eye", nil) }.buttonStyle(RowButtonStyle())
@@ -73,6 +73,9 @@ struct MailboxList: View {
                     if let trouble = account.trouble?.nonEmpty {
                         Label(trouble, systemImage: "exclamationmark.circle").font(.pigeon(.caption)).foregroundStyle(.ink3)
                     }
+                    if !model.inInbox(account) {
+                        Text("Not in Inbox").font(.pigeon(.caption)).foregroundStyle(.ink3)
+                    }
                 }
                 Spacer(minLength: 8)
                 number(model.unread(in: account))
@@ -85,6 +88,11 @@ struct MailboxList: View {
         .contextMenu {
             Picker("Group", selection: Binding(get: { model.group(for: account) }, set: { model.setGroup($0, for: account) })) {
                 ForEach(MailboxGroup.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if model.accounts.count > 1 {
+                Toggle("Show in Inbox", systemImage: "tray", isOn: Binding(get: { model.inInbox(account) }, set: { shown in
+                    Task { if await !model.setInInbox(shown, for: account) { model.show("Couldn’t change Inbox. Check your connection and try again.") } }
+                }))
             }
             if account.trouble != nil {
                 Button("Check again", systemImage: "arrow.clockwise") { Task { await model.refresh(force: true) } }

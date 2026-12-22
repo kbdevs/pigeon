@@ -38,6 +38,21 @@ struct InboxInteractionTests {
         #expect(page.rows?.isEmpty == true)
     }
 
+    @Test func turningAnAccountOffRemovesOnlyItsRows() throws {
+        var page = try view()
+        let other = #"{"rows":[{"Thread":{"key":{"account":"two","id":"b"}}}],"next":"80"}"#
+        page.appendPage(try JSONDecoder().decode(ViewData.self, from: Data(other.utf8)))
+        page.removeRows(from: "one")
+        #expect(page.rows?.map(\.id) == ["two\u{1f}b"] && page.next == "1", "the next page starts after the rows that are left")
+    }
+
+    @Test @MainActor func accountsAreInTheInboxUnlessTheServerSaysOtherwise() throws {
+        let json = #"{"accounts":[{"info":{"id":"one"}},{"info":{"id":"two"},"in_inbox":false},{"info":{"id":"three"},"in_inbox":true}]}"#
+        let accounts = try #require(JSONDecoder().decode(DirectoryData.self, from: Data(json.utf8)).accounts)
+        let model = MailModel()
+        #expect(accounts.map(model.inInbox) == [true, false, true])
+    }
+
     @Test func suggestedGroups() {
         #expect(MailboxGroup.suggested(for: "person@outlook.com") == .personal)
         #expect(MailboxGroup.suggested(for: "name@office.example") == .work)

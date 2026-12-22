@@ -1,11 +1,11 @@
 import { error, noStore } from "./passkeys.mjs"
-import { classify, decisionFailure, oldPlaceholder } from "./categories.mjs"
+import { classify, decisionFailure, oldPlaceholder, sorter } from "./categories.mjs"
 import { listInboxSince, fetchInboxByUIDs } from "./imap.mjs"
 import { listOutlookSince, fetchOutlookByUIDs } from "./outlook-mail.mjs"
 
 // Liquid D1.3 Ultra bills $0.042 per million input tokens. The fixture average
-// was 203. Allow 250 for longer real previews. This is an estimate, not a cap.
-export const estimatedUSD = total => Number((total * 250 * 0.042 / 1e6).toFixed(8))
+// was 316. Allow 360 for longer real previews. This is an estimate, not a cap.
+export const estimatedUSD = total => Number((total * 360 * 0.042 / 1e6).toFixed(8))
 const empty = { state: "idle", id: "", since: "", total: 0, done: 0, failed: 0, unavailable: 0 }
 const read = mail => mail.get("history", "current")
 // Before automatic retries, a failed decision and a genuine Primary label
@@ -152,21 +152,21 @@ async function startQueued(mail, valid) {
 }
 
 async function loadBatch(mail, page, uids, primaryOnly) {
-  const account = await mail.get("account", page.account)
+  const account = await mail.get("account", page.account), graph = account?.provider === "outlook"
   const rows = (await mail.all("message")).filter(m => m.account === page.account && m.validity === page.validity && uids.includes(m.uid))
   const known = new Map(rows.map(m => [m.uid, m]))
   const missing = uids.filter(uid => !known.has(uid))
   if (missing.length && !primaryOnly) {
     try {
-      const batch = account.provider === "outlook"
+      const batch = graph
         ? await fetchOutlookByUIDs(await mail.accessToken(page.account), missing)
         : await fetchInboxByUIDs(mail.imapAccount(account), page.validity, missing)
       if (batch.uidValidity === page.validity) {
         for (const msg of batch.messages) if (missing.includes(msg.uid)) known.set(msg.uid, msg)
       }
-    } catch { return null }
+    } catch { return { graph } }
   }
-  return known
+  return { known, graph }
 }
 
 // Each slice runs with an unlocked session. Both the job cursor and the new
@@ -177,7 +177,7 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
   const deadline = Date.now() + 18000
   try {
     if (await startQueued(mail, valid) === false) return
-    for (let batch = 0; batch < 4 && valid() && Date.now() < deadline; batch++) {
+    for (let batch = 0; batch < 10 && valid() && Date.now() < deadline; batch++) {
       const job = await read(mail)
       if (job?.state !== "running" || job.retryAfter > Date.now()) return
       const pageID = job.pages[0]
@@ -189,42 +189,41 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
       mail.busy.add(page.account)
       try {
         const uids = page.uids.slice(job.offset, job.offset + 12)
-        const known = await loadBatch(mail, page, uids, job.primaryOnly)
-        const writes = [], changed = []
-        let problem = known ? null : "provider"
-        const retry = []
-        const sort = async uid => {
-          if (!known) { retry.push(uid); return }
+        const { known, graph } = await loadBatch(mail, page, uids, job.primaryOnly)
+        const writes = [], changed = [], ready = [], retry = []
+        let problem = null
+        const fail = (uid, issue, again) => {
+          problem = issue
+          if (again) retry.push(uid)
+          else job.failed++
+        }
+        for (const uid of uids) {
+          if (!known) { fail(uid, "provider", true); continue }
           const msg = known.get(uid)
-          if (!msg) { job.failed++; job.issue = "missing"; return }
-          if (!job.request && !eligible(msg, job.primaryOnly)) return
-          const parts = []
-          let phase = "parse"
-          try {
-            const row = msg.id ? { ...msg } : { id: crypto.randomUUID(), account: page.account, validity: page.validity,
-              files: [], uid, unseen: msg.unseen, starred: msg.starred }
-            if (!msg.id) await mail.prepareMessage(row, msg, parts, !!job.request)
-            if (row.snippet === oldPlaceholder) row.snippet = ""
-            if (!valid()) return
-            phase = "model"
-            row.category = await decide(row, mail.env.OPENROUTER_API_KEY)
-            phase = "save"
+          if (!msg) { job.failed++; job.issue = "missing"; continue }
+          if (job.request ? msg.sorter === sorter : !eligible(msg, job.primaryOnly)) continue
+          const parts = [], row = msg.id ? { ...msg } : { id: crypto.randomUUID(), account: page.account, validity: page.validity,
+            files: [], uid, unseen: msg.unseen, starred: msg.starred }
+          try { if (!msg.id) await mail.prepareMessage(row, msg, parts, !!job.request) }
+          catch { fail(uid, "parse", false); continue }
+          if (row.snippet === oldPlaceholder) row.snippet = ""
+          ready.push({ uid, row, parts })
+        }
+        const current = await read(mail)
+        if (!valid() || current?.id !== job.id || current.state !== "running") return
+        if (ready.length) try {
+          const found = await decide(ready.map(item => item.row), mail.env.OPENROUTER_API_KEY)
+          ready.forEach(({ uid, row, parts }, i) => {
+            if (!found[i]) return fail(uid, "model-answer", job.request)
+            Object.assign(row, { category: found[i], categoryConfirmed: true, sorter })
             delete row.sortAttempts
             delete row.retryAfter
-            row.categoryConfirmed = true
             writes.push(...parts)
             changed.push(row)
-          } catch (err) {
-            problem = phase === "model" ? decisionFailure(err) : phase
-            if (job.request || err?.status || err?.name === "TimeoutError") retry.push(uid)
-            else job.failed++
-          }
-        }
-        for (let i = 0; i < uids.length; i += 4) {
-          const current = await read(mail)
-          if (!valid() || current?.id !== job.id || current.state !== "running") return
-          await Promise.all(uids.slice(i, i + 4).map(sort))
-          if (retry.length === i + 4) { retry.push(...uids.slice(i + 4)); break }
+          })
+        } catch (err) {
+          const again = job.request || err?.status || err?.name === "TimeoutError"
+          for (const { uid } of ready) fail(uid, decisionFailure(err), again)
         }
         // Preserve failed IDs without billing again for successful decisions.
         if (retry.length) {
@@ -256,7 +255,8 @@ export async function runHistory(mail, valid, refresh, decide = classify) {
         })
         if (!saved) return
         if (changed.length) refresh()
-        if (retry.length || job.state === "completed") return
+        // Outlook needs up to 25 requests for one batch, and a free Worker may only send 50.
+        if (retry.length || job.state === "completed" || graph) return
       } finally {
         mail.busy.delete(page.account)
         if (mail.index) delete mail.index.batch

@@ -12,7 +12,7 @@ const iconPath = /^\/api\/sender-icon\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{
 // Browsers cap persistent cookies at 400 days. Renew on launch and inbox refresh.
 const cookieAge = 400 * 24 * 60 * 60
 const reads = new Set(["Directory", "View", "SearchMail", "DraftRows", "ReaderWithBodies", "RichBody", "GetDraft", "Attachment"])
-const writes = new Set(["CheckNow", "SubmitMail", "BeginDraft", "SaveDraft", "SendDraft", "DiscardDraft"])
+const writes = new Set(["CheckNow", "SubmitMail", "ShowInInbox", "BeginDraft", "SaveDraft", "SendDraft", "DiscardDraft"])
 
 function cookie(token, age = cookieAge) {
   return { ...noStore, "set-cookie": `crypt_session=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age}` }

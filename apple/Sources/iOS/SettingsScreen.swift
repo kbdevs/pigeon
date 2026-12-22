@@ -8,34 +8,16 @@ struct SettingsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("loadMailImages") private var loadImages = true
     @State private var addingAccount = false
+    @State private var unsaved: String?
 
     var body: some View {
         NavigationStack {
             Page {
-                Block("Accounts") {
-                    ForEach(model.accounts) { account in
-                        HStack(spacing: 12) {
-                            Text(verbatim: account.address.nonEmpty ?? account.title)
-                                .font(.pigeon(.callout)).foregroundStyle(.ink)
-                                .lineLimit(1).truncationMode(.middle)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Menu {
-                                Picker("Group", selection: Binding(get: { model.group(for: account) }, set: { model.setGroup($0, for: account) })) {
-                                    ForEach(MailboxGroup.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Text(model.group(for: account).rawValue).font(.pigeon(.subheadline))
-                                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
-                                }
-                                .foregroundStyle(.ink3)
-                                .frame(minHeight: 44).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Group for \(account.address)")
-                            .accessibilityValue(model.group(for: account).rawValue)
-                        }
-                        .frame(minHeight: 48)
+                let several = model.accounts.count > 1
+                Block("Accounts", trailing: several ? "In Inbox" : nil, note: several
+                      ? "Turn an account off to keep its mail out of Inbox. You’ll still find it in its group and in search." : nil) {
+                    ForEach(model.accounts) {
+                        AccountRow(model: model, account: $0, inInbox: several ? inInbox($0) : nil, unsaved: unsaved == $0.id)
                     }
                     Button { addingAccount = true } label: { Item("Add account", symbol: "plus") }.buttonStyle(.plain)
                 }
@@ -73,9 +55,55 @@ struct SettingsScreen: View {
         }
     }
 
+    private func inInbox(_ account: AccountEntry) -> Binding<Bool> {
+        Binding(get: { model.inInbox(account) }, set: { shown in
+            unsaved = nil
+            Task { if await !model.setInInbox(shown, for: account) { unsaved = account.id } }
+        })
+    }
+
     private var version: String {
         let info = Bundle.main.infoDictionary
         return "Pigeon \(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
+    }
+}
+
+/// Which group an account belongs to, and whether its mail reaches the Inbox.
+private struct AccountRow: View {
+    let model: MailModel
+    let account: AccountEntry
+    let inInbox: Binding<Bool>?
+    let unsaved: Bool
+
+    var body: some View {
+        let name = account.address.nonEmpty ?? account.title
+        HStack(spacing: 16) {
+            Menu {
+                Picker("Group", selection: Binding(get: { model.group(for: account) }, set: { model.setGroup($0, for: account) })) {
+                    ForEach(MailboxGroup.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: name).font(.pigeon(.callout)).foregroundStyle(.ink)
+                        .lineLimit(1).truncationMode(.middle)
+                    HStack(spacing: 5) {
+                        Text(model.group(for: account).rawValue).font(.pigeon(.footnote))
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(.ink3)
+                    if unsaved { Text("Couldn’t save that. Try again.").font(.pigeon(.footnote)).foregroundStyle(.ink2) }
+                }
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Group for \(name)")
+            .accessibilityValue(model.group(for: account).rawValue)
+            if let inInbox {
+                Toggle("Show \(name) in Inbox", isOn: inInbox).toggleStyle(PigeonToggleStyle(bare: true))
+            }
+        }
     }
 }
 
@@ -96,18 +124,28 @@ struct Page<Content: View>: View {
 
 struct Block<Content: View>: View {
     var title: String?
+    /// Names the column of switches at the right edge.
+    var trailing: String?
     var note: String?
     @ViewBuilder let content: Content
 
-    init(_ title: String? = nil, note: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String? = nil, trailing: String? = nil, note: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.trailing = trailing
         self.note = note
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let title { GroupTitle(title).padding(.bottom, 6) }
+            if let title {
+                HStack {
+                    GroupTitle(title)
+                    Spacer(minLength: 12)
+                    if let trailing { GroupTitle(trailing).accessibilityHidden(true) }
+                }
+                .padding(.bottom, 6)
+            }
             Rectangle().fill(.line).frame(height: 1)
             Group(subviews: content) { rows in
                 ForEach(rows) { row in

@@ -112,7 +112,7 @@ private struct MailSidebar: View {
     var body: some View {
         List {
             Section {
-                mailbox("Inbox", "tray.full", "@inboxes", model.directory?.inbox?.unread)
+                mailbox("Inbox", "tray.full", "@inboxes", model.inboxUnread)
                 mailbox("Starred", "star", "@starred", model.directory?.starred?.unread)
                 mailbox("Drafts", "doc", "@drafts", model.draftRows.count)
                 TrackedMailButton(model: model)
@@ -158,7 +158,10 @@ private struct MailSidebar: View {
         }) { box in
             let name = account.address.nonEmpty ?? account.title
             mailbox(box.role == "inbox" ? name : "\(name) · \(box.title)", symbol(for: box.role), box.id, box.count?.unread)
-                .contextMenu { MailboxGroupPicker(model: model, account: account) }
+                .contextMenu {
+                    MailboxGroupPicker(model: model, account: account)
+                    if model.accounts.count > 1 { InboxToggle(model: model, account: account) }
+                }
         }
         if let trouble = account.trouble?.nonEmpty {
             Button {

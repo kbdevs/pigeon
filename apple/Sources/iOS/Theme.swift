@@ -65,10 +65,13 @@ struct RowButtonStyle: ButtonStyle {
 
 /// White means on, in a palette without an accent color.
 struct PigeonToggleStyle: ToggleStyle {
+    /// Only the switch, for a row that already names it.
+    var bare = false
+
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             HStack(spacing: 16) {
-                configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+                if !bare { configuration.label.frame(maxWidth: .infinity, alignment: .leading) }
                 Capsule().fill(configuration.isOn ? Color.ink : .control)
                     .frame(width: 50, height: 30)
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
@@ -76,6 +79,7 @@ struct PigeonToggleStyle: ToggleStyle {
                     }
                     .animation(.snappy(duration: 0.18), value: configuration.isOn)
             }
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

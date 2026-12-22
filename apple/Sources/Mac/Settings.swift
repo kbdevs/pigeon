@@ -4,13 +4,25 @@ struct MailboxGroupPicker: View {
     let model: MailModel
     let account: AccountEntry
     var body: some View {
-        Picker(account.address, selection: Binding(
+        Picker("Group", selection: Binding(
             get: { model.group(for: account) },
             set: { model.setGroup($0, for: account) }
         )) {
             ForEach(MailboxGroup.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
         .pickerStyle(.menu)
+    }
+}
+
+struct InboxToggle: View {
+    let model: MailModel
+    let account: AccountEntry
+    var body: some View {
+        Toggle("Show in Inbox", isOn: Binding(get: { model.inInbox(account) }, set: { shown in
+            Task {
+                if await !model.setInInbox(shown, for: account) { model.show("Couldn’t change Inbox. Check your connection and try again.") }
+            }
+        }))
     }
 }
 
@@ -35,13 +47,16 @@ struct SortEarlierMailView: View {
                         NavigationLink {
                             Form {
                                 ForEach(model.accounts) { account in
-                                    MailboxGroupPicker(model: model, account: account)
+                                    Section(account.address) {
+                                        MailboxGroupPicker(model: model, account: account)
+                                        if model.accounts.count > 1 { InboxToggle(model: model, account: account) }
+                                    }
                                 }
                             }
                             .formStyle(.grouped)
-                            .navigationTitle("Mailbox groups")
+                            .navigationTitle("Accounts")
                         } label: {
-                            Label("Mailbox groups", systemImage: "tray.2")
+                            Label("Groups and Inbox", systemImage: "tray.2")
                         }
                     }
                 }

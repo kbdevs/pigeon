@@ -3,7 +3,7 @@ import { el, keycaps, modSymbol } from "../dom"
 import { fmtCount, fmtUnread } from "../format"
 import { icon } from "../icons"
 import type { AppState } from "../types"
-import { populateFolderNav } from "../views/folders"
+import { inboxName, populateFolderNav } from "../views/folders"
 
 export function canCompose(state: AppState): boolean {
   const accounts = state.dir?.accounts
@@ -15,7 +15,7 @@ export function activePlaceTitle(state: AppState): string {
   if (state.searchQuery !== null) return "Search"
   const dir = state.dir
   if (state.scope === "@inboxes") {
-    return (dir?.accounts.length ?? 0) > 1 ? "All inboxes" : "Inbox"
+    return inboxName(dir)
   }
   const unified = dir?.unified.find((b) => b.id === state.scope)
   if (unified) return unified.name

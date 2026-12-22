@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { sorter } from "./categories.mjs"
 import { estimatedUSD, historyRequest, runHistory, validDate } from "./history.mjs"
 
 function fixture(n = 1) {
@@ -37,23 +38,23 @@ test("date and price validation preserve small dollar amounts", () => {
     assert.equal(validDate(value), false)
   }
   assert.equal(estimatedUSD(0), 0)
-  assert.equal(estimatedUSD(1), 0.0000105)
-  assert.equal(estimatedUSD(1000), 0.0105)
+  assert.equal(estimatedUSD(1), 0.00001512)
+  assert.equal(estimatedUSD(1000), 0.01512)
 })
 
 test("cancelling during decisions prevents later batches and late writes", async () => {
   const { mail, data, job } = fixture(20)
   let unlock, calls = 0
   const hold = new Promise(resolve => { unlock = resolve })
-  const decide = async () => { calls++; await hold; return "Updates" }
+  const decide = async rows => { calls++; await hold; return rows.map(() => "Updates") }
   const run = runHistory(mail, () => true, () => {}, decide)
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(calls, 4)
+  assert.equal(calls, 1, "twelve messages share a request")
   const cancelled = await historyRequest(mail, { action: "cancel", id: "one" }, () => true, () => assert.fail())
   assert.equal((await cancelled.json()).state, "cancelled")
   unlock()
   await run
-  assert.equal(calls, 4)
+  assert.equal(calls, 1)
   assert.equal(job().state, "cancelled")
   assert.equal(data.get("message/1").category, undefined)
   assert.equal(data.has("history-page/first"), false)
@@ -62,32 +63,32 @@ test("cancelling during decisions prevents later batches and late writes", async
 })
 
 test("history resumes at the saved cursor, skips a concurrent sort and reports failures", async () => {
-  const { mail, data, job } = fixture(55)
+  const { mail, data, job } = fixture(127)
   data.get("message/1").category = "Primary"
   data.get("message/2").sortAttempts = 0
-  let calls = 0
-  const decide = async row => {
-    calls++
-    if (row.uid === 8) throw new Error("offline failure")
-    return "Updates"
+  let asked = 0
+  const decide = async rows => {
+    asked += rows.length
+    return rows.map(row => row.uid === 8 ? null : "Updates")
   }
   const run = () => runHistory(mail, () => true, () => {}, decide)
   await Promise.all([run(), run()])
   assert.equal(job().state, "running")
-  assert.equal(job().done, 48)
+  assert.equal(job().done, 120)
   await runHistory(mail, () => false, () => assert.fail(), decide)
-  assert.equal(job().done, 48)
+  assert.equal(job().done, 120)
   await run()
   assert.equal(job().state, "completed")
-  assert.equal(job().done, 55)
+  assert.equal(job().done, 127)
   assert.equal(job().failed, 1)
   assert.equal(data.get("message/1").category, "Primary")
   assert.equal(data.get("message/2").category, undefined)
-  assert.equal(data.get("message/55").category, "Updates")
-  assert.equal(data.get("message/55").unseen, true)
+  assert.equal(data.get("message/8").category, undefined)
+  assert.equal(data.get("message/127").category, "Updates")
+  assert.equal(data.get("message/127").unseen, true)
   assert.equal(data.has("history-page/first"), false)
   await run()
-  assert.equal(calls, 53)
+  assert.equal(asked, 125)
 })
 
 test("an explicit Primary review skips confirmed decisions, pending mail and other categories", async () => {
@@ -99,42 +100,50 @@ test("an explicit Primary review skips confirmed decisions, pending mail and oth
   data.get("message/4").category = "Updates"
   data.get("message/6").category = "Primary"
   const calls = []
-  await runHistory(mail, () => true, () => {}, async row => {
+  await runHistory(mail, () => true, () => {}, async rows => rows.map(row => {
     calls.push(row.uid)
     return row.uid === 1 ? "Promotions" : "Primary"
-  })
+  }))
   assert.deepEqual(calls, [1, 6])
   assert.equal(data.get("message/1").category, "Promotions")
   assert.equal(data.get("message/6").categoryConfirmed, true)
   assert.equal(data.get("message/5").category, undefined)
 })
 
-test("a full pass retries failed decisions without resending successful mail", async () => {
+test("a full pass retries failed decisions without resending mail this sorter already filed", async () => {
   const { mail, data, job } = fixture(8)
   job().request = "one"
   Object.assign(data.get("message/4"), { category: "Updates", categoryConfirmed: true })
   Object.assign(data.get("message/5"), { sortAttempts: 2, retryAfter: Date.now() + 10000 })
-  const calls = []
-  const decide = async row => {
-    calls.push(row.uid)
-    if (row.uid === 3 && calls.length === 3) throw Object.assign(Error("service error"), { status: 503 })
-    return "Transactions"
-  }
-  const run = () => runHistory(mail, () => true, () => {}, decide)
+  Object.assign(data.get("message/6"), { category: "Updates", sorter })
+  const calls = [], outcomes = [
+    () => { throw Object.assign(Error("service error"), { status: 503 }) },
+    rows => rows.map(row => row.uid === 3 ? null : "Transactions"),
+    rows => rows.map(() => "Transactions"),
+  ]
+  const run = () => runHistory(mail, () => true, () => {}, async rows => {
+    calls.push(rows.map(row => row.uid))
+    return outcomes[calls.length - 1](rows)
+  })
   await run()
-  assert.equal(job().done, 7)
+  assert.equal(job().done, 1, "the message this sorter already filed")
   assert.equal(job().issue, "model-http-503")
-  assert.deepEqual(data.get("history-page/first").uids, [3])
   await run()
-  assert.equal(calls.length, 8)
+  assert.equal(calls.length, 1, "wait before trying again")
   job().retryAfter = 0
   await run()
-  assert.equal(calls.length, 9)
-  assert.equal(calls.at(-1), 3)
+  assert.equal(job().done, 7)
+  assert.equal(job().issue, "model-answer")
+  assert.deepEqual(data.get("history-page/first").uids, [3])
+  job().retryAfter = 0
+  await run()
+  assert.deepEqual(calls, [[1, 2, 3, 4, 5, 7, 8], [1, 2, 3, 4, 5, 7, 8], [3]])
   assert.equal(job().state, "completed")
   assert.equal(job().failed, 0)
   assert.equal(job().done, 8)
   assert.equal(data.get("message/4").category, "Transactions")
+  assert.equal(data.get("message/4").sorter, sorter)
+  assert.equal(data.get("message/6").category, "Updates")
   assert.equal(data.get("message/5").sortAttempts, undefined)
   assert.equal(data.get("message/5").retryAfter, undefined)
 })
@@ -143,7 +152,7 @@ test("an incoming sync can claim its account between history batches", async () 
   const { mail, job } = fixture(20)
   mail.index = {}
   const started = Promise.withResolvers()
-  const run = runHistory(mail, () => true, () => {}, async () => { started.resolve(); return "Primary" })
+  const run = runHistory(mail, () => true, () => {}, async rows => { started.resolve(); return rows.map(() => "Primary") })
   await started.promise
   assert.equal(mail.index.batch.account, "a")
   await mail.index.batch.finished
@@ -152,6 +161,6 @@ test("an incoming sync can claim its account between history batches", async () 
   await run
   assert.equal(job().done, 12)
   mail.busy.delete("a")
-  await runHistory(mail, () => true, () => {}, async () => "Primary")
+  await runHistory(mail, () => true, () => {}, async rows => rows.map(() => "Primary"))
   assert.equal(job().state, "completed")
 })

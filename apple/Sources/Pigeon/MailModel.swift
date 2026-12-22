@@ -71,6 +71,12 @@ extension ViewData {
         self.tabs = tabs
     }
 
+    /// Takes one account out of a list that mixes several.
+    mutating func removeRows(from account: String) {
+        rows?.removeAll { if case let .thread(row) = $0 { row.key.account == account } else { false } }
+        if next != nil { next = String(rows?.count ?? 0) }
+    }
+
     mutating func appendPage(_ page: ViewData) {
         var seen = Set((rows ?? []).map(\.id))
         rows = (rows ?? []) + (page.rows ?? []).filter { seen.insert($0.id).inserted }
@@ -238,6 +244,52 @@ final class MailModel {
     func setGroup(_ group: MailboxGroup, for account: AccountEntry) {
         groups[account.id] = group.rawValue
         UserDefaults.standard.set(groups, forKey: "mailboxGroups")
+    }
+
+    /// Inbox choices the server has not confirmed yet. They win over what it last said.
+    private var inboxChoices: [String: Bool] = [:]
+    @ObservationIgnored private var inboxSaves = 0
+    @ObservationIgnored private var lastInboxSave: Task<Bool, Never>?
+
+    func inInbox(_ account: AccountEntry) -> Bool { inboxChoices[account.id] ?? account.inInbox ?? true }
+    var inboxAccounts: [AccountEntry] { accounts.filter(inInbox) }
+    var inboxUnread: Int { inboxAccounts.reduce(0) { $0 + unread(in: $1) } }
+
+    /// Every device follows this choice. The account keeps its own inbox, its group and its place in search.
+    /// Returns false when the server did not save it.
+    func setInInbox(_ shown: Bool, for account: AccountEntry) async -> Bool {
+        guard let client, let id = account.info?.id, inInbox(account) != shown else { return true }
+        inboxChoices[id] = shown
+        inboxSaves += 1
+        for name in views.keys where name.hasPrefix("@inboxes|") {
+            if shown { views[name] = nil } else { views[name]?.removeRows(from: id) }
+        }
+        if !shown, scope == "@inboxes" { mailboxData?.removeRows(from: id) }
+        // One at a time, so the last tap wins.
+        let previous = lastInboxSave
+        let save = Task {
+            _ = await previous?.value
+            do {
+                try await client.performCommand(["ShowInInbox": ["account": id, "shown": shown]])
+                guard self.client === client else { return true }
+                if let at = directory?.accounts?.firstIndex(where: { $0.info?.id == id }) { directory?.accounts?[at].inInbox = shown }
+                return true
+            } catch {
+                if self.client === client { handleUnauthorized(error) }
+                return false
+            }
+        }
+        lastInboxSave = save
+        let saved = await save.value
+        guard self.client === client else { return true }
+        inboxSaves -= 1
+        if inboxSaves == 0 {
+            // Keep the choice on screen until an answer that already includes it arrives.
+            try? await loadSnapshot()
+            if inboxSaves == 0 { inboxChoices = [:] }
+            await loadOtherTabs()
+        }
+        return saved
     }
 
     var enteringCredentials = false
@@ -566,6 +618,9 @@ final class MailModel {
         readers = [:]
         readerOrder = []
         names = [:]
+        inboxChoices = [:]
+        inboxSaves = 0
+        lastInboxSave = nil
         unreadOnly = false
         serverInfo = nil
         directory = nil
@@ -1135,7 +1190,7 @@ final class MailModel {
         if let account = directory?.boxes?.first(where: { $0.id == scope })?.account,
            accounts.contains(where: { $0.info?.id == account && $0.canDraft }) { return account }
         if let group = MailboxGroup(scope: scope), let account = accounts(in: group).first(where: \.canDraft) { return account.info?.id }
-        return accounts.first(where: \.canDraft)?.info?.id
+        return (inboxAccounts.first(where: \.canDraft) ?? accounts.first(where: \.canDraft))?.info?.id
     }
 
     private func bootstrap() async {

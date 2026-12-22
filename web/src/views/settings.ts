@@ -9,7 +9,7 @@ import {
   TEXT_SIZES,
   isDefaultPrefs,
 } from "../theme"
-import type { AppState } from "../types"
+import type { AccountEntry, AppState } from "../types"
 import { renderTracking } from "./tracking"
 
 const emptyForm = { provider: "", address: "", password: "", alias: "", error: "", busy: false, providerPicked: false }
@@ -113,6 +113,18 @@ function segmented<T extends string | number>(
       ),
     ),
   )
+}
+
+function inboxSwitch(acct: AccountEntry, actions: Actions): HTMLElement {
+  const input = el("input", {
+    type: "checkbox",
+    role: "switch",
+    id: `in-inbox-${acct.info.id}`,
+    checked: acct.in_inbox !== false,
+    "aria-label": `Show ${acct.info.address} in Inbox`,
+    onChange: () => void actions.setInInbox(acct.info.id, input.checked),
+  })
+  return el("label", { class: "inbox-switch" }, "In Inbox", input)
 }
 
 export function renderSettings(state: AppState, actions: Actions): HTMLElement {
@@ -381,6 +393,10 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
   if (accounts.length > 0) {
     accountsSection.appendChild(el("div", { class: "settings-divider" }))
     accountsSection.appendChild(el("div", { class: "settings-section" }, "Connected accounts"))
+    if (accounts.length > 1) {
+      accountsSection.appendChild(el("p", { class: "history-note" },
+        "Turn an account off to keep its mail out of Inbox. You’ll still find it in its own inbox and in search."))
+    }
     for (const acct of accounts) {
       const nonGoogle = !isAccountGoogle(acct.info.kind) && !isAccountPigeon(acct.info.kind)
       const aliasesSupported = !isAccountPigeon(acct.info.kind)
@@ -405,6 +421,7 @@ export function renderSettings(state: AppState, actions: Actions): HTMLElement {
           el(
             "div",
             { class: "account-actions" },
+            accounts.length > 1 ? inboxSwitch(acct, actions) : null,
             canChooseDefault
               ? el(
                   "button",

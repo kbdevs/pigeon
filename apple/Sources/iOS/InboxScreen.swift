@@ -200,9 +200,10 @@ struct InboxScreen: View {
         .scrollEdgeEffectStyle(searching ? .hard : .soft, for: .bottom)
     }
 
-    // Only the combined lists need to say which account received a message.
+    // Only a list that mixes accounts needs to say which one received a message.
     private func accountName(of thread: ThreadRow) -> String? {
-        guard model.accounts.count > 1, accountLabel(for: model.scope) == nil else { return nil }
+        let mixed = model.scope == "@inboxes" && !model.showingSearch ? model.inboxAccounts : model.accounts
+        guard mixed.count > 1, accountLabel(for: model.scope) == nil else { return nil }
         return model.accounts.first { $0.info?.id == thread.key.account }.map(model.shortName)
     }
 
@@ -246,10 +247,14 @@ struct InboxScreen: View {
             EmptyNest(title: "No unread mail") {
                 Button("Show everything") { Task { await model.toggleUnreadOnly() } }.buttonStyle(QuietButtonStyle())
             }
+        } else if model.scope == "@inboxes", model.inboxAccounts.isEmpty {
+            EmptyNest(title: "Every account is off", detail: "Turn one on in Settings to see its mail here.") {
+                Button("Open Settings") { sheet = .settings }.buttonStyle(QuietButtonStyle())
+            }
         } else if model.scope == "@starred" {
             EmptyNest(title: "No starred mail", detail: "Star a message to keep it here.")
         } else if let name = tabs.first(where: { $0.id == tab })?.name, tab != "all" {
-            EmptyNest(title: "Nothing in \(name)", detail: "All Mail has every message, sorted or not.") {
+            EmptyNest(title: "Nothing in \(name)", detail: "Mail that isn’t sorted yet is in All Mail.") {
                 Button("Show All Mail") { Task { await model.selectTab("all") } }.buttonStyle(QuietButtonStyle())
             }
         } else {

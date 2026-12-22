@@ -4,12 +4,13 @@ import { verifyImap, fetchInbox, fetchImapBody, updateFlags } from "./imap.mjs"
 import { verifySmtp, sendSmtp } from "./smtp.mjs"
 import { validEmail } from "./address.mjs"
 import { senderIcon } from "./sender-icons.mjs"
-import { categoryView, classify, decisionFailure, oldPlaceholder } from "./categories.mjs"
+import { categoryView, classify, decisionFailure, oldPlaceholder, outdated, sorter } from "./categories.mjs"
 import { refreshOutlook } from "./outlook.mjs"
 import { prepareTracking } from "./tracking.mjs"
 import { fetchOutlookBody, fetchOutlookInbox, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
 import { error, noStore } from "./passkeys.mjs"
 import { MessageList } from "./messages.mjs"
+import { preview, savedPreview, visibleText } from "./text.mjs"
 
 const providers = new Map([
   ["gmail", ["imap.gmail.com", "smtp.gmail.com", 465]],
@@ -20,7 +21,6 @@ const providers = new Map([
   ["zoho", ["imap.zoho.com", "smtp.zoho.com", 465]],
 ])
 const encode = s => new TextEncoder().encode(s)
-const preview = text => text.replace(/\s+/g, " ").trim().slice(0, 170)
 const asCount = rows => ({ total: rows.length, unread: rows.filter(r => r.unseen).length })
 const fault = reason => ({ fault: { reason } })
 const missing = () => fault("This item changed. Refresh and try again.")
@@ -43,7 +43,7 @@ function thread(row) {
   const { id, account, date, subject, sender, address, snippet, attachment } = row
   const key = { id, account }
   const facts = { ...key, subject, date, category: row.category ?? null, sender_icon: senderIcon(row), team: false, unread: !!row.unseen,
-    starred: !!row.starred, attachment: !!attachment, invite: false, messages: 1, sender, preview: snippet,
+    starred: !!row.starred, attachment: !!attachment, invite: false, messages: 1, sender, preview: savedPreview(snippet),
     sender_address: address, unread_count: Number(row.unseen), draft: false }
   return { key, facts, participants: sender || address, people: [{ name: sender, address, me: false, sender: true }],
     lead: id, mailboxes: [account + "/inbox"], fresh: false, impostor: null, signin: null }
@@ -92,6 +92,12 @@ async function restoreInlineImages(html, attachments, getFile) {
   return rewrite.transform(new Response(html)).text()
 }
 
+// Mass mail offers a way to unsubscribe. A group discussion does too, and people write in those.
+function isBulk(headers) {
+  const get = name => headers.find(header => header.key === name)?.value.trim() || ""
+  return !!get("list-unsubscribe") && !/^list$/i.test(get("precedence")) && !get("x-google-group-id")
+}
+
 async function parseMessage(raw) {
   const mail = await PostalMime.parse(raw)
   const text = (mail.text || "").slice(0, 200000)
@@ -110,7 +116,8 @@ async function parseMessage(raw) {
   })
   const content = { from, to: addresses(mail.to), cc: addresses(mail.cc), replyTo: addresses(mail.replyTo), text, html, attachments,
     messageID: mail.messageId || null, clipped: text.length < (mail.text || "").length || originalHtml.length > 300000 }
-  return { content, files, subject: (mail.subject || "").slice(0, 998), date: Date.parse(mail.date) || Date.now() }
+  return { content, files, subject: (mail.subject || "").slice(0, 998), date: Date.parse(mail.date) || Date.now(),
+    bulk: isBulk(mail.headers) }
 }
 
 // Only random entity IDs, record classes and a revision are indexed. Addresses,
@@ -125,6 +132,7 @@ export class MailStore {
     this.index = index
     this.accountLocks = index.accountLocks ??= new Map()
     this.messages = index.messages ??= new MessageList(storage, key)
+    this.asked = 0
   }
   static init(sql) {
     MessageList.init(sql)
@@ -251,9 +259,11 @@ export class MailStore {
   }
   async prepareMessage(row, msg, writes, summaryOnly = false) {
     const id = row.id
-    const { content, files, date, subject } = await parseMessage(msg.raw)
+    const { content, files, date, subject, bulk } = await parseMessage(msg.raw)
     Object.assign(row, { date, subject, sender: content.from.name.slice(0, 200), address: content.from.address.slice(0, 320),
-      snippet: preview(content.text), attachment: !!content.attachments.length || !!msg.hasAttachments })
+      snippet: preview(content.text || (content.html && await visibleText(content.html))),
+      attachment: !!content.attachments.length || !!msg.hasAttachments })
+    if (bulk) row.bulk = true
     if (summaryOnly || msg.headerOnly) return
     if (msg.truncated) content.clipped = true
     for (const [part, data] of files) {
@@ -331,51 +341,70 @@ export class MailStore {
       } finally { this.busy.delete(a.id) }
     }
   }
+  // New mail goes first, newest first. Then labels an older sorter chose, and mail that was already here
+  // when the owner asked to sort everything, so what is on screen does not wait for the full pass.
   async sortPending(valid, manual = false) {
     const key = this.env.OPENROUTER_API_KEY
     if (!key || this.busy.has("sort") || !valid()) return false
     this.busy.add("sort")
     try {
-      let changed = false, failed = 0, issue = null
+      let changed = false, done = 0, failed = 0, issue = null
       const deadline = Date.now() + (manual ? 9000 : 16000)
-      const pending = (await this.all("message")).filter(m => Number.isInteger(m.sortAttempts) &&
-        !this.busy.has(m.account) && (manual || !m.retryAfter || m.retryAfter <= Date.now()))
-        .sort((a, b) => a.sortAttempts - b.sortAttempts || b.date - a.date).slice(0, 24)
-      const decide = async row => {
-        if (this.busy.has(row.account) || !valid()) return
-        try { return { row, category: await classify(row, key) } }
-        catch (err) { issue = decisionFailure(err); failed++; return { row } }
+      const everything = !!this.env.PIGEON_REPROCESS
+      const isNew = m => Number.isInteger(m.sortAttempts)
+      const waiting = m => isNew(m) || outdated(m) || (everything && !m.category)
+      const due = m => waiting(m) && !this.busy.has(m.account) && (!isNew(m) || manual || !m.retryAfter || m.retryAfter <= Date.now())
+      // A free Worker may send 50 requests at a time. Mail sync and the full pass need some of them.
+      const room = Math.max(0, 16 - this.asked)
+      const pending = (await this.all("message")).filter(due)
+        .sort((a, b) => isNew(b) - isNew(a) || (a.sortAttempts || 0) - (b.sortAttempts || 0) || b.date - a.date).slice(0, room * 12)
+      // One message per request until there are more messages than requests.
+      const size = Math.ceil(pending.length / room), groups = []
+      for (let i = 0; i < pending.length; i += size) groups.push(pending.slice(i, i + size))
+      const decide = async group => {
+        const rows = group.filter(row => !this.busy.has(row.account))
+        if (!rows.length || !valid()) return []
+        this.asked++
+        try {
+          const found = await classify(rows, key)
+          return rows.map((row, i) => ({ row, category: found[i] }))
+        } catch (err) {
+          issue = decisionFailure(err)
+          return rows.map(row => ({ row }))
+        }
       }
       // Apply to the current row after the remote call. Never undo a concurrent move or edit.
       const apply = (book, { row, category }) => {
         const current = book.get(row.id)
-        if (this.busy.has(row.account) || !Number.isInteger(current?.sortAttempts)) return false
+        if (!current || this.busy.has(row.account) || !waiting(current)) return false
         const message = { ...current }
         if (category) {
-          message.category = category
-          message.categoryConfirmed = true
+          Object.assign(message, { category, categoryConfirmed: true, sorter })
           delete message.sortAttempts
           delete message.retryAfter
-        } else {
-          // Earlier Worker versions saved a provisional Primary label.
-          delete message.category
-          const minutes = Math.min(2 ** message.sortAttempts, 24 * 60)
-          message.sortAttempts++
-          message.retryAfter = Date.now() + 60000 * minutes
+          book.put(message)
+          return isNew(current) || category !== current.category
         }
+        // An older label stays until there is a better one.
+        if (!isNew(current)) return false
+        // Earlier Worker versions saved a provisional Primary label.
+        delete message.category
+        const minutes = Math.min(2 ** message.sortAttempts, 24 * 60)
+        message.sortAttempts++
+        message.retryAfter = Date.now() + 60000 * minutes
         book.put(message)
-        return !!category || !row.sortAttempts || !!row.category
+        return !current.sortAttempts || !!current.category
       }
-      let done = 0
-      while (done < pending.length && valid() && Date.now() < deadline) {
-        const batch = pending.slice(done, done + 4)
-        const decisions = (await Promise.all(batch.map(decide))).filter(Boolean)
+      // Workers keep six connections open at once.
+      for (let i = 0; i < groups.length && valid() && Date.now() < deadline; i += 6) {
+        const decisions = (await Promise.all(groups.slice(i, i + 6).map(decide))).flat()
         let visible = false
         const saved = decisions.length && await this.commit(book => {
           for (const decision of decisions) visible = apply(book, decision) || visible
         }, () => { if (visible) this.bump() }, valid)
         changed ||= saved && visible
-        done += batch.length
+        done += decisions.length
+        failed += decisions.filter(decision => !decision.category).length
         if (failed === done) break
       }
       if (done) this.progress("incoming", { state: failed ? "retry" : "sorted", total: pending.length, done, failed, issue })
@@ -392,16 +421,27 @@ export class MailStore {
     }
     return this.revision !== before
   }
+  // Accounts the owner took out of the combined Inbox. Kept apart from the account row,
+  // so a sync that started earlier cannot undo the choice.
+  async outOfInbox() {
+    return new Set((await this.all("inbox")).filter(choice => !choice.shown).map(choice => choice.id))
+  }
+  async showInInbox({ account, shown }) {
+    if (typeof shown !== "boolean" || !await this.get("account", account)) return missing()
+    this.put("inbox", account, await this.pack("inbox", account, { id: account, shown }))
+    this.bump()
+    return "Configured"
+  }
   async directory() {
-    const rows = await this.all("message")
+    const rows = await this.all("message"), away = await this.outOfInbox()
     const delayed = new Set(rows.filter(r => r.sortAttempts > 0).map(r => r.account))
     const accounts = await this.all("account")
-    const inbox = asCount(rows), starred = asCount(rows.filter(r => r.starred))
+    const inbox = asCount(rows.filter(r => !away.has(r.account))), starred = asCount(rows.filter(r => r.starred))
     const drafts = this.sql.exec("SELECT count(*) AS n FROM vault WHERE kind='draft'").one().n
     return { keep_draft_copy: true, repairing: false, network: "Online", download_anyway: false, auto_images: false,
       revision: this.revision, auto_archive_signin: false, inbox, starred,
       accounts: accounts.map(({ id, address, alias, trouble, checked }) => ({
-        info: { id, address, name: address, kind: "pigeon", owner: id },
+        info: { id, address, name: address, kind: "pigeon", owner: id }, in_inbox: !away.has(id),
         identities: senders({ address, alias }).map((address, index) => ({ address, name: "", default: index === 0, verified: true })),
         sender_aliases: [], rights: { can_draft: true, can_send: true, open: true, mark: "Remote", star: "Remote",
           archive: "Remote", trash: "Remote", remote_writes: true },
@@ -416,12 +456,13 @@ export class MailStore {
     const scope = arg.route?.scope
     // A client can show several inboxes together, such as every work account.
     const group = Array.isArray(scope?.Accounts) ? new Set(scope.Accounts) : null
+    const away = !search && scope === "Inboxes" ? await this.outOfInbox() : null
     const text = String(arg.text || "").slice(0, 512).toLowerCase()
     let rows = (await this.all("message")).filter(row => {
       if (search) return [row.subject, row.sender, row.address, row.snippet].some(s => s.toLowerCase().includes(text))
       if (scope === "Starred") return row.starred
       if (group) return group.has(row.account)
-      return scope === "Inboxes" || scope?.Mailbox === row.account + "/inbox"
+      return away ? !away.has(row.account) : scope?.Mailbox === row.account + "/inbox"
     }).sort((a, b) => b.date - a.date || a.id.localeCompare(b.id))
     let tabs = [], active_tab = null
     if (!search && (scope === "Inboxes" || group || (typeof scope?.Mailbox === "string" && scope.Mailbox.endsWith("/inbox")))) {
@@ -477,7 +518,7 @@ export class MailStore {
     if (!loaded) return fault("Pigeon couldn’t load this message. Try again.")
     const { id, account, date, subject } = row
     const { html, messageID, ...body } = loaded
-    const snippet = preview(body.text)
+    const snippet = preview(body.text) || savedPreview(row.snippet)
     if (name === "Attachment") {
       const file = body.attachments.find(a => a.id === arg.part && a.downloadable)
       if (!file || arg.message !== id) return missing()
@@ -569,7 +610,7 @@ export class MailStore {
     return (await this.all("draft")).filter(d => !account || d.account === account)
       .sort((a, b) => b.updated - a.updated).slice(0, Math.min(Number(limit) || 200, 200)).map(d => ({
         id: d.id, account: d.account, revision: d.revision, conversation: d.thread, local: false, on_server: true,
-        to: d.fields.to, subject: d.fields.subject, preview: preview(d.fields.body), date: d.updated,
+        to: d.fields.to, subject: d.fields.subject, preview: d.fields.body.replace(/\s+/g, " ").trim().slice(0, 170), date: d.updated,
       }))
   }
   async draft(name, arg) {
@@ -647,6 +688,7 @@ export class MailStore {
       case "RichBody": case "Attachment": case "ReaderWithBodies": return this.read(name, arg)
       case "CheckNow": await this.syncDue(true); return "Configured"
       case "SubmitMail": return this.change(arg)
+      case "ShowInInbox": return this.showInInbox(arg ?? {})
       case "DraftRows": return { DraftRows: await this.drafts(arg) }
       case "BeginDraft": return this.begin(arg)
       case "SaveDraft": case "DiscardDraft": case "GetDraft": case "SendDraft": return this.draft(name, arg)
