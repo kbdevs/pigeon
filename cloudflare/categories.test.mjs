@@ -23,6 +23,19 @@ test("decision input sends only a bounded, scrubbed excerpt and the registrable 
   assert.equal(bounded.state.email_1.preview.length, 170)
 })
 
+test("the model learns that an admissions office wrote, but not its name or address", () => {
+  const from = (sender, address) => {
+    const input = decisionInput([{ sender, address, subject: "Following up", snippet: "Did you see my last message?" }])
+    assert.doesNotMatch(JSON.stringify(input.state), /dana|office of|@/i)
+    return input.state.email_1.from
+  }
+  for (const [sender, address] of [["Office of Undergraduate Admissions", "dana@college.edu"], ["Dana Whitfield", "admission@college.edu"],
+    ["Dana", "ugadmissions@college.edu"], ["Dana", "dana@admissions.college.edu"], ["Dana", "futurestudents@college.edu"], ["Dana", "apply.now@college.edu"]])
+    assert.equal(from(sender, address), "admissions office", address)
+  for (const [sender, address] of [["Dana Whitfield", "dana@college.edu"], ["Applyboard", "applyboard@jobs.com"], [undefined, "dana@apply.com"]])
+    assert.equal(from(sender, address), undefined, address)
+})
+
 test("messages that share a request keep their own question, and mass mail cannot choose Primary", () => {
   const { state, questions } = decisionInput([
     { address: "friend@gmail.com", subject: "Lunch" },

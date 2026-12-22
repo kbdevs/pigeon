@@ -844,7 +844,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.deepEqual((await inbox(first, "primary")).rows.map(row => row.Thread.facts.subject), ["Second synthetic message"])
   assert.equal((await inbox(first, "promotions")).rows_total, 3)
   assert.equal(again.progress.find(row => row.lane === "incoming").state, "sorted")
-  assert.deepEqual(totals(again, "sorter 4"), [[3, 3]])
+  assert.deepEqual(totals(again, "sorter 5"), [[3, 3]])
   await directory(first)
   const done = await awaitBackground()
   assert.deepEqual([judged(done), done.headerCalls.length], [judged(again), 2], "each message is checked once")

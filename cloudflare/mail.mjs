@@ -365,10 +365,10 @@ export class MailStore {
       const due = m => waiting(m) && !this.busy.has(m.account) && (!isNew(m) || manual || !m.retryAfter || m.retryAfter <= Date.now())
       // A free Worker may send 50 requests at a time. Mail sync and the full pass need some of them.
       const room = Math.max(0, 16 - this.asked)
-      const pending = (await this.all("message")).filter(due)
-        .sort((a, b) => isNew(b) - isNew(a) || (a.sortAttempts || 0) - (b.sortAttempts || 0) || b.date - a.date).slice(0, room * 12)
-      // One message per request until there are more messages than requests.
-      const size = Math.ceil(pending.length / room), groups = []
+      const queue = (await this.all("message")).filter(due)
+        .sort((a, b) => isNew(b) - isNew(a) || (a.sortAttempts || 0) - (b.sortAttempts || 0) || b.date - a.date)
+      // The model judges a message best on its own. Only a long backlog shares requests.
+      const size = queue.length > room * 12 ? 12 : 1, pending = queue.slice(0, room * size), groups = []
       for (let i = 0; i < pending.length; i += size) groups.push(pending.slice(i, i + size))
       const decide = async group => {
         const rows = group.filter(row => !this.busy.has(row.account))
