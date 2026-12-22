@@ -4,7 +4,7 @@ import CryptoKit
 import Observation
 
 enum MessageAction {
-    case archive, trash, read(Bool), star(Bool)
+    case archive, trash, read(Bool), star(Bool), file(String)
 
     var command: Any {
         switch self {
@@ -12,6 +12,7 @@ enum MessageAction {
         case .trash: "Trash"
         case .read(let value): ["Read": value]
         case .star(let value): ["Star": value]
+        case .file(let category): ["File": category]
         }
     }
 
@@ -24,6 +25,7 @@ enum MessageAction {
         case .read(false): count == 1 ? "Marked as unread" : messages + "marked as unread"
         case .star(true): count == 1 ? "Starred" : messages + "starred"
         case .star(false): count == 1 ? "Star removed" : "Star removed from \(count) messages"
+        case .file(let category): (count == 1 ? "Moved to " : messages + "moved to ") + category
         }
     }
 }
@@ -47,6 +49,7 @@ extension ViewData {
             if case let .thread(row) = $0 { return row.key == key }
             return false
         }), case var .thread(row) = rows?[index] else { return }
+        if case .file(let category) = action { return file(row, at: index, under: category) }
         let before = row.facts?.unread == true
         var remove = false
         switch action {
@@ -54,12 +57,10 @@ extension ViewData {
         case .star(let star):
             row.facts?.starred = star
             remove = starredOnly && !star
-        case .archive, .trash: remove = true
+        case .archive, .trash, .file: remove = true
         }
         if remove {
-            rows?.remove(at: index)
-            // Pigeon uses an offset into the current result set.
-            if let next, let offset = Int(next) { self.next = String(max(0, offset - 1)) }
+            removeRow(at: index)
         } else {
             rows?[index] = .thread(row)
         }
@@ -67,6 +68,26 @@ extension ViewData {
         guard before != after, var tabs else { return }
         for i in tabs.indices where tabs[i].id == "all" || tabs[i].id == (row.facts?.category?.lowercased() ?? activeTab) {
             tabs[i].unread = max(0, (tabs[i].unread ?? 0) + (after ? 1 : -1))
+        }
+        self.tabs = tabs
+    }
+
+    private mutating func removeRow(at index: Int) {
+        rows?.remove(at: index)
+        // Pigeon uses an offset into the current result set.
+        if let next, let offset = Int(next) { self.next = String(max(0, offset - 1)) }
+    }
+
+    /// The open filter loses the message. All Mail, Starred and search keep it.
+    private mutating func file(_ row: ThreadRow, at index: Int, under category: String) {
+        var row = row
+        let old = row.facts?.category?.lowercased(), new = category.lowercased()
+        row.facts?.category = category
+        if let activeTab, activeTab != "all", activeTab != new { removeRow(at: index) } else { rows?[index] = .thread(row) }
+        guard row.facts?.unread == true, old != new, var tabs else { return }
+        for i in tabs.indices {
+            if tabs[i].id == old { tabs[i].unread = max(0, (tabs[i].unread ?? 0) - 1) }
+            if tabs[i].id == new { tabs[i].unread = (tabs[i].unread ?? 0) + 1 }
         }
         self.tabs = tabs
     }
@@ -401,12 +422,15 @@ final class MailModel {
     // MARK: Undo
 
     /// The rows leave at once. The provider hears about it when the Undo window closes.
-    func applyWithUndo(_ action: MessageAction, to keys: [MailKey]) {
+    func applyWithUndo(_ action: MessageAction, to keys: [MailKey], undone: @escaping @MainActor () -> Void = {}) {
         commitHeld()
         guard !keys.isEmpty else { return }
         for key in keys { pendingActions[key, default: []].append(action) }
         held = (keys, action)
-        show(action.finished(keys.count), button: "Undo", for: Self.undoWindow) { [weak self] in self?.undoHeld() }
+        show(action.finished(keys.count), button: "Undo", for: Self.undoWindow) { [weak self] in
+            self?.undoHeld()
+            undone()
+        }
         heldTimer = Task {
             try? await Task.sleep(for: .seconds(Self.undoWindow))
             if !Task.isCancelled { commitHeld() }
@@ -429,6 +453,32 @@ final class MailModel {
         self.held = nil
         heldTimer?.cancel()
         for key in held.keys { enqueue(key: key, action: held.action, queued: true) }
+    }
+
+    @ObservationIgnored private var learning: Task<Void, Never>?
+    @ObservationIgnored private var movedMore = false
+
+    /// After a move, the server rewrites its sorting rules so similar mail goes the same way. Says what it learned.
+    private func learnSorting() {
+        guard learning == nil else { return movedMore = true }
+        learning = Task {
+            defer { learning = nil }
+            repeat {
+                movedMore = false
+                // Several moves can become several lessons.
+                while let client, let answer = try? await client.command(["LearnSorting": NSNull()], as: LearnedResponse.self),
+                      self.client === client, let note = answer.lesson?.note {
+                    // Never push out a notice that still offers Undo.
+                    while notice?.button != nil { try? await Task.sleep(for: .milliseconds(400)) }
+                    show(note, for: 6)
+                }
+            } while movedMore
+        }
+    }
+
+    /// The rules the sorter goes by. “undo” takes back the last lesson and “reset” all of them.
+    func sortingRules(_ action: String = "read") async throws -> SortingRules {
+        try await withClient { try await $0.command(["SortingRules": ["action": action]], as: SortingRulesResponse.self).rules }
     }
 
     /// Finish everything still waiting on an Undo before iOS suspends the app.
@@ -943,6 +993,17 @@ final class MailModel {
         }, accounts: accounts)
     }
 
+    /// A whole email from a few words. The server adds the message it answers.
+    func write(_ wish: String, for draft: ComposeDraft) async throws -> WrittenDraft {
+        let fields = draft.fields
+        let command: [String: Any] = ["WriteDraft": [
+            "id": draft.isLocal ? NSNull() : draft.data.id as Any, "account": draft.data.account, "mode": draft.data.mode ?? "New",
+            "subject": fields.subject, "body": fields.body, "instruction": wish,
+            "readers": RecipientList.parse(fields.to).compactMap { names[$0.lowercased()] },
+        ]]
+        return try await withClient { try await $0.command(command, as: WrittenDraftResponse.self).draft }
+    }
+
     func saveCompose(_ draft: ComposeDraft, automatically: Bool = false) async {
         guard compose === draft, draft.action == nil else { return }
         if await save(draft), !automatically, compose === draft, !draft.hasChanges {
@@ -1410,6 +1471,11 @@ final class MailModel {
                 mailboxData?.apply(action, to: key, starredOnly: scope == "@starred")
                 searchResults?.apply(action, to: key, starredOnly: false)
                 for name in views.keys { views[name]?.apply(action, to: key, starredOnly: name.hasPrefix("@starred")) }
+                if case .file(let category) = action {
+                    // Its new filter has to load again to show it in the right place.
+                    views = views.filter { !$0.key.contains("|\(category.lowercased())|") }
+                    learnSorting()
+                }
                 lastWrite = .now
                 return true
             } catch {

@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-enum ComposeField: Hashable { case to, cc, bcc, subject, body }
+enum ComposeField: Hashable { case to, cc, bcc, subject, body, wish }
 
 /// A page to write on. The addresses take three lines and the message gets the rest.
 struct ComposeScreen: View {
@@ -12,6 +12,10 @@ struct ComposeScreen: View {
     @State private var showCopies: Bool
     @State private var showQuote = false
     @State private var confirmExit = false
+    @State private var writer = DraftWriter()
+    /// How far the message is pulled aside, and whether letting go opens the bar for AI.
+    @State private var pull: CGFloat = 0
+    @State private var armed = false
 
     init(model: MailModel, compose: ComposeDraft) {
         self.model = model
@@ -78,11 +82,13 @@ struct ComposeScreen: View {
             .scrollDismissesKeyboard(.interactively)
             .disabled(compose.action != nil)
             .background(.page)
-            .safeAreaInset(edge: .bottom, spacing: 0) { tools.frame(maxWidth: .infinity).background(.page) }
+            .safeAreaBar(edge: .bottom, spacing: 0) { tools.frame(maxWidth: .infinity) }
+            .scrollEdgeEffectStyle(.soft, for: .bottom)   // Text fades before it reaches the buttons. An empty page shows nothing.
             .navigationTitle(title)
+            .navigationSubtitle(status)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { bar }
-            .overlay(alignment: .bottom) { NoticeBar(model: model).padding(.bottom, 60) }
+            .overlay(alignment: .bottom) { NoticeBar(model: model).padding(.bottom, 68) }
             .confirmationDialog("Changes not saved", isPresented: $confirmExit, titleVisibility: .visible) {
                 Button("Try to save again") { Task { await model.finishCompose(compose, action: .close) } }
                 if compose.data.attachments?.isEmpty != false {
@@ -107,6 +113,7 @@ struct ComposeScreen: View {
             do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
             await model.saveCompose(compose, automatically: true)
         }
+        .onDisappear { writer.close() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, compose.hasChanges || compose.saving != nil else { return }
             Task { await model.saveCompose(compose, automatically: true) }
@@ -168,15 +175,93 @@ struct ComposeScreen: View {
     }
 
     private var message: some View {
-        // Grows with the text, so the whole page scrolls as one.
-        TextField("Message", text: $compose.fields.body, prompt: Text("Write something").foregroundStyle(.ink3), axis: .vertical)
-            .font(.pigeon(.body)).lineSpacing(6).foregroundStyle(.ink)
-            .focused($focus, equals: .body)
-            .frame(minHeight: 160, alignment: .topLeading)
-            .padding(.vertical, 16)
-            .contentShape(Rectangle())
-            .onTapGesture { focus = .body }
-            .accessibilityLabel("Message body")
+        VStack(alignment: .leading, spacing: 0) {
+            if writer.isOpen {
+                WishBar(writer: writer, changes: compose.fields.body.nonEmpty != nil, focus: $focus, write: write)
+                    .padding(.top, 14)
+                    .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: AnyTransition(.blurReplace)))
+            }
+            page.offset(x: pull)
+                .background(alignment: .topLeading) { spark }
+                // The bar takes its space from the empty page, so nothing below it moves.
+                .frame(minHeight: writer.isOpen ? 18 : 80, alignment: .topLeading)
+                .padding(.vertical, 16)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            writer.arrived()   // Someone who wants to type does not wait for the last words to land.
+            focus = .body
+        }
+        .gesture(RightSwipe(enabled: !writer.isOpen && compose.action == nil, overCursor: compose.fields.body.isEmpty, moved: drag, ended: release))
+        .animation(.smooth(duration: 0.34), value: writer.isOpen)
+        .sensoryFeedback(.impact(weight: .medium), trigger: armed) { _, armed in armed }
+        .sensoryFeedback(.success, trigger: writer.phase) { _, phase in phase == .arriving }
+        .onChange(of: writer.phase, announce)
+    }
+
+    private func announce(_: DraftWriter.Phase, _ phase: DraftWriter.Phase) {
+        guard phase == .arriving else { return }
+        AccessibilityNotification.Announcement("Draft ready").post()
+    }
+
+    /// The text field, and in its place the hint or the words that are still arriving
+    private var page: some View {
+        ZStack(alignment: .topLeading) {
+            // Grows with the text, so the whole page scrolls as one.
+            TextField("Message", text: $compose.fields.body, prompt: Text(verbatim: ""), axis: .vertical)
+                .focused($focus, equals: .body)
+                .opacity(writer.phase == .arriving ? 0 : 1)
+                .animation(nil, value: writer.phase)   // It trades places with the arriving words at once.
+                .disabled(writer.phase == .writing)
+                .accessibilityLabel("Message body")
+                .accessibilityAction(named: "Draft with AI", openWriter)
+            if compose.fields.body.isEmpty, !writer.isOpen {
+                Text("Write, or swipe right to draft with AI").foregroundStyle(.ink3)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.asymmetric(insertion: .opacity, removal: .offset(x: 90).combined(with: .opacity)))
+            }
+            if writer.phase == .arriving { ArrivingText(text: compose.fields.body) { writer.arrived() } }
+        }
+        .font(.pigeon(.body)).lineSpacing(6).foregroundStyle(.ink)
+    }
+
+    /// Shows up in the gap that a swipe opens
+    private var spark: some View {
+        let progress = min(pull / Self.reach, 1)
+        return Image(systemName: "sparkles").font(.system(size: 17, weight: .medium)).foregroundStyle(armed ? Color.ink : .ink3)
+            .scaleEffect(armed ? 1 : 0.55 + 0.3 * progress)
+            .opacity(progress)
+            .offset(x: pull / 2 - 10, y: 1)
+            .animation(.snappy(duration: 0.18), value: armed)
+            .accessibilityHidden(true)
+    }
+
+    // The message follows the finger, then resists.
+    private func drag(_ distance: CGFloat) {
+        pull = min(distance, Self.reach) + max(0, distance - Self.reach) * 0.25
+        armed = distance >= Self.reach
+    }
+
+    private func release(_ distance: CGFloat, _ speed: CGFloat) {
+        let opens = distance >= Self.reach || distance > 24 && speed > 700
+        armed = false
+        withAnimation(.spring(duration: 0.38, bounce: 0.15)) {
+            pull = 0
+            if opens { writer.open() }
+        }
+    }
+
+    /// How far a swipe has to go
+    private static let reach: CGFloat = 72
+
+    private func openWriter() { withAnimation(.smooth(duration: 0.34)) { writer.open() } }
+
+    private func write() {
+        guard writer.phase == .asking, writer.wish.nonEmpty != nil else { return }
+        focus = nil   // The page is for reading now.
+        writer.write(in: compose) { try await model.write($0, for: compose) }
     }
 
     private func quoted(_ quote: String) -> some View {
@@ -230,6 +315,7 @@ struct ComposeScreen: View {
     @ToolbarContentBuilder private var bar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
             Button("Close", systemImage: "xmark") {
+                writer.close()
                 if compose.hasChanges && !compose.error.isEmpty && compose.saving == nil { confirmExit = true } else {
                     Task { await model.finishCompose(compose, action: .close) }
                 }
@@ -240,13 +326,13 @@ struct ComposeScreen: View {
         ToolbarItem(placement: .confirmationAction) {
             Button { Task { await model.sendWithUndo(compose) } } label: {
                 if compose.action == .send { ProgressView().controlSize(.small).tint(.black) } else {
-                    Text("Send").font(.pigeon(.callout, weight: .semibold)).foregroundStyle(ready ? Color.black : .ink3)
+                    Text("Send").font(.pigeon(.callout, weight: .semibold)).foregroundStyle(ready && writer.phase != .writing ? Color.black : .ink3)
                 }
             }
             .buttonStyle(.glassProminent)
-            .tint(ready ? Color.ink : .control)
+            .tint(ready && writer.phase != .writing ? Color.ink : .control)
             .keyboardShortcut(.return, modifiers: .command)
-            .disabled(compose.action != nil || !ready)
+            .disabled(compose.action != nil || !ready || writer.phase == .writing)
         }
     }
 
@@ -255,40 +341,63 @@ struct ComposeScreen: View {
         return !RecipientList.parse(compose.fields.to).isEmpty && all.allSatisfy(RecipientDraft.isAddress)
     }
 
+    /// Glass that floats over the message, right above the keyboard.
     private var tools: some View {
-        HStack(spacing: 12) {
-            Button {
-                compose.fields.trackOpens.toggle()
-                if compose.fields.trackOpens { model.show("The first open will show in Tracked") }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: compose.fields.trackOpens ? "eye.fill" : "eye")
-                        .font(.system(size: 14, weight: .medium))
-                        .contentTransition(.symbolEffect(.replace))
-                    Text(compose.fields.trackOpens ? "Tracking opens" : "Track opens")
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                HStack(spacing: 0) {
+                    tool(writer.isOpen ? "Close the bar for AI" : "Draft with AI", "sparkles") {
+                        guard writer.isOpen else { return openWriter() }
+                        withAnimation(.smooth(duration: 0.34)) { writer.close() }
+                        focus = .body
+                    }
+                    if writer.canUndo(in: compose) {
+                        tool("Undo draft", "arrow.uturn.backward") { withAnimation(.smooth(duration: 0.3)) { writer.undo(in: compose) } }
+                            .transition(.blurReplace)
+                    }
                 }
+                .glassEffect(.regular.interactive(), in: .capsule)
+                Button {
+                    compose.fields.trackOpens.toggle()
+                    if compose.fields.trackOpens { model.show("The first open will show in Tracked") }
+                } label: {
+                    let on = compose.fields.trackOpens
+                    HStack(spacing: 7) {
+                        Image(systemName: on ? "eye.fill" : "eye").font(.system(size: 15, weight: .medium))
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(on ? "Tracking opens" : "Track opens").font(.pigeon(.footnote, weight: .medium))
+                    }
+                    .foregroundStyle(on ? Color.black : .ink)
+                    .padding(.horizontal, 15)
+                    .frame(height: 46)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(compose.fields.trackOpens ? .regular.tint(.ink).interactive() : .regular.interactive(), in: .capsule)
+                .sensoryFeedback(.selection, trigger: compose.fields.trackOpens)
+                .accessibilityLabel("Track opens")
+                .accessibilityValue(compose.fields.trackOpens ? "On" : "Off")
+                Spacer(minLength: 0)
+                tool("Discard draft", "trash") { Task { await model.discardWithUndo(compose) } }
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
-            .buttonStyle(QuietButtonStyle(on: compose.fields.trackOpens))
-            .sensoryFeedback(.selection, trigger: compose.fields.trackOpens)
-            .accessibilityLabel("Track opens")
-            .accessibilityValue(compose.fields.trackOpens ? "On" : "Off")
-            Spacer(minLength: 0)
-            Text(status).font(.pigeon(.caption)).foregroundStyle(.ink3)
-                .contentTransition(.opacity)
-                .animation(.easeOut(duration: 0.15), value: status)
-            Button { Task { await model.discardWithUndo(compose) } } label: {
-                Image(systemName: "trash").font(.system(size: 16, weight: .medium)).foregroundStyle(.ink2)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.trailing, -10)
-            .accessibilityLabel("Discard draft")
         }
+        .animation(.smooth(duration: 0.3), value: writer.canUndo(in: compose))
+        .animation(.snappy(duration: 0.2), value: compose.fields.trackOpens)
         .disabled(compose.action != nil)
-        .padding(.horizontal, 20)
-        .padding(.top, 6).padding(.bottom, 6)
+        .padding(.horizontal, 16)
+        .padding(.top, 6).padding(.bottom, 8)
         .frame(maxWidth: 720)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private func tool(_ title: String, _ symbol: String, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .medium)).foregroundStyle(.ink)
+                .frame(width: 46, height: 46).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     private var status: String {

@@ -12,6 +12,8 @@ struct MessageScreen: View {
     @State private var plainText = false
     @State private var details: ReaderMessageHeader?
     @State private var replying = false
+    /// Where the owner moved this message while it is open. It has left the list, so the list no longer says.
+    @State private var category: String?
     @State private var viewport: CGFloat = 0
     @State private var pastSubject = false
     @State private var backdrop: Paper?
@@ -178,6 +180,10 @@ struct MessageScreen: View {
                     if messages.contains(where: { reader?.bodies[$0.id] != nil }) {
                         Button(plainText ? "Show original layout" : "Show plain text", systemImage: "text.alignleft") { plainText.toggle() }
                     }
+                    CategoryMenu(current: category ?? row?.facts?.category) { choice in
+                        category = choice
+                        model.applyWithUndo(.file(choice), to: [key]) { category = nil }
+                    }
                     Divider()
                     Button("Forward", systemImage: "arrowshape.turn.up.right") { reply("Forward") }
                     Button("Reply all", systemImage: "arrowshape.turn.up.left.2") { reply("ReplyAll") }
@@ -237,6 +243,7 @@ struct MessageScreen: View {
     private func move(_ step: Int) {
         guard let next = neighbor(step) else { return }
         plainText = false
+        category = nil
         pastSubject = false
         key = next
     }

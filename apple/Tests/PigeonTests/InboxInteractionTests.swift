@@ -27,6 +27,20 @@ struct InboxInteractionTests {
         #expect(page.tabs?.compactMap(\.unread) == [3, 1010, 1013])
     }
 
+    @Test func filingAMessageMovesItsCountAndLeavesOnlyTheOpenFilter() throws {
+        var page = try view()
+        page.apply(.file("Primary"), to: key, starredOnly: false)
+        #expect(page.tabs?.compactMap(\.unread) == [4, 1009, 1013])
+        guard case let .thread(row) = page.rows?.first else { Issue.record("All Mail keeps it"); return }
+        #expect(row.facts?.category == "Primary" && page.next == "40")
+        let open = #"{"rows":[{"Thread":{"key":{"account":"one","id":"a"},"facts":{"unread":false,"category":"Primary"}}}],"next":"40","active_tab":"primary","tabs":[{"id":"primary","name":"Primary","unread":3}]}"#
+        var primary = try JSONDecoder().decode(ViewData.self, from: Data(open.utf8))
+        primary.apply(.file("Updates"), to: key, starredOnly: false)
+        #expect(primary.rows?.isEmpty == true && primary.next == "39" && primary.tabs?.first?.unread == 3, "read mail is in no count")
+        #expect(MessageAction.file("Updates").finished(1) == "Moved to Updates")
+        #expect(MessageAction.file("Updates").finished(3) == "3 messages moved to Updates")
+    }
+
     @Test func removingRowsPreservesOffsetAndDuplicatePagesStop() throws {
         var page = try view()
         page.apply(.archive, to: key, starredOnly: false)

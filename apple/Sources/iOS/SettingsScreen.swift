@@ -27,6 +27,8 @@ struct SettingsScreen: View {
                         .frame(minHeight: 52)
                 }
                 Block("Filters") {
+                    NavigationLink { SortingRulesScreen(model: model) } label: { Item("Sorting rules", symbol: "chevron.right") }
+                        .buttonStyle(.plain)
                     NavigationLink { SortingScreen(model: model) } label: { Item("Sort earlier mail", symbol: "chevron.right") }
                         .buttonStyle(.plain)
                 }

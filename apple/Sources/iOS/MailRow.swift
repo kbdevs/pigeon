@@ -46,6 +46,9 @@ struct MailRow: View {
             }
             readButton
             starButton
+            CategoryMenu(current: thread.facts?.category) { category in
+                withAnimation(.snappy(duration: 0.25)) { model.applyWithUndo(.file(category), to: [thread.key]) }
+            }
             Button("Select", systemImage: "checkmark.circle", action: toggle)
             Divider()
             archiveButton
@@ -170,6 +173,24 @@ struct MailRow: View {
 
     private func leave(_ action: MessageAction) {
         withAnimation(.snappy(duration: 0.25)) { model.applyWithUndo(action, to: [thread.key]) }
+    }
+}
+
+/// Where mail belongs is the owner’s call. The sorter learns from every move.
+struct CategoryMenu: View {
+    let current: String?
+    let move: (String) -> Void
+
+    var body: some View {
+        Menu {
+            Picker("Category", selection: Binding(get: { current ?? "" }, set: { if $0 != current { move($0) } })) {
+                ForEach(MailCategory.all, id: \.self) { Text($0).tag($0) }
+            }
+        } label: {
+            Text("Change category")
+            if let current { Text(current) }
+            Image(systemName: "tag")
+        }
     }
 }
 

@@ -121,7 +121,7 @@ struct ThreadFacts: Decodable {
     var starred: Bool?
     let attachment: Bool?
     let messages: Int?
-    let category: String?
+    var category: String?
     let sender: String?
     let senderAddress: String?
     let senderIcon: String?
@@ -420,6 +420,51 @@ struct SaveDraftResponse: Decodable {
         case draft = "Draft"
         case savedCopy = "SavedCopy"
     }
+}
+
+/// The filters mail can be filed under. All Mail holds everything, so nothing moves there.
+enum MailCategory {
+    static let all = ["Primary", "Transactions", "Updates", "Promotions"]
+}
+
+struct WrittenDraftResponse: Decodable {
+    let draft: WrittenDraft
+
+    enum CodingKeys: String, CodingKey { case draft = "WrittenDraft" }
+}
+
+/// One thing the sorter learned after mail was moved by hand. Nil when there was nothing left to learn.
+struct LearnedResponse: Decodable {
+    struct Lesson: Decodable { let note: String }
+    let lesson: Lesson?
+
+    enum CodingKeys: String, CodingKey { case lesson = "Learned" }
+}
+
+/// What the sorter goes by, and the moves it learned from.
+struct SortingRules: Decodable {
+    struct Category: Decodable, Identifiable {
+        let name, text: String
+        var id: String { name }
+    }
+    struct Lesson: Decodable, Identifiable {
+        let id: String
+        let at: Double
+        let from: String?
+        let to, subject: String
+        let note: String?
+        let waiting: Bool
+    }
+    let categories: [Category]
+    let rules: [String]
+    let lessons: [Lesson]
+    let undo, changed: Bool
+}
+
+struct SortingRulesResponse: Decodable {
+    let rules: SortingRules
+
+    enum CodingKeys: String, CodingKey { case rules = "SortingRules" }
 }
 
 extension String {
