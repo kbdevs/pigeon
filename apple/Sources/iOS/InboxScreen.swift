@@ -3,9 +3,14 @@ import SwiftUI
 struct InboxScreen: View {
     @Bindable var model: MailModel
     @Binding var sheet: HomeSheet?
-    /// A phone switches mailboxes from the title. An iPad already shows them.
-    let compact: Bool
-    @State private var searching = false
+    @Binding var open: MailKey?
+    /// The open message is next to the list.
+    let wide: Bool
+    let choose: (String) -> Void
+    @Environment(\.buttonSide) private var side
+    @Binding var searching: Bool
+    /// The search is put away for a moment and keeps its words.
+    let rearranging: Bool
     @State private var selecting = false
     @State private var selection: Set<MailKey> = []
     @AppStorage("seenUnread") private var seenUnread = Data()
@@ -26,7 +31,7 @@ struct InboxScreen: View {
             .safeAreaBar(edge: .top, spacing: 0) { if !searching { header } }
             .overlay(alignment: .bottom) {
                 // Mail fades out before it reaches the search field.
-                if compact || selecting {
+                if side == nil {
                     LinearGradient(stops: [.init(color: .page.opacity(0), location: 0), .init(color: .page.opacity(0.94), location: 0.55),
                                            .init(color: .page, location: 1)], startPoint: .top, endPoint: .bottom)
                         .frame(height: 118).ignoresSafeArea(.container, edges: .bottom).allowsHitTesting(false)
@@ -35,13 +40,23 @@ struct InboxScreen: View {
             .overlay { placeholder }
             .background(.page)
             .toolbarVisibility(.hidden, for: .navigationBar)
+            .background { Bars(top: false, bottom: true).accessibilityHidden(true) }
             .navigationTitle(model.title(for: model.scope))
-            .modifier(PhoneSearch(active: compact, text: $model.searchText, presented: $searching))
+            // The system field sits above the keyboard, where a thumb can reach it.
+            .searchable(text: Binding { rearranging || ownSearch ? "" : model.searchText } set: { if !rearranging, !ownSearch { model.searchText = $0 } },
+                        isPresented: $searching, prompt: "Search mail")
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
             .toolbar { bottomBar }
+            .toolbar(removing: .sidebarToggle)
             .onChange(of: model.scope) { searching = false; stopSelecting() }
             .onChange(of: model.tab) { stopSelecting() }
             .onChange(of: searching) { stopSelecting() }
-            .onChange(of: model.showingSearch) { _, active in if active { searching = true } }
+            .onChange(of: model.showingSearch) { _, active in if active, !ownSearch { searching = true } }
+            // A message that opens next to its search result needs the room that the keyboard takes.
+            .onChange(of: open) {
+                if wide, open != nil { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+            }
             .onChange(of: tabs.map(\.unread), initial: true) { markSeen() }
             .onChange(of: tab) { markSeen() }
             .sensoryFeedback(.selection, trigger: model.tab)
@@ -63,7 +78,6 @@ struct InboxScreen: View {
                 } else {
                     title
                     Spacer(minLength: 8)
-                    if !compact { search }
                     if !model.showingSearch, model.unreadOnly || (unread ?? 0) > 0 {
                         Button(unread.map { "\($0.formatted()) unread" } ?? "Unread") { Task { await model.toggleUnreadOnly() } }
                             .buttonStyle(QuietButtonStyle(on: model.unreadOnly))
@@ -73,16 +87,10 @@ struct InboxScreen: View {
                             .accessibilityAddTraits(model.unreadOnly ? .isSelected : [])
                     }
                     more
-                    if !compact {
-                        composeButton.buttonStyle(.plain)
-                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.black)
-                            .frame(width: 50, height: 36).background(.ink, in: Capsule())
-                            .padding(.leading, 8)
-                    }
                 }
             }
             .frame(minHeight: 48)
-            .padding(.vertical, compact ? 0 : 6)
+            if ownSearch { search }
             if !tabs.isEmpty, !model.showingSearch {
                 CategoryTabs(tabs: tabs, selected: tab, fresh: freshTabs) { id in
                     Task { await model.selectTab(id) }
@@ -93,29 +101,30 @@ struct InboxScreen: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 
-    @ViewBuilder private var title: some View {
-        let name = accountLabel(for: model.scope) ?? model.title(for: model.scope)
-        let text = Text(name).font(.pigeon(.title, weight: .semibold)).tracking(-0.6)
-            .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.7)
-        if compact {
-            Button { sheet = .mailboxes } label: {
-                HStack(spacing: 7) {
-                    text
-                    Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold)).foregroundStyle(.ink3)
-                        .offset(y: 1.5)
-                }
-                .foregroundStyle(.ink)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+    private var title: some View {
+        Button { sheet = .mailboxes } label: {
+            HStack(spacing: 7) {
+                Text(accountLabel(for: model.scope) ?? model.title(for: model.scope)).font(.pigeon(.title, weight: .semibold)).tracking(-0.6)
+                    .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.7)
+                Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold)).foregroundStyle(.ink3)
+                    .offset(y: 1.5)
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Switch mailbox")
-        } else {
-            text
+            .foregroundStyle(.ink)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Switch mailbox")
+        .popover(isPresented: Binding { wide && sheet == .mailboxes } set: { if !$0, sheet == .mailboxes { sheet = nil } }) {
+            MailboxList(model: model, sheet: $sheet, choose: choose)
+                .frame(width: 340).frame(idealHeight: 600)
+                .presentationBackground(.raised)
         }
     }
 
-    // An iPad has no bottom bar for the system field, so it gets a plain one beside the title.
+    /// iPadOS does not put the system’s search field at the bottom, so an iPad gets a plain one under the title.
+    private let ownSearch = UIDevice.current.userInterfaceIdiom == .pad
+
     private var search: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).foregroundStyle(.ink3)
@@ -130,8 +139,9 @@ struct InboxScreen: View {
             }
         }
         .padding(.horizontal, 13)
-        .frame(minWidth: 120, maxWidth: 260, minHeight: 36)
+        .frame(minHeight: 36)
         .background(.control, in: Capsule())
+        .padding(.vertical, 4)
     }
 
     private var composeButton: some View {
@@ -163,7 +173,7 @@ struct InboxScreen: View {
     // MARK: List
 
     private var list: some View {
-        List {
+        List(selection: $open) {
             if model.isDraftsScope && !model.showingSearch {
                 ForEach(model.draftsForCurrentScope()) { DraftRowView(model: model, draft: $0) }
                     .plainRow()
@@ -177,7 +187,8 @@ struct InboxScreen: View {
                         .plainRow(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 case let .thread(thread, date):
                     MailRow(model: model, thread: thread, date: date, account: accountName(of: thread),
-                            selecting: selecting, selected: selection.contains(thread.key)) { toggle(thread.key) }
+                            selecting: selecting, selected: selection.contains(thread.key), open: wide && open == thread.key,
+                            leave: { leave($0, [thread.key]) }) { toggle(thread.key) }
                         .plainRow()
                         .onAppear { if index > count - 12 { loadMore() } }
                 }
@@ -193,7 +204,8 @@ struct InboxScreen: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 1)
         .contentMargins(.top, 4, for: .scrollContent)
-        .id("\(model.scope)|\(model.tab ?? "")|\(model.unreadOnly)|\(model.showingSearch)")
+        // A new list starts at the top. On an iPad that would take the cursor out of the search field above it.
+        .id("\(model.scope)|\(model.tab ?? "")|\(model.unreadOnly)|\(model.showingSearch && !ownSearch)")
         .refreshable { await model.refresh(force: true) }
         .scrollDismissesKeyboard(.immediately)
         .scrollEdgeEffectStyle(searching ? .hard : .soft, for: .bottom)
@@ -276,9 +288,13 @@ struct InboxScreen: View {
                 Spacer()
                 act("Star", "star", .star(true))
             }
-        } else if compact {
-            DefaultToolbarItem(kind: .search, placement: .bottomBar)
-            ToolbarSpacer(.fixed, placement: .bottomBar)
+        } else {
+            if ownSearch {
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+            } else {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.fixed, placement: .bottomBar)
+            }
             ToolbarItem(placement: .bottomBar) {
                 composeButton.buttonStyle(.glassProminent).tint(.ink).foregroundStyle(.black)
             }
@@ -287,16 +303,22 @@ struct InboxScreen: View {
 
     private func act(_ title: String, _ symbol: String, _ action: MessageAction) -> some View {
         Button(title, systemImage: symbol) {
-            let keys = (model.viewData?.rows ?? []).compactMap { row -> MailKey? in
-                if case let .thread(thread) = row, selection.contains(thread.key) { thread.key } else { nil }
-            }
-            withAnimation(.snappy(duration: 0.25)) {
-                model.applyWithUndo(action, to: keys)
-                stopSelecting()
-            }
+            leave(action, model.threads.map(\.key).filter(selection.contains))
+            stopSelecting()
         }
         .tint(.ink)
         .disabled(selection.isEmpty)
+    }
+
+    private func leave(_ action: MessageAction, _ keys: [MailKey]) {
+        withAnimation(.snappy(duration: 0.25)) { model.applyWithUndo(action, to: keys) }
+        // A message that left the list does not stay open next to it.
+        if let key = open, keys.contains(key) {
+            switch action {
+            case .archive, .trash: open = nil
+            default: break
+            }
+        }
     }
 
     private func toggle(_ key: MailKey) {
@@ -334,23 +356,6 @@ struct InboxScreen: View {
             next[item.id] = item.id == tab ? unread : min(old[item.id] ?? unread, unread)
         }
         if next != old, let data = try? JSONEncoder().encode(next) { seenUnread = data }
-    }
-}
-
-/// The system field sits above the keyboard, where a thumb can reach it.
-private struct PhoneSearch: ViewModifier {
-    let active: Bool
-    @Binding var text: String
-    @Binding var presented: Bool
-
-    func body(content: Content) -> some View {
-        if active {
-            content.searchable(text: $text, isPresented: $presented, prompt: "Search mail")
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-        } else {
-            content
-        }
     }
 }
 
@@ -412,7 +417,8 @@ struct CategoryTabs: View {
                         .fixedSize()
                         .overlay(alignment: .topTrailing) {
                             if fresh.contains(tab.id) {
-                                Circle().fill(.ink).frame(width: 5, height: 5).offset(x: 7, y: 1)
+                                // It belongs to the label it follows, also where the next one is close.
+                                Circle().fill(.ink).frame(width: 5, height: 5).offset(x: min(7, gap - 2), y: 1)
                             }
                         }
                         .frame(height: 40)

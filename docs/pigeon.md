@@ -78,6 +78,8 @@ For a new message, select **From** to change the sending account. Pigeon keeps t
 
 The Worker checks mail when a signed-in client requests the mailbox directory. Every client keeps a connection that tells it when mail changes. A browser tab or a hidden Mac window closes it after a minute and reconnects when you return. Each check covers every account that was last checked more than 90 seconds ago, three at a time, and shows new mail as soon as its account answers. **Check mail** checks all accounts right away. No Mac service or private tunnel is required.
 
+On an open iPhone Duo, on an iPad and on a large iPhone held sideways, the list and the open message are next to each other. Select the inbox name to switch mailboxes. When you open or close the Duo, the message, its place, a search and a draft stay as they are. On the Duo, the buttons sit along the side, and the ones that don’t fit are behind the three dots.
+
 A refresh changes only what is different. The list, search results, an open email and anything you’re typing stay in place while new mail comes in.
 
 If an account can’t sync, the mailbox list says why, such as an app password that stopped working or IMAP that is turned off. One message that Pigeon can’t read never stops the others. It shows what it can and tries the rest again.

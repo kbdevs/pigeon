@@ -97,6 +97,9 @@ struct MailboxList: View {
             if account.trouble != nil {
                 Button("Check again", systemImage: "arrow.clockwise") { Task { await model.refresh(force: true) } }
             }
+            if account.needsSignIn == true, account.passwordProvider != nil {
+                Button("New app password", systemImage: "key") { sheet = .newPassword(account) }
+            }
         }
     }
 

@@ -8,6 +8,7 @@ struct ComposeScreen: View {
     @Bindable var model: MailModel
     @Bindable var compose: ComposeDraft
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.buttonSide) private var side
     @FocusState private var focus: ComposeField?
     @State private var showCopies: Bool
     @State private var showQuote = false
@@ -71,7 +72,7 @@ struct ComposeScreen: View {
                         .frame(minHeight: 48)
                     rule
                     message
-                    if let files = compose.data.attachments, !files.isEmpty { attachments(files) }
+                    attachments(compose.data.attachments ?? [], leftOut: compose.data.leftOut ?? [])
                     if let quote = compose.data.quote?.nonEmpty { quoted(quote) }
                 }
                 .padding(.horizontal, 20)
@@ -82,13 +83,15 @@ struct ComposeScreen: View {
             .scrollDismissesKeyboard(.interactively)
             .disabled(compose.action != nil)
             .background(.page)
-            .safeAreaBar(edge: .bottom, spacing: 0) { tools.frame(maxWidth: .infinity) }
+            .safeAreaBar(edge: .bottom, spacing: 0) { if side == nil { tools.frame(maxWidth: .infinity) } }
             .scrollEdgeEffectStyle(.soft, for: .bottom)   // Text fades before it reaches the buttons. An empty page shows nothing.
             .navigationTitle(title)
             .navigationSubtitle(status)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { bar }
-            .overlay(alignment: .bottom) { NoticeBar(model: model).padding(.bottom, 68) }
+            // Above a keyboard, a closed iPhone Duo has no height to spare for a title.
+            .toolbar(removing: side == nil ? nil : .title)
+            .overlay(alignment: .bottom) { NoticeBar(model: model).padding(.bottom, side == nil ? 68 : 12) }
             .confirmationDialog("Changes not saved", isPresented: $confirmExit, titleVisibility: .visible) {
                 Button("Try to save again") { Task { await model.finishCompose(compose, action: .close) } }
                 if compose.data.attachments?.isEmpty != false {
@@ -283,14 +286,20 @@ struct ComposeScreen: View {
         .padding(.bottom, 24)
     }
 
-    private func attachments(_ files: [DraftAttachment]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(files, id: \.id) { file in
-                Label(file.name ?? "Attachment", systemImage: "paperclip")
-                    .font(.pigeon(.footnote, weight: .medium)).foregroundStyle(.ink2)
+    @ViewBuilder private func attachments(_ files: [DraftAttachment], leftOut: [String]) -> some View {
+        if !files.isEmpty || !leftOut.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(files, id: \.id) { file in
+                    Label(file.name ?? "Attachment", systemImage: "paperclip")
+                        .font(.pigeon(.footnote, weight: .medium)).foregroundStyle(.ink2)
+                }
+                if !leftOut.isEmpty {
+                    Text("\(leftOut.map { "“\($0)”" }.joined(separator: ", ")) \(leftOut.count == 1 ? "isn’t" : "aren’t") included. Files can add up to 10 MB in one message.")
+                        .font(.pigeon(.footnote)).foregroundStyle(.ink3).fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .padding(.bottom, 16)
         }
-        .padding(.bottom, 16)
     }
 
     private func problem(_ text: String) -> some View {
@@ -325,16 +334,47 @@ struct ComposeScreen: View {
         }
         ToolbarItem(placement: .confirmationAction) {
             Button { Task { await model.sendWithUndo(compose) } } label: {
-                if compose.action == .send { ProgressView().controlSize(.small).tint(.black) } else {
-                    Text("Send").font(.pigeon(.callout, weight: .semibold)).foregroundStyle(ready && writer.phase != .writing ? Color.black : .ink3)
-                }
+                let color = ready && writer.phase != .writing ? Color.black : .ink3
+                if compose.action == .send { ProgressView().controlSize(.small).tint(.black) }
+                else if side == nil { Text("Send").font(.pigeon(.callout, weight: .semibold)).foregroundStyle(color) }
+                else { Label("Send", systemImage: "paperplane.fill").foregroundStyle(color) }
             }
             .buttonStyle(.glassProminent)
             .tint(ready && writer.phase != .writing ? Color.ink : .control)
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(compose.action != nil || !ready || writer.phase == .writing)
         }
+        if side != nil, #available(iOS 27.1, *) { sideTools }
     }
+
+    /// The same buttons as in `tools`. The system stacks them along the side of a closed iPhone Duo.
+    @available(iOS 27.1, *)
+    @ToolbarContentBuilder private var sideTools: some ToolbarContent {
+        ToolbarItemGroup(placement: .bottomBar) {
+            Button(writerTitle, systemImage: "sparkles", action: toggleWriter)
+            if writer.canUndo(in: compose) { Button("Undo draft", systemImage: "arrow.uturn.backward", action: undoDraft) }
+            Button("Track opens", systemImage: compose.fields.trackOpens ? "eye.fill" : "eye", action: toggleTracking)
+                .accessibilityValue(compose.fields.trackOpens ? "On" : "Off")
+        }
+        ToolbarItem(placement: .bottomBar) { Button("Discard draft", systemImage: "trash", action: discard) }.visibilityPriority(.low)
+    }
+
+    private var writerTitle: String { writer.isOpen ? "Close the bar for AI" : "Draft with AI" }
+
+    private func toggleWriter() {
+        guard writer.isOpen else { return openWriter() }
+        withAnimation(.smooth(duration: 0.34)) { writer.close() }
+        focus = .body
+    }
+
+    private func undoDraft() { withAnimation(.smooth(duration: 0.3)) { writer.undo(in: compose) } }
+
+    private func toggleTracking() {
+        compose.fields.trackOpens.toggle()
+        if compose.fields.trackOpens { model.show("The first open will show in Tracked") }
+    }
+
+    private func discard() { Task { await model.discardWithUndo(compose) } }
 
     private var ready: Bool {
         let all = [compose.fields.to, compose.fields.cc, compose.fields.bcc].flatMap(RecipientList.parse)
@@ -346,21 +386,13 @@ struct ComposeScreen: View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
                 HStack(spacing: 0) {
-                    tool(writer.isOpen ? "Close the bar for AI" : "Draft with AI", "sparkles") {
-                        guard writer.isOpen else { return openWriter() }
-                        withAnimation(.smooth(duration: 0.34)) { writer.close() }
-                        focus = .body
-                    }
+                    tool(writerTitle, "sparkles", run: toggleWriter)
                     if writer.canUndo(in: compose) {
-                        tool("Undo draft", "arrow.uturn.backward") { withAnimation(.smooth(duration: 0.3)) { writer.undo(in: compose) } }
-                            .transition(.blurReplace)
+                        tool("Undo draft", "arrow.uturn.backward", run: undoDraft).transition(.blurReplace)
                     }
                 }
                 .glassEffect(.regular.interactive(), in: .capsule)
-                Button {
-                    compose.fields.trackOpens.toggle()
-                    if compose.fields.trackOpens { model.show("The first open will show in Tracked") }
-                } label: {
+                Button(action: toggleTracking) {
                     let on = compose.fields.trackOpens
                     HStack(spacing: 7) {
                         Image(systemName: on ? "eye.fill" : "eye").font(.system(size: 15, weight: .medium))
@@ -378,7 +410,7 @@ struct ComposeScreen: View {
                 .accessibilityLabel("Track opens")
                 .accessibilityValue(compose.fields.trackOpens ? "On" : "Off")
                 Spacer(minLength: 0)
-                tool("Discard draft", "trash") { Task { await model.discardWithUndo(compose) } }
+                tool("Discard draft", "trash", run: discard)
                     .glassEffect(.regular.interactive(), in: .circle)
             }
         }

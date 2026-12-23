@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SignInScreen: View {
     let model: MailModel
+    @State private var fold: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,6 +43,12 @@ struct SignInScreen: View {
             .padding(.bottom, 20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // While an iPhone Duo is half open, everything sits on one side of the fold.
+        .padding(.leading, fold)
         .background(.page)
+        .onGeometryChange(for: CGFloat.self) { space in
+            guard #available(iOS 27.1, *), let fold = space.reservedRegions(kind: .division).first?.frame, fold.height > fold.width else { return 0 }
+            return fold.maxX
+        } action: { fold = $0 }
     }
 }

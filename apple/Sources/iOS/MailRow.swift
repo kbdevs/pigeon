@@ -8,6 +8,9 @@ struct MailRow: View {
     let account: String?
     let selecting: Bool
     let selected: Bool
+    /// The message is open next to the list.
+    let open: Bool
+    let leave: (MessageAction) -> Void
     let toggle: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -26,7 +29,7 @@ struct MailRow: View {
                     .navigationLinkIndicatorVisibility(.hidden)
             }
         }
-        .listRowBackground(selected ? Color.raised : .clear)
+        .listRowBackground(selected || open ? Color.raised : .clear)
         .swipeActions(edge: .leading) {
             readButton.labelStyle(.iconOnly).tint(Color(white: 0.4))
             starButton.labelStyle(.iconOnly).tint(Color(white: 0.26))
@@ -169,10 +172,6 @@ struct MailRow: View {
 
     private var trashButton: some View {
         Button("Move to Trash", systemImage: "trash") { leave(.trash) }
-    }
-
-    private func leave(_ action: MessageAction) {
-        withAnimation(.snappy(duration: 0.25)) { model.applyWithUndo(action, to: [thread.key]) }
     }
 }
 

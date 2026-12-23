@@ -40,11 +40,18 @@ struct AccountEntry: Decodable, Identifiable {
     let rights: AccountRights?
     let trouble: String?
     var inInbox: Bool?
+    let provider: String?
+    /// The trouble goes away with a new app password, or by connecting Outlook again.
+    let needsSignIn: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case info, identities, rights, trouble
+        case info, identities, rights, trouble, provider
         case inInbox = "in_inbox"
+        case needsSignIn = "needs_sign_in"
     }
+
+    /// Where this account can get a new app password. Outlook has none.
+    var passwordProvider: MailProvider? { provider.flatMap(MailProvider.init(rawValue:)) }
 
     var id: String { info?.id ?? info?.address ?? UUID().uuidString }
     var title: String { info?.name?.nonEmpty ?? info?.address?.nonEmpty ?? "Account" }
@@ -63,6 +70,12 @@ struct AccountEntry: Decodable, Identifiable {
         let shared = host.count > 2 && ["co", "com", "org", "net", "ac", "gov", "edu"].contains(host[host.count - 2])
         return parts[0] + "@" + host[host.count - (shared ? 3 : 2)]
     }
+}
+
+// A place to go to in Settings
+extension AccountEntry: Hashable {
+    static func == (a: AccountEntry, b: AccountEntry) -> Bool { a.info?.id == b.info?.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(info?.id) }
 }
 
 struct MailboxEntry: Decodable, Identifiable {
@@ -87,9 +100,12 @@ struct DirectoryData: Decodable {
     let inbox: CountPair?
     let starred: CountPair?
     let keepDraftCopy: Bool?
+    /// What people read next to the address on everything the owner sends
+    var name: String?
 
     enum CodingKeys: String, CodingKey {
         case revision
+        case name
         case accounts
         case boxes
         case unified
@@ -343,6 +359,13 @@ struct DraftData: Decodable {
     let mode: String?
     let fields: DraftFields?
     let attachments: [DraftAttachment]?
+    /// Names of files that are too large to forward
+    var leftOut: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case quote, from, id, account, revision, mode, fields, attachments
+        case leftOut = "left_out"
+    }
 }
 
 struct DraftAttachment: Decodable {

@@ -11,6 +11,12 @@ extension ShapeStyle where Self == Color {
     static var ink3: Color { Color(white: 0.54) }
 }
 
+extension EnvironmentValues {
+    /// The side where an iPhone Duo keeps its buttons, so that a short screen has more room for mail.
+    /// Nil wherever bars run along the top and the bottom, as on every other iPhone.
+    var buttonSide: HorizontalEdge? { if #available(iOS 27.1, *) { toolbarVerticalEdge } else { nil } }
+}
+
 extension View {
     /// Text selected inside this scroll view’s content is the system blue. The app’s near-white vanishes on a white email.
     func blueSelection() -> some View { background { SelectionTint().accessibilityHidden(true) } }

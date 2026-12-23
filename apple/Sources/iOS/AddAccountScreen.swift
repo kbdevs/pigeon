@@ -2,6 +2,8 @@ import SwiftUI
 
 struct AddAccountScreen: View {
     let model: MailModel
+    /// An account that is already here and only gets a new app password
+    var renewing: AccountEntry?
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var alias = ""
@@ -12,33 +14,41 @@ struct AddAccountScreen: View {
     @FocusState private var focus: Field?
     private enum Field { case address, alias, password }
 
-    private var provider: MailProvider { chosen ?? MailProvider(address: address) ?? .gmail }
-    private var ready: Bool { RecipientDraft.isAddress(address.trimmingCharacters(in: .whitespaces)) && !password.isEmpty && !working }
+    private var provider: MailProvider { renewing?.passwordProvider ?? chosen ?? MailProvider(address: address) ?? .gmail }
+    private var ready: Bool {
+        (renewing != nil || RecipientDraft.isAddress(address.trimmingCharacters(in: .whitespaces))) && !password.isEmpty && !working
+    }
 
     var body: some View {
         Page {
             Block {
-                field("Email", prompt: "name@example.com", text: $address, focus: .address, type: .emailAddress)
-                HStack {
-                    Text("Provider").font(.pigeon(.callout)).foregroundStyle(.ink3)
-                    Spacer()
-                    Menu {
-                        Picker("Provider", selection: Binding(get: { provider }, set: { chosen = $0 })) {
-                            ForEach(MailProvider.allCases) { Text($0.name).tag($0) }
+                if let renewing {
+                    Text(verbatim: renewing.address).font(.pigeon(.callout)).foregroundStyle(.ink)
+                        .lineLimit(1).truncationMode(.middle)
+                        .frame(minHeight: 52)
+                } else {
+                    field("Email", prompt: "name@example.com", text: $address, focus: .address, type: .emailAddress)
+                    HStack {
+                        Text("Provider").font(.pigeon(.callout)).foregroundStyle(.ink3)
+                        Spacer()
+                        Menu {
+                            Picker("Provider", selection: Binding(get: { provider }, set: { chosen = $0 })) {
+                                ForEach(MailProvider.allCases) { Text($0.name).tag($0) }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(provider.name).font(.pigeon(.callout))
+                                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.ink3)
+                            }
+                            .foregroundStyle(.ink)
+                            .frame(minHeight: 44).contentShape(Rectangle())
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(provider.name).font(.pigeon(.callout))
-                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.ink3)
-                        }
-                        .foregroundStyle(.ink)
-                        .frame(minHeight: 44).contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                }
-                .frame(minHeight: 52)
-                if provider == .icloud {
-                    field("Alias", prompt: "Optional second address", text: $alias, focus: .alias, type: .emailAddress)
+                    .frame(minHeight: 52)
+                    if provider == .icloud {
+                        field("Alias", prompt: "Optional second address", text: $alias, focus: .alias, type: .emailAddress)
+                    }
                 }
                 HStack(spacing: 14) {
                     Text("App password").font(.pigeon(.callout)).foregroundStyle(.ink3)
@@ -74,7 +84,7 @@ struct AddAccountScreen: View {
             Button { Task { await add() } } label: {
                 HStack(spacing: 10) {
                     if working { ProgressView().tint(.black) }
-                    Text(working ? "Checking the account…" : "Add account")
+                    Text(working ? "Checking the account…" : renewing == nil ? "Add account" : "Save")
                 }
             }
             .buttonStyle(SolidButtonStyle(wide: true))
@@ -83,12 +93,12 @@ struct AddAccountScreen: View {
                 .font(.pigeon(.footnote)).foregroundStyle(.ink3)
         }
         .disabled(working)
-        .navigationTitle("Add account")
+        .navigationTitle(renewing == nil ? "Add account" : "New app password")
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(working)
         .onAppear {
             model.enteringCredentials = true
-            focus = .address
+            focus = renewing == nil ? .address : .password
         }
         .onDisappear { model.enteringCredentials = false }
     }
@@ -115,8 +125,8 @@ struct AddAccountScreen: View {
 
     private func add() async {
         guard ready else { return }
-        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let alias = provider == .icloud ? alias.nonEmpty : nil
+        let address = renewing?.address ?? address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let alias = provider == .icloud && renewing == nil ? alias.nonEmpty : nil
         if let alias, !RecipientDraft.isAddress(alias) || alias.caseInsensitiveCompare(address) == .orderedSame {
             problem = "Enter a different address as the alias, or leave it empty."
             return
@@ -125,9 +135,9 @@ struct AddAccountScreen: View {
         problem = ""
         defer { working = false }
         do {
-            try await model.addAccount(provider: provider.rawValue, address: address, password: password, alias: alias)
+            let updated = try await model.addAccount(provider: provider.rawValue, address: address, password: password, alias: alias)
             password = ""
-            model.show("\(address) added")
+            model.show(updated ? "New app password saved" : "\(address) added")
             dismiss()
         } catch { problem = error.localizedDescription }
     }

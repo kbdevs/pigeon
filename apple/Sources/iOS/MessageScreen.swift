@@ -3,12 +3,10 @@ import QuickLook
 
 struct MessageScreen: View {
     let model: MailModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var key: MailKey
-    // Keep the order the person opened, even if new mail arrives while they read.
-    @State private var order: [MailKey]
-    // What the list already knew, so the top of the page never waits for the body.
-    @State private var known: [MailKey: ThreadRow]
+    let reading: Reading
+    /// Opens another message, or none.
+    let go: (Reading?) -> Void
+    @Environment(\.buttonSide) private var side
     @State private var plainText = false
     @State private var details: ReaderMessageHeader?
     @State private var replying = false
@@ -18,19 +16,11 @@ struct MessageScreen: View {
     @State private var pastSubject = false
     @State private var backdrop: Paper?
 
-    init(model: MailModel, key: MailKey) {
-        self.model = model
-        _key = State(initialValue: key)
-        let threads = (model.viewData?.rows ?? []).compactMap { row -> ThreadRow? in
-            if case let .thread(thread) = row { thread } else { nil }
-        }
-        _order = State(initialValue: threads.map(\.key))
-        _known = State(initialValue: Dictionary(threads.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first }))
-    }
-
+    private var key: MailKey { reading.key }
     private var reader: ReaderWithBodies? { model.readerKey == key ? model.reader : nil }
     private var messages: [ReaderMessage] { reader?.page?.messages ?? [] }
-    private var row: ThreadRow? { model.row(key) ?? known[key] }
+    // What the list already knew, so the top of the page never waits for the body.
+    private var row: ThreadRow? { model.row(key) ?? reading.row }
     private var account: AccountEntry? { model.accounts.first { $0.info?.id == key.account } }
     private var starred: Bool { row?.facts?.starred == true }
     private var subject: String { (reader?.page?.title ?? row?.facts?.subject)?.nonEmpty ?? "No subject" }
@@ -67,25 +57,36 @@ struct MessageScreen: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height - $0.safeAreaInsets.top - $0.safeAreaInsets.bottom } action: { viewport = $0 }
         .background(.page)
+        .background { Bars(top: true, bottom: side != nil).accessibilityHidden(true) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // The message fades into its own color before it reaches the buttons.
-            let color = backdrop?.color ?? .page
-            bar.frame(maxWidth: .infinity)
-                .background(alignment: .bottom) {
-                    LinearGradient(stops: [.init(color: color.opacity(0), location: 0), .init(color: color.opacity(0.92), location: 0.5),
-                                           .init(color: color, location: 1)], startPoint: .top, endPoint: .bottom)
-                        .padding(.top, -26).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
-                }
-                .animation(.easeOut(duration: 0.18), value: backdrop)
+            if side == nil {
+                // The message fades into its own color before it reaches the buttons.
+                let color = backdrop?.color ?? .page
+                bar.frame(maxWidth: .infinity)
+                    .background(alignment: .bottom) {
+                        LinearGradient(stops: [.init(color: color.opacity(0), location: 0), .init(color: color.opacity(0.92), location: 0.5),
+                                               .init(color: color, location: 1)], startPoint: .top, endPoint: .bottom)
+                            .padding(.top, -26).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
+                    }
+                    .animation(.easeOut(duration: 0.18), value: backdrop)
+            }
         }
         .refreshable { await model.openReader(key, reload: true) }
         .task(id: key) {
             await model.openReader(key)
-            if let next = neighbor(1) { model.prepare(next) }
+            if let next = reading.neighbor(1) { model.prepare(next.key) }
+        }
+        .onChange(of: key) {
+            plainText = false
+            category = nil
+            pastSubject = false
+            backdrop = nil
         }
         .navigationTitle(subject)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { topBar }
+        // Without a bar along the top, the subject is only needed once.
+        .toolbar(removing: side == nil ? nil : .title)
         .sheet(isPresented: Binding(get: { details != nil }, set: { if !$0 { details = nil } })) {
             if let details { MessageDetails(model: model, header: details, account: account) }
         }
@@ -101,7 +102,7 @@ struct MessageScreen: View {
                        date: message.header?.date, recipients: recipients(of: message.header)) { details = message.header }
             if let code = message.code ?? row?.code { CodeStrip(code: code).padding(.top, 14) }
             let files = (message.header?.attachments ?? []).filter { $0.inline != true }
-            if !files.isEmpty { AttachmentStrip(model: model, key: key, message: message.header?.id, files: files) }
+            if !files.isEmpty { AttachmentStrip(model: model, key: key, files: files) }
             Letter(html: plainText ? nil : reader?.bodies[message.id]?.html,
                    plain: message.text?.nonEmpty ?? message.header?.text?.nonEmpty ?? message.header?.preview ?? "",
                    folds: !isForward, backdrop: message.id == messages.last?.id ? $backdrop : .constant(nil))
@@ -151,20 +152,47 @@ struct MessageScreen: View {
     // MARK: Bars
 
     @ToolbarContentBuilder private var topBar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Text(subject).font(.pigeon(.footnote, weight: .medium)).foregroundStyle(.ink).lineLimit(1)
-                .opacity(pastSubject ? 1 : 0)
-                .accessibilityHidden(true)
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            if order.count > 1 {
-                Button("Previous message", systemImage: "chevron.up") { move(-1) }.disabled(neighbor(-1) == nil)
-                Button("Next message", systemImage: "chevron.down") { move(1) }.disabled(neighbor(1) == nil)
+        if side == nil {
+            ToolbarItem(placement: .principal) {
+                Text(subject).font(.pigeon(.footnote, weight: .medium)).foregroundStyle(.ink).lineLimit(1)
+                    .opacity(pastSubject ? 1 : 0)
+                    .accessibilityHidden(true)
             }
+        }
+        if #available(iOS 27.0, *) { steps.visibilityPriority(.low) } else { steps }
+        ToolbarItem(placement: .topBarTrailing) {
             Button(starred ? "Remove star" : "Star", systemImage: starred ? "star.fill" : "star") {
                 Task { await model.toggleStar(key, currentValue: starred) }
             }
         }
+        if side != nil, #available(iOS 27.1, *) { sideBar }
+    }
+
+    private var steps: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if reading.list.count > 1 {
+                Button("Previous message", systemImage: "chevron.up") { go(reading.neighbor(-1)) }.disabled(reading.neighbor(-1) == nil)
+                Button("Next message", systemImage: "chevron.down") { go(reading.neighbor(1)) }.disabled(reading.neighbor(1) == nil)
+            }
+        }
+    }
+
+    /// The same buttons as in `bar`. The system stacks them along the side of an iPhone Duo, and puts what doesn’t fit into the menu.
+    @available(iOS 27.1, *)
+    @ToolbarContentBuilder private var sideBar: some ToolbarContent {
+        ToolbarItemGroup(placement: .bottomBar) {
+            Button("Archive", systemImage: "archivebox") { leave(.archive) }
+            Button("Move to Trash", systemImage: "trash") { leave(.trash) }
+        }
+        ToolbarOverflowMenu { more }
+        if severalPeople {
+            ToolbarItem(placement: .bottomBar) { replyAll }.visibilityPriority(.init(lowerThan: .low))
+        }
+        ToolbarItem(placement: .bottomBar) {
+            Button { reply("Reply") } label: { Label("Reply", systemImage: "arrowshape.turn.up.left.fill") }
+                .buttonStyle(.glassProminent).tint(.ink).foregroundStyle(.black)
+        }
+        .visibilityPriority(.high)
     }
 
     private var bar: some View {
@@ -172,22 +200,7 @@ struct MessageScreen: View {
             HStack(spacing: 0) {
                 icon("Archive", "archivebox") { leave(.archive) }
                 icon("Move to Trash", "trash") { leave(.trash) }
-                Menu {
-                    Button("Mark as unread", systemImage: "envelope.badge") {
-                        Task { await model.applyAction(.read(false), to: key) }
-                        dismiss()
-                    }
-                    if messages.contains(where: { reader?.bodies[$0.id] != nil }) {
-                        Button(plainText ? "Show original layout" : "Show plain text", systemImage: "text.alignleft") { plainText.toggle() }
-                    }
-                    CategoryMenu(current: category ?? row?.facts?.category) { choice in
-                        category = choice
-                        model.applyWithUndo(.file(choice), to: [key]) { category = nil }
-                    }
-                    Divider()
-                    Button("Forward", systemImage: "arrowshape.turn.up.right") { reply("Forward") }
-                    Button("Reply all", systemImage: "arrowshape.turn.up.left.2") { reply("ReplyAll") }
-                } label: {
+                Menu { more } label: {
                     Image(systemName: "ellipsis").font(.system(size: 17, weight: .medium)).frame(width: 48, height: 48)
                         .contentShape(Rectangle())
                 }
@@ -219,6 +232,28 @@ struct MessageScreen: View {
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
+    @ViewBuilder private var more: some View {
+        Button("Mark as unread", systemImage: "envelope.badge") {
+            Task { await model.applyAction(.read(false), to: key) }
+            go(nil)
+        }
+        if messages.contains(where: { reader?.bodies[$0.id] != nil }) {
+            Button(plainText ? "Show original layout" : "Show plain text", systemImage: "text.alignleft") { plainText.toggle() }
+        }
+        CategoryMenu(current: category ?? row?.facts?.category) { choice in
+            category = choice
+            model.applyWithUndo(.file(choice), to: [key]) { category = nil }
+        }
+        Divider()
+        Button("Forward", systemImage: "arrowshape.turn.up.right") { reply("Forward") }
+        // Where the system fills this menu, it adds a button that did not fit by itself.
+        if side == nil || !severalPeople { replyAll }
+    }
+
+    private var replyAll: some View {
+        Button("Reply all", systemImage: "arrowshape.turn.up.left.2") { reply("ReplyAll") }
+    }
+
     private func icon(_ title: String, _ symbol: String, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
             Image(systemName: symbol).font(.system(size: 17, weight: .medium)).frame(width: 48, height: 48)
@@ -235,22 +270,9 @@ struct MessageScreen: View {
 
     // MARK: Actions
 
-    private func neighbor(_ step: Int) -> MailKey? {
-        guard let index = order.firstIndex(of: key), order.indices.contains(index + step) else { return nil }
-        return order[index + step]
-    }
-
-    private func move(_ step: Int) {
-        guard let next = neighbor(step) else { return }
-        plainText = false
-        category = nil
-        pastSubject = false
-        key = next
-    }
-
     private func leave(_ action: MessageAction) {
         model.applyWithUndo(action, to: [key])
-        dismiss()
+        go(nil)
     }
 
     private func reply(_ mode: String) {
@@ -386,18 +408,20 @@ private struct MessageDetails: View {
 private struct AttachmentStrip: View {
     let model: MailModel
     let key: MailKey
-    let message: String?
     let files: [ReaderAttachment]
-    @State private var loading: String?
+    /// The file on its way, and how much of it is here
+    @State private var loading: (id: String, here: Double)?
+    @State private var task: Task<Void, Never>?
     @State private var preview: URL?
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(files) { file in
-                    Button { Task { await open(file) } } label: { card(file) }
+                    let here = loading?.id == file.id ? loading?.here : nil
+                    Button { here == nil ? open(file) : stop() } label: { card(file, here: here) }
                         .buttonStyle(.plain)
-                        .disabled(loading != nil)
+                        .accessibilityHint(here == nil ? "" : "Stops loading")
                 }
             }
             .padding(.horizontal, 20)
@@ -408,20 +432,27 @@ private struct AttachmentStrip: View {
             // A preview needs a real file. Do not keep it afterwards.
             if new == nil, let old { try? FileManager.default.removeItem(at: old.deletingLastPathComponent()) }
         }
+        .onDisappear(perform: stop)
     }
 
-    private func card(_ file: ReaderAttachment) -> some View {
+    private func card(_ file: ReaderAttachment, here: Double?) -> some View {
         HStack(spacing: 10) {
             ZStack {
-                if loading == file.id { ProgressView().controlSize(.small).tint(.ink) }
-                else { Image(systemName: symbol(file.name)).font(.system(size: 16, weight: .medium)).foregroundStyle(.ink2) }
+                if let here {
+                    Circle().stroke(.line, lineWidth: 2)
+                    Circle().trim(from: 0, to: max(0.03, here)).stroke(.ink, style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90))
+                    RoundedRectangle(cornerRadius: 1.5).fill(.ink).frame(width: 6, height: 6)
+                } else {
+                    Image(systemName: symbol(file.name)).font(.system(size: 16, weight: .medium)).foregroundStyle(.ink2)
+                }
             }
-            .frame(width: 22)
+            .frame(width: 20, height: 20)
+            .padding(.horizontal, 1)
             VStack(alignment: .leading, spacing: 1) {
                 Text(AttachmentFile.filename(file.name)).font(.pigeon(.footnote, weight: .medium)).foregroundStyle(.ink)
                     .lineLimit(1).truncationMode(.middle)
-                Text(file.unavailableReason == nil ? size(file) : "Too large to open here")
-                    .font(.pigeon(.caption)).foregroundStyle(.ink3)
+                Text(here.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? (file.unavailableReason == nil ? size(file) : "Too large to open here"))
+                    .font(.pigeon(.caption)).monospacedDigit().foregroundStyle(.ink3)
             }
         }
         .frame(maxWidth: 210, alignment: .leading)
@@ -444,19 +475,25 @@ private struct AttachmentStrip: View {
         }
     }
 
-    private func open(_ file: ReaderAttachment) async {
+    private func stop() {
+        task?.cancel()
+        loading = nil
+    }
+
+    private func open(_ file: ReaderAttachment) {
         if let reason = file.unavailableReason { return model.show(reason, for: 6) }
-        guard let message else { return }
-        loading = file.id
-        defer { loading = nil }
-        do {
-            let loaded = try await model.downloadAttachment(AttachmentRequest(key: key, message: message, part: file))
-            let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appending(path: loaded.name)
-            try loaded.data.write(to: url, options: .completeFileProtection)
-            preview = url
-        } catch is CancellationError {
-        } catch { model.show("Couldn’t open \(AttachmentFile.filename(file.name)). \(error.localizedDescription)", for: 6) }
+        stop()
+        loading = (file.id, 0)
+        task = Task {
+            do {
+                let url = try await model.downloadAttachment(AttachmentRequest(key: key, part: file)) { here in
+                    if loading?.id == file.id { loading?.here = here }
+                }
+                guard !Task.isCancelled else { return try FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+                preview = url
+            } catch is CancellationError { return
+            } catch { model.show("Couldn’t open \(AttachmentFile.filename(file.name)). \(error.localizedDescription)", for: 6) }
+            if !Task.isCancelled { loading = nil }
+        }
     }
 }

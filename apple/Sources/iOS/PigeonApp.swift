@@ -20,9 +20,9 @@ struct PigeonApp: App {
     }
 }
 
-enum HomeSheet: String, Identifiable {
-    case mailboxes, settings, addAccount, tracked
-    var id: String { rawValue }
+enum HomeSheet: Hashable, Identifiable {
+    case mailboxes, settings, addAccount, tracked, newPassword(AccountEntry)
+    var id: Self { self }
 }
 
 struct PigeonRoot: View {
@@ -40,7 +40,7 @@ struct PigeonRoot: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if model.compose == nil { NoticeBar(model: model).padding(.bottom, 64) }
+            if model.screen != .mail { NoticeBar(model: model).padding(.bottom, 64) }
         }
         .privacySensitive(scenePhase == .background)
         .overlay {
@@ -113,26 +113,60 @@ struct PigeonRoot: View {
     }
 }
 
+/// The open message, and its neighbors in the order the person saw them.
+/// Mail that arrives while they read does not change where the arrows lead.
+struct Reading {
+    let key: MailKey
+    let list: [ThreadRow]
+
+    var row: ThreadRow? { list.first { $0.key == key } }
+
+    func neighbor(_ step: Int) -> Reading? {
+        guard let index = list.firstIndex(where: { $0.key == key }), list.indices.contains(index + step) else { return nil }
+        return Reading(key: list[index + step].key, list: list)
+    }
+}
+
+extension MailModel {
+    /// The messages in the list, top to bottom
+    var threads: [ThreadRow] { (viewData?.rows ?? []).compactMap { if case let .thread(thread) = $0 { thread } else { nil } } }
+}
+
 struct MailHome: View {
     @Bindable var model: MailModel
     @Environment(\.horizontalSizeClass) private var width
-    @State private var path: [MailKey] = []
+    @Environment(\.buttonSide) private var side
+    @State private var reading: Reading?
     @State private var sheet: HomeSheet?
+    @State private var searching = false
+    /// Whether a message still gets a comfortable line length beside the list. An iPhone Duo in portrait is open, but too narrow for both.
+    @State private var roomy = true
+    /// The list and a message are next to each other, as on an open iPhone Duo.
+    @State private var wide = false
+    @State private var rearranging = false
 
     var body: some View {
-        Group {
-            if width == .regular {
-                NavigationSplitView {
-                    MailboxList(model: model, sheet: $sheet, choose: choose)
-                        .background(.page)
-                        .navigationSplitViewColumnWidth(min: 270, ideal: 300, max: 360)
-                } detail: { inbox }
-                .navigationSplitViewStyle(.balanced)
+        // One view for every size, so whatever is open stays open when an iPhone Duo folds.
+        NavigationSplitView(columnVisibility: .constant(.all), preferredCompactColumn: front) {
+            InboxScreen(model: model, sheet: $sheet, open: open, wide: wide, choose: choose, searching: $searching, rearranging: rearranging)
+                .navigationSplitViewColumnWidth(min: 340, ideal: 376, max: 480)
+        } detail: {
+            if let reading {
+                MessageScreen(model: model, reading: reading) { self.reading = $0 }
             } else {
-                inbox
+                EmptyNest(title: "Nothing open").frame(maxWidth: .infinity, maxHeight: .infinity).background(.page)
             }
         }
-        .sheet(item: $sheet) { item in
+        .navigationSplitViewStyle(.balanced)
+        .environment(\.horizontalSizeClass, wide ? .regular : .compact)
+        // Above the search field, and on the wide layout never across the fold of an iPhone Duo.
+        .overlay(alignment: wide ? .bottomLeading : .bottom) {
+            if model.compose == nil { NoticeBar(model: model).frame(maxWidth: wide ? 376 : nil).padding(.bottom, wide || side == nil ? 64 : 12) }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 780 } action: { roomy = $0 }
+        .onChange(of: width == .regular && roomy, initial: true) { _, fits in arrange(beside: fits) }
+        // Beside a message, the mailboxes hang from the title instead of covering both.
+        .sheet(item: Binding { wide && sheet == .mailboxes ? nil : sheet } set: { sheet = $0 }) { item in
             switch item {
             case .mailboxes:
                 MailboxList(model: model, sheet: $sheet, choose: choose)
@@ -140,32 +174,96 @@ struct MailHome: View {
                     .presentationDragIndicator(.visible)
                     .presentationBackground(.raised)
             case .settings: SettingsScreen(model: model)
-            case .addAccount:
-                NavigationStack {
-                    AddAccountScreen(model: model).toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close", systemImage: "xmark") { sheet = nil }.labelStyle(.iconOnly)
-                        }
-                    }
-                }
+            case .addAccount: form(nil)
+            case let .newPassword(account): form(account)
             case .tracked: TrackedScreen(model: model)
             }
         }
-        .onChange(of: model.scope) { path.removeAll() }
-        .onChange(of: model.searchText) { if !model.searchText.isEmpty { path.removeAll() } }
+        // Beside the list, a message stays open while the person looks for another one.
+        .onChange(of: model.scope) { if !wide { reading = nil } }
+        .onChange(of: model.searchText) { if !wide, !model.searchText.isEmpty { reading = nil } }
     }
 
-    private var inbox: some View {
-        NavigationStack(path: $path) {
-            InboxScreen(model: model, sheet: $sheet, compact: width != .regular)
-                .navigationDestination(for: MailKey.self) { MessageScreen(model: model, key: $0) }
+    private func form(_ renewing: AccountEntry?) -> some View {
+        NavigationStack {
+            AddAccountScreen(model: model, renewing: renewing).toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { sheet = nil }.labelStyle(.iconOnly)
+                }
+            }
         }
+    }
+
+    private func arrange(beside: Bool) {
+        // A menu that hangs from the title has no place to go.
+        if sheet == .mailboxes, beside != wide { sheet = nil }
+        guard searching, beside else { return wide = beside }
+        // The system’s search does not survive the way into another column. It stops for that moment and starts again with the same words.
+        rearranging = true
+        searching = false
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            wide = width == .regular && roomy
+            try? await Task.sleep(for: .milliseconds(400))
+            rearranging = false
+            searching = true
+        }
+    }
+
+    /// What is on top when there is room for one of them
+    private var front: Binding<NavigationSplitViewColumn> {
+        Binding { reading == nil ? .sidebar : .detail } set: { if $0 == .sidebar { reading = nil } }
+    }
+
+    private var open: Binding<MailKey?> {
+        Binding { reading?.key } set: { key in reading = key.map { Reading(key: $0, list: model.threads) } }
     }
 
     private func choose(_ scope: String) {
         sheet = nil
-        path.removeAll()
+        if !wide { reading = nil }
         Task { await model.selectScope(scope) }
+    }
+}
+
+/// SwiftUI sets the bars of a screen once. When an iPhone Duo opens or closes, the screen moves into another column
+/// and arrives there with the wrong bars: no way back, no search. This sets them again.
+struct Bars: UIViewControllerRepresentable {
+    let top: Bool
+    let bottom: Bool
+
+    final class Keeper: UIViewController {
+        /// On most iPhones the columns never change, and there is nothing to repair.
+        private static var needed = false
+        private var collapsed: Bool?
+        var bars = Bars(top: true, bottom: true)
+
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
+            set()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            set()
+        }
+
+        func set() {
+            guard let split = splitViewController else { return }
+            if collapsed != nil, collapsed != split.isCollapsed { Self.needed = true }
+            collapsed = split.isCollapsed
+            // Only the screen in front decides. In a closed iPhone Duo the list sits behind the message.
+            guard Self.needed, let stack = navigationController, let front = stack.topViewController,
+                  viewIfLoaded?.isDescendant(of: front.view) == true else { return }
+            if stack.isNavigationBarHidden == bars.top { stack.setNavigationBarHidden(!bars.top, animated: false) }
+            if stack.isToolbarHidden == bars.bottom { stack.setToolbarHidden(!bars.bottom, animated: false) }
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Keeper { Keeper() }
+    func updateUIViewController(_ keeper: Keeper, context: Context) {
+        keeper.bars = self
+        keeper.set()
     }
 }
 

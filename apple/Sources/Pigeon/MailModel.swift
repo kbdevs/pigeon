@@ -387,7 +387,7 @@ final class MailModel {
         serverAddress = ServerEndpoint.defaultOrigin
     }
 
-    var accounts: [AccountEntry] { directory?.accounts ?? [] }
+    var accounts: [AccountEntry] { (directory?.accounts ?? []).filter { $0.id != removing } }
     var canCompose: Bool { accounts.contains(where: \.canDraft) }
     var readerMessages: [ReaderMessage] { reader?.page?.messages ?? [] }
     var showingSearch: Bool { searchText.nonEmpty != nil }
@@ -401,6 +401,7 @@ final class MailModel {
                 data?.apply(action, to: key, starredOnly: !showingSearch && scope == "@starred")
             }
         }
+        if let removing { data?.removeRows(from: removing) }
         return data
     }
 
@@ -455,6 +456,54 @@ final class MailModel {
         for key in held.keys { enqueue(key: key, action: held.action, queued: true) }
     }
 
+    /// An account someone just removed. The server still has it until Undo is gone.
+    private var removing: String?
+    @ObservationIgnored private var removingTimer: Task<Void, Never>?
+
+    func removeWithUndo(_ account: AccountEntry) {
+        commitRemoval()
+        guard let id = account.info?.id else { return }
+        let showing = inboxID(of: account) == scope
+        removing = id
+        if showing { Task { await selectScope("@inboxes") } }
+        show("\(account.address) removed", button: "Undo", for: Self.undoWindow) { [weak self] in
+            self?.removingTimer?.cancel()
+            self?.removing = nil
+            self?.notice = nil
+        }
+        removingTimer = Task {
+            try? await Task.sleep(for: .seconds(Self.undoWindow))
+            if !Task.isCancelled { commitRemoval() }
+        }
+    }
+
+    @discardableResult
+    private func commitRemoval() -> Task<Void, Never>? {
+        guard let id = removing, removingTimer != nil else { return nil }
+        removingTimer?.cancel()
+        removingTimer = nil
+        return Task {
+            do {
+                try await withClient { try await $0.performCommand(["RemoveAccount": ["account": id]]) }
+                views = [:]
+                try? await loadSnapshot()
+            } catch is CancellationError {
+            } catch { show("Couldn’t remove the account. \(error.localizedDescription)", for: 6) }
+            // By now the server no longer lists it, or it comes back.
+            if removing == id, removingTimer == nil { removing = nil }
+        }
+    }
+
+    var ownerName: String { directory?.name ?? "" }
+
+    /// Goes next to the address on everything that is sent.
+    func setOwnerName(_ name: String) async throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != ownerName else { return }
+        try await withClient { try await $0.performCommand(["SetName": ["name": name]]) }
+        directory?.name = name
+    }
+
     @ObservationIgnored private var learning: Task<Void, Never>?
     @ObservationIgnored private var movedMore = false
 
@@ -484,6 +533,7 @@ final class MailModel {
     /// Finish everything still waiting on an Undo before iOS suspends the app.
     func flush() async {
         commitHeld()
+        await commitRemoval()?.value
         await finishLeaving()
         for task in actionTasks.values { _ = await task.value }
     }
@@ -625,11 +675,14 @@ final class MailModel {
         }
     }
 
-    func addAccount(provider: String, address: String, password: String, alias: String? = nil) async throws {
-        try await withClient {
+    /// Returns true if the address was already there and only its app password is new.
+    @discardableResult
+    func addAccount(provider: String, address: String, password: String, alias: String? = nil) async throws -> Bool {
+        let updated = try await withClient {
             try await $0.addAccount(provider: provider, address: address, password: password, alias: alias)
         }
         await refresh()
+        return updated
     }
 
     func trackedMail() async throws -> [TrackedMessage] {
@@ -677,7 +730,9 @@ final class MailModel {
         client = endpoint.map { MailClient(endpoint: $0) }
         held = nil
         leaving = nil
-        [heldTimer, leavingTimer, refreshTimer].forEach { $0?.cancel() }
+        removing = nil
+        [heldTimer, leavingTimer, refreshTimer, removingTimer].forEach { $0?.cancel() }
+        removingTimer = nil
         views = [:]
         readers = [:]
         readerOrder = []
@@ -910,20 +965,23 @@ final class MailModel {
         return nil
     }
 
-    func downloadAttachment(_ request: AttachmentRequest) async throws -> AttachmentFile {
+    /// Loads a file of the open message to a place on the disk. `progress` goes from 0 to 1.
+    func downloadAttachment(_ request: AttachmentRequest, progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
         guard readerKey == request.key else { throw CancellationError() }
-        guard request.part.unavailableReason == nil, request.message.nonEmpty != nil else {
-            throw MailClientError.invalidResponse
+        guard request.part.unavailableReason == nil else { throw MailClientError.invalidResponse }
+        let file = try AttachmentFile.place(for: request.part.name), size = Double(max(request.part.size ?? 1, 1))
+        do {
+            try await withClient {
+                // The size comes from the mail provider and is a little too high.
+                try await $0.download(request.part.id, of: request.key, to: file) { bytes in Task { @MainActor in progress(min(Double(bytes) / size, 1)) } }
+            }
+            try Task.checkCancellation()
+            guard readerKey == request.key else { throw CancellationError() }
+            return file
+        } catch {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            throw error
         }
-        let response = try await withClient {
-            try await $0.command(["Attachment": [
-                "key": ["account": request.key.account, "id": request.key.id],
-                "message": request.message, "part": request.part.id,
-            ]], as: AttachmentResponse.self)
-        }
-        try Task.checkCancellation()
-        guard readerKey == request.key else { throw CancellationError() }
-        return try response.file(for: request.part)
     }
 
     func toggleStar(_ key: MailKey, currentValue: Bool) async {

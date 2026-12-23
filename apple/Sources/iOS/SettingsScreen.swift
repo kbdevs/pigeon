@@ -8,6 +8,7 @@ struct SettingsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("loadMailImages") private var loadImages = true
     @State private var addingAccount = false
+    @State private var renewing: AccountEntry?
     @State private var unsaved: String?
 
     var body: some View {
@@ -17,10 +18,11 @@ struct SettingsScreen: View {
                 Block("Accounts", trailing: several ? "In Inbox" : nil, note: several
                       ? "Turn an account off to keep its mail out of Inbox. You’ll still find it in its group and in search." : nil) {
                     ForEach(model.accounts) {
-                        AccountRow(model: model, account: $0, inInbox: several ? inInbox($0) : nil, unsaved: unsaved == $0.id)
+                        AccountRow(model: model, account: $0, inInbox: several ? inInbox($0) : nil, unsaved: unsaved == $0.id) { renewing = $0 }
                     }
                     Button { addingAccount = true } label: { Item("Add account", symbol: "plus") }.buttonStyle(.plain)
                 }
+                if !model.accounts.isEmpty { OwnerName(model: model) }
                 Block("Reading", note: "Senders can see when you open a message with images.") {
                     Toggle(isOn: $loadImages) { Text("Load images").font(.pigeon(.callout)).foregroundStyle(.ink) }
                         .toggleStyle(PigeonToggleStyle())
@@ -54,6 +56,9 @@ struct SettingsScreen: View {
                 }
             }
             .navigationDestination(isPresented: $addingAccount) { AddAccountScreen(model: model) }
+            .navigationDestination(item: $renewing) { AddAccountScreen(model: model, renewing: $0) }
+            // Removing an account offers Undo right here.
+            .overlay(alignment: .bottom) { NoticeBar(model: model).padding(.bottom, 12) }
         }
     }
 
@@ -70,19 +75,69 @@ struct SettingsScreen: View {
     }
 }
 
-/// Which group an account belongs to, and whether its mail reaches the Inbox.
+/// What people read next to the address on everything the owner sends. It saves itself.
+private struct OwnerName: View {
+    let model: MailModel
+    @State private var name = ""
+    @State private var problem = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        Block("Your name", note: problem.nonEmpty ?? "People see it next to your address. Leave it empty to show only the address.") {
+            TextField("Your name", text: $name, prompt: Text("Not set").foregroundStyle(.ink3))
+                .font(.pigeon(.callout)).foregroundStyle(.ink).tint(.blue)
+                .textContentType(.name).textInputAutocapitalization(.words).autocorrectionDisabled()
+                .submitLabel(.done)
+                .focused($typing)
+                .frame(minHeight: 52)
+        }
+        .onChange(of: model.ownerName, initial: true) { if !typing { name = model.ownerName } }
+        .onChange(of: typing) { if !typing { save() } }
+        .onDisappear { save() }
+    }
+
+    private func save() {
+        let name = name
+        Task {
+            do {
+                try await model.setOwnerName(name)
+                problem = ""
+            } catch { problem = "Couldn’t save your name. \(error.localizedDescription)" }
+        }
+    }
+}
+
+/// Which group an account belongs to, whether its mail reaches the Inbox, and everything else about it.
 private struct AccountRow: View {
     let model: MailModel
     let account: AccountEntry
     let inInbox: Binding<Bool>?
     let unsaved: Bool
+    let renew: (AccountEntry) -> Void
 
     var body: some View {
         let name = account.address.nonEmpty ?? account.title
+        VStack(alignment: .leading, spacing: 0) {
+            options(name)
+            if let trouble = account.trouble?.nonEmpty {
+                Label(trouble, systemImage: "exclamationmark.circle").font(.pigeon(.footnote)).foregroundStyle(.ink2)
+                    .padding(.bottom, account.needsSignIn == true ? 4 : 14)
+                if account.needsSignIn == true, account.passwordProvider != nil {
+                    Button("New app password") { renew(account) }.buttonStyle(QuietButtonStyle()).padding(.bottom, 8)
+                }
+            }
+        }
+    }
+
+    private func options(_ name: String) -> some View {
         HStack(spacing: 16) {
             Menu {
                 Picker("Group", selection: Binding(get: { model.group(for: account) }, set: { model.setGroup($0, for: account) })) {
                     ForEach(MailboxGroup.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Section {
+                    if account.passwordProvider != nil { Button("New app password", systemImage: "key") { renew(account) } }
+                    Button("Remove account", systemImage: "trash") { model.removeWithUndo(account) }
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
@@ -100,7 +155,7 @@ private struct AccountRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Group for \(name)")
+            .accessibilityLabel("Options for \(name)")
             .accessibilityValue(model.group(for: account).rawValue)
             if let inInbox {
                 Toggle("Show \(name) in Inbox", isOn: inInbox).toggleStyle(PigeonToggleStyle(bare: true))

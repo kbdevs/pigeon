@@ -130,7 +130,8 @@ final class MailClient {
         cookie = sessionCookie
     }
 
-    func addAccount(provider: String, address: String, password: String, alias: String? = nil) async throws {
+    /// Returns true if the address was already there and only its app password is new.
+    func addAccount(provider: String, address: String, password: String, alias: String? = nil) async throws -> Bool {
         var fields = [
             "provider": provider,
             "address": address,
@@ -147,9 +148,25 @@ final class MailClient {
             if (300..<400).contains(response.statusCode) { throw MailClientError.redirectRejected }
             throw Self.serverError(from: data, status: response.statusCode)
         }
-        guard try decode(OKResponse.self, from: data).ok else {
-            throw MailClientError.invalidResponse
+        let answer = try decode(OKResponse.self, from: data)
+        guard answer.ok else { throw MailClientError.invalidResponse }
+        return answer.updated == true
+    }
+
+    /// One file of a message, straight onto the disk.
+    func download(_ part: String, of key: MailKey, to file: URL, progress: @escaping @Sendable (Int64) -> Void) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["key": ["account": key.account, "id": key.id], "part": part] as [String: Any])
+        do { try await FileDownload(to: file, progress: progress).run(call("/api/file", method: "POST", body: body), in: session) } catch {
+            if case MailClientError.unauthorized = error { clearSession() }
+            throw error
         }
+    }
+
+    nonisolated static func refusal(status: Int, body: Data) -> MailClientError {
+        if status == 401 { return .unauthorized }
+        if (300..<400).contains(status) { return .redirectRejected }
+        let answer = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        return answer?["fault"].map { .serverFault(describe($0)) } ?? serverError(from: body, status: status)
     }
 
     func trackedMail() async throws -> [TrackedMessage] {
@@ -282,6 +299,13 @@ final class MailClient {
 
     private func send(path: String, method: String, body: Data?, includeCookie: Bool,
                       accept: String = "application/json") async throws -> (Data, HTTPURLResponse) {
+        let request = call(path, method: method, body: body, includeCookie: includeCookie, accept: accept)
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw MailClientError.invalidResponse }
+        return (data, response)
+    }
+
+    private func call(_ path: String, method: String, body: Data?, includeCookie: Bool = true, accept: String = "application/json") -> URLRequest {
         var request = URLRequest(url: endpoint.url(for: path))
         request.httpMethod = method
         request.setValue(endpoint.origin, forHTTPHeaderField: "Origin")
@@ -293,9 +317,7 @@ final class MailClient {
         if includeCookie, let cookie {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
-        let (data, response) = try await session.data(for: request)
-        guard let response = response as? HTTPURLResponse else { throw MailClientError.invalidResponse }
-        return (data, response)
+        return request
     }
 
     private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
@@ -316,7 +338,7 @@ final class MailClient {
             .map { "\($0.name)=\($0.value)" }
     }
 
-    private static func serverError(from data: Data, status: Int) -> MailClientError {
+    nonisolated private static func serverError(from data: Data, status: Int) -> MailClientError {
         if let payload = try? JSONDecoder().decode(ServerErrorResponse.self, from: data),
            let message = payload.error?.nonEmpty {
             return .serverFault(message)
@@ -324,7 +346,7 @@ final class MailClient {
         return .httpStatus(status)
     }
 
-    private static func describe(_ fault: Any) -> String {
+    nonisolated private static func describe(_ fault: Any) -> String {
         if let message = fault as? String {
             switch message {
             case "Stale": return "Mail changed. Refresh and try again."
@@ -359,9 +381,10 @@ private struct TrackingResponse: Decodable {
 
 private struct OKResponse: Decodable {
     let ok: Bool
+    let updated: Bool?
 }
 
-private struct ServerErrorResponse: Decodable {
+nonisolated private struct ServerErrorResponse: Decodable {
     let error: String?
 }
 
