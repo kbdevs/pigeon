@@ -14,6 +14,8 @@ import { error, noStore } from "./passkeys.mjs"
 import { MessageList } from "./messages.mjs"
 import { currentPrompt, fileByHand, learn, sortingRules } from "./lessons.mjs"
 import { personName, writeDraft } from "./writer.mjs"
+import { attachFile, copyFiles, dropFiles, readFile, storePart } from "./files.mjs"
+import { quoteOf } from "./quote.mjs"
 import { preview, savedPreview, visibleText } from "./text.mjs"
 
 const providers = new Map([
@@ -36,6 +38,8 @@ const inlineImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image
 const maxInlineImage = 256 * 1024
 const maxInlineImages = 1024 * 1024
 const maxRichBodyBytes = 2 * 1024 * 1024
+// Microsoft takes four megabytes per request, and a file grows by a third on its way into one.
+const maxOutlookFiles = 2.9 * 1024 * 1024
 const box = (id, name, role, count, account = "") =>
   ({ id, name, role, count, account, leaf: name, depth: 0, hidden: false, parent: null })
 
@@ -633,18 +637,19 @@ export class MailStore {
     } catch { return fault("The provider couldn’t update this message. Refresh and try again.") }
     finally { this.busy.delete(key.account) }
   }
-  async begin({ mode, account, parent }) {
+  async begin({ mode, account, parent, zone }) {
     const row = await this.get("account", account)
     if (!row || !["New", "Reply", "ReplyAll", "Forward"].includes(mode)) return missing()
     const fields = { to: [], cc: [], bcc: [], subject: "", body: "" }
     const draft = { account, id: crypto.randomUUID(), mode, fields, from: row.address, revision: 1, server: "Cloud",
       refs: [], thread: null, parent_id: null, attachments: [], other_version: null, quote: "", updated: Date.now() }
+    let files = []
     if (mode !== "New") {
       const source = await this.get("message", parent)
       if (!source || source.account !== account) return missing()
       const loaded = await this.messageBody(source)
       if (!loaded) return fault("Pigeon couldn’t load this message. Try again.")
-      const { from, to, cc, replyTo = [], text, messageID } = loaded
+      const { from, to, cc, replyTo = [], text, html, messageID } = loaded
       const forward = mode === "Forward"
       const prefix = forward ? "Fwd: " : "Re: "
       fields.subject = source.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? source.subject : prefix + source.subject
@@ -665,10 +670,19 @@ export class MailStore {
         draft.refs = messageID ? [messageID] : []
       }
       draft.thread = parent
-      draft.quote = from.address + " wrote:\n" + text.replace(/^/gm, "> ")
+      draft.quote = quoteOf({ from, to, cc, date: source.date, subject: source.subject, text: text || (html ? await visibleText(html) : "") }, forward, zone ?? this.zone)
+      if (forward) {
+        const { rows, left } = await copyFiles(this, draft, loaded.attachments)
+        files = rows
+        if (left.length) draft.left_out = left
+      }
     }
-    this.put("draft", draft.id, await this.pack("draft", draft.id, draft))
-    this.bump()
+    const box = await this.pack("draft", draft.id, draft)
+    this.storage.transactionSync(() => {
+      this.put("draft", draft.id, box)
+      for (const file of files) this.put(...file)
+      this.bump()
+    })
     return { Draft: draft }
   }
   // What other people call the owner of an account. Their mail says it, so nobody has to type it in.
@@ -738,19 +752,22 @@ export class MailStore {
         if (arg.from != null && arg.from !== d.from) {
           // Move the same draft and its revision together. Replies keep their source mailbox.
           const account = (await this.all("account")).find(a => senders(a).includes(arg.from))
-          if (!account || (d.account !== account.id && (d.mode !== "New" || d.thread || d.attachments?.length)))
+          if (!account || (d.account !== account.id && (d.mode !== "New" || d.thread)))
             return fault("Choose a sender for this account.")
           d.account = account.id
           d.from = arg.from
         }
         d.fields = { to: f.to, cc: f.cc, bcc: f.bcc, subject: f.subject, body: f.body }
         if (f.track_opens === true) d.fields.track_opens = true
-        d.revision++
-        d.updated = Date.now()
-        if (encode(JSON.stringify(d)).length > 1000000) return fault("This draft is too large to save.")
-        this.put("draft", id, await this.pack("draft", id, d))
-        this.bump()
-        return { Draft: d }
+        if (arg.quote === false) d.quote = ""
+        // Only what the client lists stays. Older apps never send a list.
+        const gone = Array.isArray(arg.files) ? (d.attachments ?? []).filter(file => !arg.files.includes(file.id)) : []
+        d.attachments = (d.attachments ?? []).filter(file => !gone.includes(file))
+        return await this.keepDraft(d, () => { for (const file of gone) dropFiles(this, id, file.id) })
+      }
+      if (name === "AttachFile") {
+        const wrong = attachFile(this, d, arg)
+        return wrong ? fault(wrong) : await this.keepDraft(d)
       }
       if (name === "SendDraft") {
         const a = await this.get("account", d.account)
@@ -760,6 +777,9 @@ export class MailStore {
         let saveTracking
         try {
           const outgoing = structuredClone(d)
+          outgoing.files = (d.attachments ?? []).map(file => ({ ...file, read: () => readFile(this, id, file) }))
+          if (outlook && outgoing.files.reduce((sum, file) => sum + file.size, 0) > maxOutlookFiles)
+            return fault("An Outlook account can send up to 3 MB of files. Remove some, or send them from another account.")
           if (d.quote) outgoing.fields.body += "\n\n" + d.quote
           if (d.fields.track_opens === true) saveTracking = await prepareTracking(this, outgoing)
           const token = outlook ? await this.accessToken(a.id) : null
@@ -772,18 +792,35 @@ export class MailStore {
           this.put("draft", id, await this.pack("draft", id, d))
           return fault("Pigeon couldn’t send this message. Check the sender and recipients, then try again.")
         } finally { if (outlook) this.busy.delete(a.id) }
-        this.remove("draft", id)
-        this.bump()
+        this.dropDraft(id)
         // A tracking failure after acceptance must never offer a retry.
         if (saveTracking) {
           try { this.storage.transactionSync(saveTracking) } catch {}
         }
         return { Submission: { id: this.revision, account: d.account, state: "sent", due_ms: null, waiting: null, failure: null } }
       }
-      this.remove("draft", id)
-      this.bump()
+      this.dropDraft(id)
       return "Removed"
     } finally { this.busy.delete(id) }
+  }
+  async keepDraft(d, also = () => {}) {
+    d.revision++
+    d.updated = Date.now()
+    if (encode(JSON.stringify(d)).length > 1000000) return fault("This draft is too large to save.")
+    const box = await this.pack("draft", d.id, d)
+    this.storage.transactionSync(() => {
+      this.put("draft", d.id, box)
+      also()
+      this.bump()
+    })
+    return { Draft: d }
+  }
+  dropDraft(id) {
+    this.storage.transactionSync(() => {
+      this.remove("draft", id)
+      dropFiles(this, id)
+      this.bump()
+    })
   }
   async command(name, arg, valid = () => true) {
     switch (name) {
@@ -798,7 +835,11 @@ export class MailStore {
       case "WriteDraft": return this.write(arg ?? {})
       case "DraftRows": return { DraftRows: await this.drafts(arg) }
       case "BeginDraft": return this.begin(arg)
-      case "SaveDraft": case "DiscardDraft": case "GetDraft": case "SendDraft": return this.draft(name, arg)
+      case "UploadPart": {
+        const wrong = await storePart(this, arg ?? {})
+        return wrong ? fault(wrong) : "Stored"
+      }
+      case "SaveDraft": case "AttachFile": case "DiscardDraft": case "GetDraft": case "SendDraft": return this.draft(name, arg)
       default: return fault("This action isn’t available.")
     }
   }

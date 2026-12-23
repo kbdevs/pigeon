@@ -11,7 +11,7 @@ import { ask, withoutLinks } from "./writer.mjs"
 // Whatever a rewrite says, these have to stay where they are.
 const anchors = [
   [["Primary"], "sam@gmail.com", "Re: Thursday lunch", "Sure, let's meet by the fountain instead. See you at noon."],
-  [["Primary"], "dana@northstar.com", "Can you approve the launch copy?", "Need a yes or no from you by 3 so design can export."],
+  [["Primary"], "dana@northstar.example", "Can you approve the launch copy?", "Need a yes or no from you by 3 so design can export."],
   [["Primary"], "lee@oakfield.edu", "Your essay draft", "Please rewrite the opening paragraph and bring a printed copy to class by Thursday."],
   [["Primary"], "priya@fernwood.com", "Interview availability", "Hi Alex, thanks for applying. Which of these times works for a 30 minute call?"],
   [["Primary"], "office@lakesidehealth.org", "Question about your appointment", "Hi Alex, this is Dana from Dr. Lee's office. Could you call us back to confirm your insurance?"],

@@ -28,10 +28,14 @@ struct SessionKeychain {
     }
 
     func clear() throws {
+        #if os(macOS)
+        let query = baseQuery(origin: ServerEndpoint.defaultOrigin)
+        #else
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
         ]
+        #endif
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.delete(status)
@@ -42,9 +46,23 @@ struct SessionKeychain {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: origin,
+            kSecAttrAccount as String: origin + build,
         ]
     }
+
+    #if os(macOS)
+    /// Without a developer certificate, macOS takes every update for a stranger. It asks for the login password before that app may read, replace or delete the old item.
+    /// So each build keeps a session of its own, and an update asks for the passkey once.
+    private let build: String = {
+        var code: SecCode?, file: SecStaticCode?, details: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code, SecCodeCopyStaticCode(code, [], &file) == errSecSuccess, let file,
+              SecCodeCopySigningInformation(file, SecCSFlags(rawValue: kSecCSSigningInformation), &details) == errSecSuccess, let details = details as? [String: Any],
+              details[kSecCodeInfoTeamIdentifier as String] == nil, let hash = details[kSecCodeInfoUnique as String] as? Data else { return "" }
+        return "#" + hash.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }()
+    #else
+    private let build = ""
+    #endif
 }
 
 private enum KeychainError: LocalizedError {

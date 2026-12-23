@@ -1,22 +1,22 @@
 import { icon } from "./icons"
+import { isForward, quoteMark } from "./letter"
 
 export interface SanitizeResult {
   fragment: DocumentFragment
-  blockedImages: number
-  trackersRemoved: number
   remoteImages: Map<HTMLImageElement, string>
   styles: string[]
   body: HTMLElement
-  designed: boolean
+  hasEarlier: boolean
 }
 
-// Keep the inbox policy in place. Only an explicit click uses the separate,
-// empty document whose own policy permits HTTPS images.
+// Keep the inbox policy in place. A message with pictures from the web uses the
+// separate, empty document whose own policy permits HTTPS images.
 export const emailFrameDocument = `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer"></head><body></body></html>`
 
-export function renderHtmlFrame(clean: SanitizeResult, loadImages: boolean): HTMLIFrameElement {
+/** A designed email on its own sheet of paper. The page around it is dark, the email never is. */
+export function renderHtmlFrame(clean: SanitizeResult, loadImages: boolean, showEarlier = false): HTMLIFrameElement {
   const frame = document.createElement("iframe")
   frame.className = "msg-html-frame"
   frame.title = "Email message"
@@ -28,16 +28,17 @@ export function renderHtmlFrame(clean: SanitizeResult, loadImages: boolean): HTM
     const doc = frame.contentDocument
     if (!doc?.body) return
     const body = doc.body
-    const defaults = clean.designed ? "color-scheme: light; background:white; color:#181818" : "color-scheme:dark; color:#eee"
     const style = doc.createElement("style")
     style.textContent = `
-      html { ${defaults}; overflow: hidden; -webkit-text-size-adjust: 100% }
-      body { margin: 0; display: flow-root; font: 16px/1.5 system-ui,sans-serif; overflow-wrap: anywhere }
+      html { color-scheme: light; background: white; color: #181818; overflow: hidden; -webkit-text-size-adjust: 100% }
+      body { margin: 0; display: flow-root; font: 15px/1.5 system-ui,sans-serif; overflow-wrap: anywhere }
       img { max-width: 100% !important; height: auto !important }
       table { max-width: 100% !important; min-width: 0 !important }
       pre { white-space: pre-wrap }
       .img-chip { display: inline-flex; align-items: center; gap: 4px; font-size: .85em }
+      html:not([data-earlier]) .pigeon-earlier { display: none !important }
     `
+    if (showEarlier) doc.documentElement.dataset.earlier = ""
     doc.head.appendChild(style)
     for (const css of clean.styles) {
       const sheet = doc.createElement("style")
@@ -50,17 +51,31 @@ export function renderHtmlFrame(clean: SanitizeResult, loadImages: boolean): HTM
     }
     // Move the allowed nodes once. Never parse a sanitized message a second time.
     body.replaceChildren(clean.fragment)
-    // A click in the email moves keyboard focus into the frame.
+    // A click in the email moves keyboard focus into the frame. Safari runs no listener there, so the page has to take the focus back.
+    let hears = false
+    doc.addEventListener("pigeon", () => { hears = true }, { once: true })
+    doc.dispatchEvent(new Event("pigeon"))
+    if (!hears) frame.dataset.silent = ""
     doc.addEventListener("keydown", event => {
       if (!event.isTrusted || event.isComposing || event.key === "Enter") return
       if (!frame.dispatchEvent(new KeyboardEvent("keydown", event))) event.preventDefault()
     })
+    doc.addEventListener("click", event => {
+      const link = (event.target as Element).closest('a[href^="mailto:"]')
+      if (link && !frame.dispatchEvent(new CustomEvent("mail-link", { bubbles: true, cancelable: true, detail: link.getAttribute("href") }))) event.preventDefault()
+    })
     if (loadImages) {
       for (const [image, src] of clean.remoteImages) image.src = src
     }
+    let placed = false
     const resize = () => {
       const width = doc.documentElement.clientWidth
       if (!width) return
+      if (!placed) {
+        placed = true
+        // A letter without a layout has no margin of its own.
+        if (touchesEdge(body)) body.style.padding = "20px 22px 24px"
+      }
       body.style.zoom = "1"
       if (body.scrollWidth > width + 1) {
         for (const element of body.querySelectorAll<HTMLElement>("table, div, td, img")) {
@@ -81,6 +96,19 @@ export function renderHtmlFrame(clean: SanitizeResult, loadImages: boolean): HTM
     body.addEventListener("load", resize, true)
   }, { once: true })
   return frame
+}
+
+function touchesEdge(body: HTMLElement): boolean {
+  const walker = body.ownerDocument.createTreeWalker(body, NodeFilter.SHOW_TEXT), range = body.ownerDocument.createRange()
+  for (let seen = 0; seen < 60 && walker.nextNode();) {
+    if (!walker.currentNode.textContent?.trim()) continue
+    range.selectNodeContents(walker.currentNode)
+    const box = range.getBoundingClientRect()
+    if (!box.width) continue
+    if (box.left < 8) return true
+    seen++
+  }
+  return false
 }
 
 const ALLOWED_TAGS = new Set([
@@ -106,7 +134,7 @@ const SAFE_DATA_IMAGE = /^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+
 const TRACKER_URL =
   /(\/open(?:\b|[.?/])|\/track(?:ing|er|s)?(?:\b|[.?/])|\/pixel(?:\b|[.?/])|\/beacon(?:\b|[.?/])|[/_-](?:o|t|p|spacer|blank|pixel|1x1)\.gif|sendgrid\.net\/wf\/open|list-manage\.com\/track|mailchimp|mailtrack|hubspot|hs-analytics|mixpanel|doubleclick|google-analytics|mandrillapp\.com\/track|postmarkapp\.com\/.*open|mailgun\.org\/o\/|amazonses\.com\/.*open|customeriomail\.com\/e\/o\/|klclick|awstrack\.me\/I0)/i
 
-function safeHref(raw: string | null): string | null {
+export function safeHref(raw: string | null): string | null {
   if (!raw) return null
   const trimmed = raw.trim()
   if (!trimmed || trimmed.length > 4096) return null
@@ -152,7 +180,7 @@ function isHiddenStyle(style: string): boolean {
   )
 }
 
-function isTrackingImage(el: Element, src: string): boolean {
+export function isTrackingImage(el: Element, src: string): boolean {
   const w = parseDim(el.getAttribute("width"))
   const h = parseDim(el.getAttribute("height"))
   if ((w !== null && w <= 2) || (h !== null && h <= 2)) return true
@@ -162,20 +190,24 @@ function isTrackingImage(el: Element, src: string): boolean {
   return false
 }
 
-export function sanitizeHtml(html: string, loadImages = false): SanitizeResult {
-  // A detached HTML document has no browsing context or resource loader.
+/** A detached HTML document has no browsing context or resource loader. */
+export function parseEmail(html: string): Document {
   const doc = document.implementation.createHTMLDocument("")
   doc.documentElement.innerHTML = html
+  return doc
+}
+
+export function sanitizeHtml(html: string, loadImages = false, folds = false): SanitizeResult {
+  const doc = parseEmail(html)
   const out = document.createDocumentFragment()
   const remoteImages = new Map<HTMLImageElement, string>()
   const styles = Array.from(doc.querySelectorAll("style"), sheet => sheet.textContent || "")
-  const designed = !!(styles.length || doc.querySelector("table, img, font, [bgcolor], [style]"))
-  let blockedImages = 0
-  let trackersRemoved = 0
+  let hasEarlier = false, folding = false, rest = false, said = false
 
   function walk(srcNode: Node, dstParent: Node): void {
     if (srcNode.nodeType === Node.TEXT_NODE) {
       const text = srcNode.textContent ?? ""
+      if (text.trim()) said = true
       if (text) dstParent.appendChild(document.createTextNode(text))
       return
     }
@@ -184,17 +216,35 @@ export function sanitizeHtml(html: string, loadImages = false): SanitizeResult {
     const el = srcNode as Element
     const tag = el.tagName.toLowerCase()
     if (DROP_SUBTREE.has(tag)) return
+    if (folds && !folding) {
+      const mark = quoteMark(el)
+      // A message that starts with a quote is nothing but that quote.
+      if (mark && !said && !rest) {
+        folding = true
+        walk(el, dstParent)
+        folding = false
+        return
+      }
+      if (rest || (mark && !isForward(el.textContent ?? ""))) {
+        if (mark === "starts") rest = true
+        const part = document.createDocumentFragment()
+        folding = true
+        walk(el, part)
+        folding = false
+        if (part.textContent?.trim()) hasEarlier = true
+        for (const node of Array.from(part.childNodes)) {
+          // A cell stays a cell, so the table around it keeps its shape.
+          const folded = node instanceof HTMLElement ? node : dstParent.appendChild(document.createElement("span"))
+          if (folded !== node) folded.appendChild(node)
+          folded.classList.add("pigeon-earlier")
+          dstParent.appendChild(folded)
+        }
+        return
+      }
+    }
 
     const rawStyle = el.getAttribute("style") || ""
-    if (rawStyle && (/display\s*:\s*none/i.test(rawStyle) || /visibility\s*:\s*hidden/i.test(rawStyle))) {
-      // Check if hidden container holds a tracking pixel
-      const imgs = el.querySelectorAll("img")
-      for (const im of imgs) {
-        const s = im.getAttribute("src") || ""
-        if (s && !SAFE_DATA_IMAGE.test(s)) trackersRemoved += 1
-      }
-      return
-    }
+    if (rawStyle && (/display\s*:\s*none/i.test(rawStyle) || /visibility\s*:\s*hidden/i.test(rawStyle))) return
 
     if (tag === "img") {
       const src = (el.getAttribute("src") || "").trim()
@@ -202,10 +252,7 @@ export function sanitizeHtml(html: string, loadImages = false): SanitizeResult {
       const alt = (el.getAttribute("alt") || "").trim()
 
       const embedded = SAFE_DATA_IMAGE.test(src)
-      if (!embedded && isTrackingImage(el, src || srcset)) {
-        trackersRemoved += 1
-        return
-      }
+      if (!embedded && isTrackingImage(el, src || srcset)) return
       const remote = !embedded && safeHref(src)
       if (embedded || (remote && remote.startsWith("https://"))) {
         const img = document.createElement("img")
@@ -228,15 +275,12 @@ export function sanitizeHtml(html: string, loadImages = false): SanitizeResult {
         }
       }
 
-      if (src || srcset) {
-        blockedImages += 1
-        if (alt.length >= 2) {
-          const chip = document.createElement("span")
-          chip.className = "img-chip"
-          chip.appendChild(icon("image", 13))
-          chip.appendChild(document.createTextNode(alt.slice(0, 120)))
-          dstParent.appendChild(chip)
-        }
+      if ((src || srcset) && alt.length >= 2) {
+        const chip = document.createElement("span")
+        chip.className = "img-chip"
+        chip.appendChild(icon("image", 13))
+        chip.appendChild(document.createTextNode(alt.slice(0, 120)))
+        dstParent.appendChild(chip)
       }
       return
     }
@@ -298,7 +342,7 @@ export function sanitizeHtml(html: string, loadImages = false): SanitizeResult {
   }
 
   for (const child of Array.from(doc.body.childNodes)) walk(child, out)
-  return { fragment: out, blockedImages, trackersRemoved, remoteImages, styles, body: doc.body, designed }
+  return { fragment: out, remoteImages, styles, body: doc.body, hasEarlier }
 }
 
 const URL_RE = /\b(https?:\/\/[^\s<>"')\]]+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g
@@ -362,65 +406,6 @@ function appendLinkified(parent: Node, line: string): void {
     last = m.index + m[0].length
   }
   if (last < line.length) parent.appendChild(document.createTextNode(line.slice(last)))
-}
-
-// Mailbox validation and sender alias normalization/matching (mirrors libs/post/identities.blood)
-const MAILBOX_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i
-
-export function isValidMailbox(raw: string): boolean {
-  const s = raw.trim()
-  if (s.length < 5 || s.length > 320 || s.includes("..")) return false
-  return MAILBOX_RE.test(s)
-}
-
-function aliasDomainOk(dom: string): boolean {
-  if (dom.length < 3 || dom.length > 253) return false
-  if (dom.startsWith(".") || dom.endsWith(".") || dom.includes("*") || dom.includes("..")) return false
-  if (!dom.includes(".")) return false
-  return isValidMailbox(`a@${dom}`)
-}
-
-export function normalizeSenderAlias(raw: string): string | null {
-  const s = raw.trim().toLowerCase()
-  if (!s || s.length > 256) return null
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i)
-    if (c <= 32 || c === 127) return null
-  }
-  if (s.startsWith("*@*.")) return aliasDomainOk(s.slice(4)) ? s : null
-  if (s.startsWith("*@")) return aliasDomainOk(s.slice(2)) ? s : null
-  if (s.includes("*") || !isValidMailbox(s)) return null
-  return s
-}
-
-export function senderAliasKind(pattern: string): string {
-  if (pattern.startsWith("*@*.")) return "Subdomain wildcard"
-  if (pattern.startsWith("*@")) return "Domain catch-all"
-  return "Exact alias"
-}
-
-export function senderAliasMatches(pattern: string, address: string): boolean {
-  if (!pattern || !isValidMailbox(address)) return false
-  const p = pattern.toLowerCase()
-  const a = address.trim().toLowerCase()
-  const at = a.lastIndexOf("@")
-  if (at <= 0) return false
-  const dom = a.slice(at + 1)
-  if (p.startsWith("*@*.")) {
-    const suffix = p.slice(4)
-    return dom.length > suffix.length + 1 && dom.endsWith(`.${suffix}`)
-  }
-  if (p.startsWith("*@")) {
-    return dom === p.slice(2)
-  }
-  return a === p
-}
-
-export function parseRecipientInput(raw: string): string[] {
-  return raw
-    .split(/[,;\n]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
 }
 
 export function fuzzyScore(query: string, text: string): number | null {

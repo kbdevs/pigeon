@@ -1,575 +1,245 @@
-import type { Actions } from "../actions"
+import type { AccountProvider, Actions } from "../actions"
 import { historyRequest, type HistoryState } from "../api"
-import { el, keycaps } from "../dom"
-import { isAccountGoogle, isAccountPigeon } from "../format"
-import { icon } from "../icons"
-import { UI_SKINS } from "../skins"
-import {
-  DENSITIES,
-  TEXT_SIZES,
-  isDefaultPrefs,
-} from "../theme"
-import type { AccountEntry, AppState } from "../types"
+import { phone } from "../compose"
+import { el, kept, patch } from "../dom"
+import { icon, type IconName } from "../icons"
+import { groupOf } from "../people"
+import { DENSITIES, TEXT_SIZES } from "../theme"
+import type { AccountEntry, AppState, SettingsPage, SortingRules } from "../types"
+import { accountMenu } from "./folders"
+import { openMenu } from "./menu"
+import { LAYOUTS } from "./shell"
 import { renderTracking } from "./tracking"
 
-const emptyForm = { provider: "", address: "", password: "", alias: "", error: "", busy: false, providerPicked: false }
+const PAGES: Array<{ id: SettingsPage; name: string; symbol: IconName }> = [
+  { id: "general", name: "General", symbol: "sliders" },
+  { id: "accounts", name: "Accounts", symbol: "people" },
+  { id: "sorting", name: "Sorting", symbol: "tag" },
+  { id: "tracked", name: "Tracked", symbol: "eye" },
+]
 
-const accountFormState = { ...emptyForm }
+// What the open page needs to know. It lives as long as Settings is open.
+const emptyForm = { open: false, provider: "" as AccountProvider | "", picked: false, address: "", password: "", alias: "", error: "", busy: false }
+const form = { ...emptyForm }
+const idle: HistoryState = { state: "idle", id: "", since: "", total: 0, done: 0, failed: 0, estimatedUSD: 0, unavailable: 0 }
+const earlier = { since: "", result: idle, busy: false, error: "", timer: 0, run: 0 }
+const sorting: { rules: SortingRules | null; busy: boolean; error: string; timer: number; run: number } = { rules: null, busy: false, error: "", timer: 0, run: 0 }
+let repaint: (() => void) | null = null
 
-const emptyHistory: HistoryState = { state: "idle", id: "", since: "", total: 0, done: 0, failed: 0, estimatedUSD: 0, unavailable: 0 }
-const historyForm = { since: dateDaysAgo(29), primaryOnly: false, result: { ...emptyHistory }, busy: false, error: "", timer: 0 }
-let historyUpdate: (() => void) | null = null
-let historyMounted = false
-let historyRevision = 0
+export function openAccountForm(): void { form.open = true }
 
-function dateDaysAgo(days: number): string {
+export function clearSettings(): void {
+  window.clearTimeout(earlier.timer)
+  window.clearTimeout(sorting.timer)
+  Object.assign(form, emptyForm)
+  Object.assign(earlier, { since: "", result: idle, busy: false, error: "", timer: 0, run: earlier.run + 1 })
+  Object.assign(sorting, { rules: null, busy: false, error: "", timer: 0, run: sorting.run + 1 })
+  repaint = null
+}
+
+const block = (title: string, note: string | null, ...rows: Array<Node | null>) => el("section", { class: "set-block" }, title ? el("h3", { class: "set-title" }, title) : null,
+  el("div", { class: "set-rows" }, ...rows), note ? el("p", { class: "set-note" }, note) : null)
+const line = (label: string, control: Node, detail = "") => el("div", { class: "set-row" }, el("div", { class: "set-label" }, label, detail ? el("span", null, detail) : null), control)
+
+function choice<T extends string | number>(label: string, options: Array<{ id: T; name: string }>, current: T, pick: (id: T) => void): HTMLElement {
+  return el("div", { class: "choice", role: "radiogroup", "aria-label": label }, ...options.map((option) => el("button", {
+    type: "button", role: "radio", "aria-checked": String(option.id === current), class: `choice-btn${option.id === current ? " is-active" : ""}`, onClick: () => pick(option.id) }, option.name)))
+}
+
+function toggle(label: string, on: boolean, change: (on: boolean) => void, id: string): HTMLElement {
+  return el("input", { class: "switch", type: "checkbox", role: "switch", id, checked: on, "aria-label": label, onChange: (ev: Event) => change((ev.currentTarget as HTMLInputElement).checked) })
+}
+
+// General
+
+function general(state: AppState, actions: Actions): HTMLElement[] {
+  const { prefs } = state
+  return [
+    block("Reading", "Senders can see when you open a message with images.", line("Load images", toggle("Load images", prefs.images, actions.setImages, "set-images"))),
+    block("Layout", null,
+      phone() ? null : line("Layout", choice("Layout", LAYOUTS, prefs.layout, actions.setLayout), LAYOUTS.find((layout) => layout.id === prefs.layout)?.summary),
+      line("Density", choice("Density", DENSITIES, prefs.density, actions.setDensity)),
+      line("Text size", choice("Text size", TEXT_SIZES.map((size) => ({ id: size, name: `${size}%` })), prefs.textSize, actions.setTextSize))),
+    el("div", { class: "set-foot" }, el("button", { class: "pill", type: "button", onClick: () => { actions.closeSettings(); void actions.logout() } }, "Sign out"), el("span", null, `Pigeon ${state.info?.version ?? ""}`)),
+  ]
+}
+
+// Accounts
+
+const PROVIDERS: Array<{ id: AccountProvider; name: string; help: string; href: string; domains: RegExp }> = [
+  { id: "gmail", name: "Google", help: "Create a Google app password", href: "https://myaccount.google.com/apppasswords", domains: /^(?:gmail|googlemail)\.com$/ },
+  { id: "icloud", name: "iCloud", help: "Create an Apple app-specific password", href: "https://account.apple.com/account/manage", domains: /^(?:icloud|me|mac)\.com$/ },
+  { id: "yahoo", name: "Yahoo", help: "Create a Yahoo app password", href: "https://help.yahoo.com/kb/SLN15241.html", domains: /^(?:ymail|rocketmail)\.com$|^yahoo\.[a-z.]+$/ },
+  { id: "fastmail", name: "Fastmail", help: "Create a Fastmail app password", href: "https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords", domains: /(?:^|\.)fastmail\.com$/ },
+  { id: "aol", name: "AOL", help: "Create an AOL app password", href: "https://help.aol.com/articles/Create-and-manage-app-password", domains: /^(?:aol|aim)\.com$/ },
+  { id: "zoho", name: "Zoho", help: "Create a Zoho app password", href: "https://help.zoho.com/portal/en/kb/accounts/manage-your-zoho-account/security/articles/app-passwords", domains: /^zoho\.[a-z.]+$/ },
+]
+
+function accountRow(account: AccountEntry, state: AppState, actions: Actions, several: boolean): HTMLElement {
+  const { id, address } = account.info
+  return el("div", { class: "set-row", dataset: { key: id } },
+    el("div", { class: "set-label" }, el("bdi", { dir: "ltr" }, address), account.trouble ? el("span", { class: "set-trouble" }, icon("alert", 14), account.trouble) : null),
+    several ? el("button", { class: "set-pick", type: "button", "aria-haspopup": "menu", "aria-label": `Group for ${address}, ${groupOf(account)}`, onClick: (ev: MouseEvent) => openMenu(ev.currentTarget as HTMLElement, address, accountMenu(account, state, actions), "end") }, groupOf(account), icon("chevronDown", 13)) : null,
+    several ? toggle(`Show ${address} in Inbox`, account.in_inbox !== false, (on) => void actions.setInInbox(id, on), `in-inbox-${id}`) : null)
+}
+
+function accountForm(actions: Actions, first: boolean): HTMLElement {
+  const help = PROVIDERS.find((provider) => provider.id === form.provider), field = (label: string, control: HTMLElement) => el("label", { class: "set-field" }, el("span", null, label), control)
+  const input = (id: "address" | "password" | "alias", more: Record<string, unknown>) => el("input", {
+    class: "set-input", id: `account-${id}`, name: id, value: form[id], spellcheck: "false", autocapitalize: "off", ...more,
+    onInput: (ev: Event) => {
+      form[id] = (ev.currentTarget as HTMLInputElement).value
+      if (id !== "address") return
+      // The address usually says who the provider is.
+      const domain = form.address.trim().toLowerCase().split("@")[1] ?? "", known = PROVIDERS.find((provider) => provider.domains.test(domain))?.id
+      if (known) Object.assign(form, { provider: known, picked: false })
+      else if (!form.picked) form.provider = ""
+      repaint?.()
+    },
+  })
+  const provider = el("select", { class: "set-input", id: "account-provider", name: "provider", required: true, onChange: (ev: Event) => { Object.assign(form, { provider: (ev.currentTarget as HTMLSelectElement).value, picked: true }); repaint?.() } },
+    el("option", { value: "" }, "Choose a provider"), ...PROVIDERS.map(({ id, name }) => el("option", { value: id, selected: id === form.provider }, name)))
+  return el("form", {
+    class: "set-form", id: "account-form",
+    onSubmit: async (ev: SubmitEvent) => {
+      ev.preventDefault()
+      if (form.busy || !form.provider) return
+      Object.assign(form, { busy: true, error: "" })
+      repaint?.()
+      try {
+        await actions.addAccount(form.provider, form.address.trim(), form.password, form.provider === "icloud" ? form.alias.trim() || undefined : undefined)
+        Object.assign(form, emptyForm)
+      } catch (err) {
+        if (!(err instanceof Error && err.name === "AuthError")) form.error = err instanceof Error ? err.message : "Pigeon couldn’t add this account. Check the details and try again."
+      }
+      form.busy = false
+      repaint?.()
+    },
+  },
+  field("Email", input("address", { type: "email", inputmode: "email", autocomplete: "email", placeholder: "name@example.com", required: true })),
+  field("Provider", provider),
+  field("App password", input("password", { type: "password", autocomplete: "new-password", required: true })),
+  form.provider === "icloud" ? field("Custom address (optional)", input("alias", { type: "email", inputmode: "email", placeholder: "alias@icloud.com" })) : null,
+  el("p", { class: "set-note" }, help ? el("a", { href: help.href, target: "_blank", rel: "noopener noreferrer" }, help.help) : "For Google Workspace, choose Google", ". Your passkey encrypts it on the server."),
+  form.error ? el("p", { class: "set-problem", role: "alert" }, icon("alert", 15), el("span", null, form.error)) : null,
+  el("div", { class: "set-actions" }, el("button", { class: "solid", type: "submit", disabled: form.busy }, form.busy ? "Adding account…" : "Add account"),
+    first ? null : el("button", { class: "pill", type: "button", disabled: form.busy, onClick: () => { Object.assign(form, emptyForm); repaint?.() } }, "Cancel")))
+}
+
+function accounts(state: AppState, actions: Actions): HTMLElement[] {
+  const all = state.dir?.accounts ?? [], several = all.length > 1, adding = form.open || !all.length
+  const outlook = state.info?.outlook ? el("button", { class: "pill", type: "button", onClick: () => void actions.connectOutlook() }, "Connect Outlook") : null
+  return [
+    all.length ? el("section", { class: "set-block" }, several ? el("div", { class: "set-columns" }, el("span", null, "Group"), el("span", null, "In Inbox")) : null,
+      el("div", { class: "set-rows" }, ...all.map((account) => accountRow(account, state, actions, several))),
+      several ? el("p", { class: "set-note" }, "Turn an account off to keep its mail out of Inbox. You’ll still find it in its group and in search.") : null) : null,
+    adding ? el("section", { class: "set-block" }, el("h3", { class: "set-title" }, "Add account"), accountForm(actions, !all.length),
+      outlook ? el("div", { class: "set-actions is-apart" }, outlook) : null)
+      : el("div", { class: "set-actions" }, el("button", { class: "pill", type: "button", id: "add-account", onClick: () => { form.open = true; repaint?.(); document.getElementById("account-address")?.focus() } }, icon("plus", 15), "Add account"),
+        outlook),
+  ].filter((node): node is HTMLElement => node !== null)
+}
+
+// Sorting
+
+async function loadRules(actions: Actions, action: "read" | "undo" | "reset"): Promise<void> {
+  const run = ++sorting.run
+  window.clearTimeout(sorting.timer)
+  Object.assign(sorting, { busy: true, error: "" })
+  try {
+    const rules = await actions.sortingRules(action)
+    if (run !== sorting.run) return
+    sorting.rules = rules
+    // A lesson that is being learned shows up here by itself.
+    if (rules.lessons.some((lesson) => lesson.waiting)) sorting.timer = window.setTimeout(() => void loadRules(actions, "read"), 4000)
+  } catch (err) {
+    if (run !== sorting.run) return
+    sorting.error = err instanceof Error && err.name === "AuthError" ? "" : "Couldn’t load your sorting rules. Check your connection and try again."
+  }
+  sorting.busy = false
+  repaint?.()
+}
+
+function daysAgo(days: number): string {
   const date = new Date()
   date.setDate(date.getDate() - days)
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
 }
 
-export function clearHistoryPolling(): void {
-  historyRevision++
-  window.clearTimeout(historyForm.timer)
-  historyUpdate = null
-  historyMounted = false
-  Object.assign(historyForm, { timer: 0, busy: false, error: "", since: dateDaysAgo(29), primaryOnly: false, result: { ...emptyHistory } })
-}
-
-async function updateHistory(body: Parameters<typeof historyRequest>[0]): Promise<void> {
-  const revision = ++historyRevision
-  window.clearTimeout(historyForm.timer)
-  historyForm.busy = body.action !== "status"
-  historyForm.error = ""
-  historyUpdate?.()
+async function askEarlier(body: Parameters<typeof historyRequest>[0]): Promise<void> {
+  const run = ++earlier.run
+  window.clearTimeout(earlier.timer)
+  Object.assign(earlier, { busy: body.action !== "status", error: "" })
+  repaint?.()
   try {
     const result = await historyRequest(body)
-    if (revision !== historyRevision) return
-    historyForm.result = result
-    historyForm.primaryOnly = !!result.primaryOnly
-    if (result.since) historyForm.since = result.since
+    if (run !== earlier.run) return
+    earlier.result = result
+    if (result.since && result.state === "estimated") earlier.since = result.since
   } catch (err) {
-    if (revision !== historyRevision) return
-    historyForm.error = err instanceof Error ? err.message : "Couldn’t update mail sorting."
-  } finally {
-    if (revision === historyRevision && historyMounted) {
-      historyForm.busy = false
-      historyUpdate?.()
-      if (historyForm.result.state === "running") {
-        historyForm.timer = window.setTimeout(() => { void updateHistory({ action: "status" }) }, 3000)
-      }
-    }
+    if (run !== earlier.run) return
+    earlier.error = err instanceof Error ? err.message : "Couldn’t reach Pigeon. Try again."
   }
+  earlier.busy = false
+  repaint?.()
+  if (earlier.result.state === "running" && repaint) earlier.timer = window.setTimeout(() => void askEarlier({ action: "status" }), 3000)
 }
 
-function formatUsd(amount: number): string {
-  return new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(amount)
+function sortingPage(actions: Actions): HTMLElement[] {
+  const { rules } = sorting, { result } = earlier, n = (count: number) => count.toLocaleString("en-US"), messages = (count: number) => `${n(count)} ${count === 1 ? "message" : "messages"}`
+  const running = result.state === "running", lessons = rules?.lessons ?? []
+  const learned = lessons.length ? block("Learned from you", null, ...lessons.map((lesson) => el("div", { class: "set-text", dataset: { key: lesson.id } },
+    el("p", null, lesson.note ?? `Moved to ${lesson.to}`),
+    el("span", null, [lesson.subject ? `“${lesson.subject}”` : "No subject", lesson.waiting ? "Learning from this" : lesson.note === null ? "Only this message moved" : new Date(lesson.at).toLocaleDateString("en-US", { month: "short", day: "numeric" })].join(" · "))))) : null
+  return [
+    el("p", { class: "set-lead" }, "When a message is in the wrong place, drag it onto the right filter, or choose Change category in its menu. Pigeon rewrites these rules so similar mail goes there too."),
+    ...(rules ? [
+      learned,
+      block("What goes where", null, ...rules.categories.map((category) => el("div", { class: "set-text" }, el("p", null, category.name), el("span", null, category.text)))),
+      block("Rules", null, ...rules.rules.map((rule) => el("div", { class: "set-text" }, el("span", null, rule)))),
+      rules.undo || rules.changed ? el("div", { class: "set-actions" },
+        rules.undo ? el("button", { class: "pill", type: "button", disabled: sorting.busy, onClick: () => void loadRules(actions, "undo") }, "Undo last change") : null,
+        rules.changed ? el("button", { class: "pill", type: "button", disabled: sorting.busy, onClick: () => void loadRules(actions, "reset") }, "Start over") : null) : null,
+    ] : sorting.error ? [] : [el("p", { class: "list-wait" }, "Loading…")]),
+    sorting.error ? el("p", { class: "set-problem", role: "alert" }, icon("alert", 15), el("span", null, sorting.error), el("button", { class: "text-btn", type: "button", onClick: () => void loadRules(actions, "read") }, "Try again")) : null,
+    el("section", { class: "set-block" }, el("h3", { class: "set-title" }, "Sort earlier mail"), el("div", { class: "set-rows" },
+      running ? line(`${n(result.done)} of ${n(result.total)} sorted`, el("button", { class: "pill", type: "button", disabled: earlier.busy, onClick: () => void askEarlier({ action: "cancel", id: result.id }) }, "Stop sorting"), "Sorting continues while Pigeon is open on any device")
+        : el("div", { class: "set-row" }, el("label", { class: "set-label", for: "sort-since" }, "Mail since"),
+          el("input", { class: "set-input is-date", type: "date", id: "sort-since", max: daysAgo(0), value: earlier.since, disabled: earlier.busy, onChange: (ev: Event) => { earlier.since = (ev.currentTarget as HTMLInputElement).value; earlier.result = idle; repaint?.() } }),
+          result.state === "estimated" && result.total > 0
+            ? el("button", { class: "solid", type: "button", disabled: earlier.busy, onClick: () => void askEarlier({ action: "start", id: result.id }) }, `Sort ${messages(result.total)}`)
+            : el("button", { class: "pill", type: "button", disabled: earlier.busy || !earlier.since, onClick: () => void askEarlier({ action: "estimate", since: earlier.since }) }, earlier.busy ? "Counting…" : "Count messages"))),
+      el("p", { class: "set-note", role: "status" }, running ? "" : result.state === "estimated" ? (result.total ? `About ${new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 }).format(result.estimatedUSD)}.${result.unavailable ? ` ${result.unavailable} ${result.unavailable === 1 ? "account" : "accounts"} couldn’t be reached.` : ""}` : "Everything since then is already sorted.")
+        : result.state === "completed" ? `The last run sorted ${messages(result.done)}${result.failed ? `. ${n(result.failed)} couldn’t be sorted. Count again to retry them` : ""}.` : result.state === "cancelled" ? `Stopped after ${messages(result.done)}.` : "Counting mail that has no filter yet is free."),
+      earlier.error ? el("p", { class: "set-problem", role: "alert" }, icon("alert", 15), el("span", null, earlier.error)) : null),
+    el("p", { class: "set-note" }, "For each move, Pigeon sends the sender’s name and domain, the subject and the first lines to Sonnet through OpenRouter. Sorting sends the domain, a filtered subject and a short preview. Links, addresses and long numbers are removed, and nothing is kept there."),
+  ].filter((node): node is HTMLElement => node !== null)
 }
 
-function historyStatusContent(result: HistoryState): HTMLElement[] {
-  if (result.state === "idle") return []
-  const content: string[] = []
-  if (result.state === "estimated") {
-    content.push(`${result.total.toLocaleString()} ${result.primaryOnly ? "Primary" : "unsorted"} ${result.total === 1 ? "message" : "messages"} · ${formatUsd(result.estimatedUSD)} estimated`)
-    if (result.unavailable > 0) content.push(result.unavailable === 1
-      ? "Partial estimate. 1 inbox was skipped because its provider was unavailable."
-      : `Partial estimate. ${result.unavailable} inboxes were skipped because their providers were unavailable.`)
-  } else if (result.state === "running") {
-    content.push(`Processed ${result.done.toLocaleString()} of ${result.total.toLocaleString()} · ${result.failed.toLocaleString()} failed`)
-  } else {
-    const count = result.done.toLocaleString()
-    const progress = result.state === "completed"
-      ? `Processed ${count} ${result.done === 1 ? "message" : "messages"}`
-      : `Sorting stopped · ${count} of ${result.total.toLocaleString()} processed`
-    content.push(`${progress} · ${result.failed.toLocaleString()} failed`)
-  }
-  return content.map((line) => el("p", { class: "history-status-line" }, line))
-}
+// The dialog
 
-export function clearAccountForm(): void {
-  Object.assign(accountFormState, emptyForm)
-}
-
-function segmented<T extends string | number>(
-  options: Array<{ id: T; name: string }>,
-  current: T,
-  label: string,
-  onPick: (id: T) => void,
-): HTMLElement {
-  return el(
-    "div",
-    { class: "seg-well", role: "radiogroup", "aria-label": label },
-    ...options.map((opt) =>
-      el(
-        "button",
-        {
-          class: `seg-btn${opt.id === current ? " is-active" : ""}`,
-          type: "button",
-          role: "radio",
-          "aria-checked": opt.id === current ? "true" : "false",
-          onClick: () => onPick(opt.id),
-        },
-        opt.name,
-      ),
-    ),
-  )
-}
-
-function inboxSwitch(acct: AccountEntry, actions: Actions): HTMLElement {
-  const input = el("input", {
-    type: "checkbox",
-    role: "switch",
-    id: `in-inbox-${acct.info.id}`,
-    checked: acct.in_inbox !== false,
-    "aria-label": `Show ${acct.info.address} in Inbox`,
-    onChange: () => void actions.setInInbox(acct.info.id, input.checked),
-  })
-  return el("label", { class: "inbox-switch" }, "In Inbox", input)
+function page(state: AppState, actions: Actions): HTMLElement {
+  const open = state.settingsOpen || "general"
+  const content = open === "general" ? general(state, actions) : open === "accounts" ? accounts(state, actions) : open === "sorting" ? sortingPage(actions)
+    : [kept("tracked-page", [state.dir?.accounts.length], () => renderTracking(state))]
+  return el("div", { class: "set-page", dataset: { key: open } }, ...content)
 }
 
 export function renderSettings(state: AppState, actions: Actions): HTMLElement {
-  if (state.settingsOpen === "tracking") {
-    clearHistoryPolling()
-    return settingsSheet("Tracked mail", renderTracking(state, actions), actions)
+  const open = state.settingsOpen || "general"
+  if (!earlier.since) earlier.since = daysAgo(29)
+  const dialog = el("div", { class: "settings", role: "dialog", "aria-modal": "true", "aria-label": "Settings" },
+    el("nav", { class: "set-nav", "aria-label": "Settings" }, ...PAGES.map(({ id, name, symbol }) => el("button", {
+      class: `nav-row${id === open ? " is-active" : ""}`, type: "button", "aria-current": id === open ? "page" : undefined, onClick: () => actions.openSettings(id) }, icon(symbol, 17), el("span", { class: "nav-name" }, name)))),
+    el("div", { class: "set-body" }, el("h3", { class: "set-head" }, PAGES.find(({ id }) => id === open)!.name), page(state, actions)),
+    el("button", { class: "icon-btn set-close", type: "button", "aria-label": "Close Settings", dataset: { tip: "Close", keys: "Esc" }, onClick: () => actions.closeSettings() }, icon("close", 18)))
+  repaint = () => {
+    const now = document.querySelector<HTMLElement>(".set-page")
+    if (now && state.settingsOpen) patch(now, page(state, actions))
   }
-  historyUpdate = null
-  if (!historyMounted) {
-    historyMounted = true
-    void updateHistory({ action: "status" })
+  if (open === "sorting" && !sorting.rules && !sorting.busy) {
+    void loadRules(actions, "read")
+    void askEarlier({ action: "status" })
   }
-  const p = state.prefs
-
-  const accounts = state.dir?.accounts ?? []
-  const accountsSection = el("div", null)
-  const providers = [
-    ["gmail", "Google"],
-    ["icloud", "iCloud"],
-    ["yahoo", "Yahoo"],
-    ["fastmail", "Fastmail"],
-    ["aol", "AOL"],
-    ["zoho", "Zoho"],
-  ] as const
-  const provider = el(
-    "select",
-    { class: "account-form-control", id: "account-provider", name: "provider", required: true, "aria-label": "Email provider" },
-    el("option", { value: "" }, "Choose a provider"),
-    ...providers.map(([id, name]) => el("option", { value: id }, name)),
-  )
-  const address = el("input", {
-    class: "account-form-control",
-    id: "account-address",
-    name: "address",
-    type: "email",
-    autocomplete: "email",
-    inputmode: "email",
-    placeholder: "name@example.com",
-    required: true,
-    "aria-label": "Email address",
-  })
-  const password = el("input", {
-    class: "account-form-control",
-    id: "account-password",
-    name: "password",
-    type: "password",
-    autocomplete: "new-password",
-    required: true,
-    "aria-label": "App password",
-  })
-  const alias = el("input", {
-    class: "account-form-control",
-    id: "account-alias",
-    name: "alias",
-    type: "email",
-    autocomplete: "email",
-    inputmode: "email",
-    placeholder: "alias@icloud.com",
-    "aria-label": "iCloud custom address",
-  })
-  const aliasField = el("label", { class: "account-form-field", hidden: true }, el("span", null, "Custom address (optional)"), alias)
-  const error = el("p", { class: "account-form-error", role: "alert", hidden: true })
-  const submit = el("button", { class: "key-btn is-primary", type: "submit" }, "Add account")
-  const providerForAddress = (value: string): string | null => {
-    const domain = value.trim().toLowerCase().split("@").pop() ?? ""
-    if (["gmail.com", "googlemail.com"].includes(domain)) return "gmail"
-    if (["icloud.com", "me.com", "mac.com"].includes(domain)) return "icloud"
-    if (["yahoo.com", "ymail.com", "rocketmail.com"].includes(domain) || /^yahoo\.[a-z.]+$/.test(domain)) return "yahoo"
-    if (domain === "fastmail.com" || domain.endsWith(".fastmail.com")) return "fastmail"
-    if (["aol.com", "aim.com"].includes(domain)) return "aol"
-    if (domain === "zoho.com" || /^zoho\.[a-z.]+$/.test(domain)) return "zoho"
-    return null
-  }
-  const providerHelp: Record<string, { label: string; href: string }> = {
-    gmail: { label: "Create a Google app password", href: "https://myaccount.google.com/apppasswords" },
-    icloud: { label: "Create an Apple app-specific password", href: "https://account.apple.com/account/manage" },
-    yahoo: { label: "Create a Yahoo app password", href: "https://help.yahoo.com/kb/SLN15241.html" },
-    fastmail: { label: "Create a Fastmail app password", href: "https://www.fastmail.help/hc/en-us/articles/360058752854-App-passwords" },
-    aol: { label: "Create an AOL app password", href: "https://help.aol.com/articles/Create-and-manage-app-password" },
-    zoho: { label: "Create a Zoho app password", href: "https://help.zoho.com/portal/en/kb/accounts/manage-your-zoho-account/security/articles/app-passwords" },
-  }
-  const help = el("a", { class: "account-form-note", target: "_blank", rel: "noopener noreferrer", hidden: true })
-  const updateProviderHelp = () => {
-    const item = providerHelp[provider.value]
-    help.hidden = !item
-    help.textContent = item?.label ?? ""
-    if (item) help.href = item.href
-    else help.removeAttribute("href")
-  }
-  provider.value = accountFormState.provider
-  address.value = accountFormState.address
-  password.value = accountFormState.password
-  alias.value = accountFormState.alias
-  aliasField.hidden = provider.value !== "icloud"
-  updateProviderHelp()
-  provider.addEventListener("change", () => {
-    accountFormState.providerPicked = true
-    accountFormState.provider = provider.value
-    if (provider.value !== "icloud") {
-      accountFormState.alias = ""
-      alias.value = ""
-    }
-    aliasField.hidden = provider.value !== "icloud"
-    updateProviderHelp()
-  })
-  address.addEventListener("input", () => {
-    accountFormState.address = address.value
-    const known = providerForAddress(address.value)
-    if (known) {
-      provider.value = known
-      accountFormState.provider = known
-      accountFormState.providerPicked = false
-      if (known !== "icloud") {
-        accountFormState.alias = ""
-        alias.value = ""
-      }
-      aliasField.hidden = known !== "icloud"
-      updateProviderHelp()
-    } else if (!accountFormState.providerPicked) {
-      provider.value = ""
-      accountFormState.provider = ""
-      accountFormState.alias = ""
-      alias.value = ""
-      aliasField.hidden = true
-      updateProviderHelp()
-    }
-  })
-  password.addEventListener("input", () => { accountFormState.password = password.value })
-  alias.addEventListener("input", () => { accountFormState.alias = alias.value })
-  error.textContent = accountFormState.error
-  error.hidden = !accountFormState.error
-  submit.disabled = accountFormState.busy
-  submit.textContent = accountFormState.busy ? "Adding account…" : "Add account"
-  const accountForm = el(
-    "form",
-    {
-      class: "account-form",
-      id: "account-form",
-      onSubmit: async (ev: SubmitEvent) => {
-        ev.preventDefault()
-        if (accountFormState.busy || !accountForm.reportValidity()) return
-        accountFormState.provider = provider.value
-        accountFormState.address = address.value.trim()
-        accountFormState.password = password.value
-        accountFormState.alias = alias.value.trim()
-        accountFormState.busy = true
-        accountFormState.error = ""
-        submit.disabled = true
-        submit.textContent = "Adding account…"
-        error.hidden = true
-        try {
-          await actions.addAccount(provider.value as "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho", address.value.trim(), password.value, provider.value === "icloud" ? alias.value.trim() || undefined : undefined)
-          clearAccountForm()
-          actions.closeSettings()
-        } catch (err) {
-          if (!(err instanceof Error && err.name === "AuthError")) {
-            accountFormState.error = err instanceof Error ? err.message : "Pigeon couldn’t add this account. Check the details and try again."
-            error.textContent = accountFormState.error
-            error.hidden = false
-          }
-        } finally {
-          accountFormState.busy = false
-          submit.disabled = false
-          submit.textContent = "Add account"
-        }
-      },
-    },
-    el("label", { class: "account-form-field" }, el("span", null, "Provider"), provider),
-    el("label", { class: "account-form-field" }, el("span", null, "Email"), address),
-    el("label", { class: "account-form-field" }, el("span", null, "App password"), password),
-    aliasField,
-    el("p", { class: "account-form-note" }, "For Google Workspace, choose Google. Pigeon uses your passkey to encrypt your app password on Cloudflare."),
-    help,
-    error,
-    submit,
-  )
-  accountsSection.appendChild(el("div", { class: "settings-divider" }))
-  const resetEstimate = () => {
-    historyRevision++
-    historyForm.error = ""
-    historyForm.result = { ...emptyHistory }
-    historyUpdate?.()
-  }
-  const historyMode = el("select", {
-    class: "account-form-control",
-    id: "history-mode",
-    onChange: (event: Event) => {
-      historyForm.primaryOnly = (event.currentTarget as HTMLSelectElement).value === "primary"
-      resetEstimate()
-    },
-  }, el("option", { value: "unsorted" }, "Unsorted mail"), el("option", { value: "primary" }, "Recheck Primary"))
-  const historyNote = el("p", { class: "history-note" })
-  const historyDate = el("input", {
-    class: "account-form-control history-date",
-    id: "history-date",
-    type: "date",
-    name: "since",
-    max: dateDaysAgo(0),
-    value: historyForm.since,
-    "aria-label": "Sort mail from this date through today",
-    onInput: (event: Event) => {
-      historyForm.since = (event.currentTarget as HTMLInputElement).value
-      resetEstimate()
-    },
-  })
-  const historyStatus = el("div", { class: "history-status", role: "status", "aria-live": "polite" })
-  const historyError = el("p", { class: "account-form-error", role: "alert", hidden: !historyForm.error }, historyForm.error)
-  const estimateButton = el("button", {
-    class: "key-btn is-sm", type: "button",
-    onClick: () => void updateHistory({ action: historyForm.primaryOnly ? "estimate-primary" : "estimate", since: historyForm.since }),
-  })
-  const startButton = el("button", {
-    class: "key-btn is-primary is-sm", type: "button",
-    onClick: () => void updateHistory({ action: historyForm.result.primaryOnly ? "start-primary" : "start", id: historyForm.result.id }),
-  })
-  const stopButton = el("button", {
-    class: "key-btn is-sm", type: "button",
-    onClick: () => void updateHistory({ action: "cancel", id: historyForm.result.id }),
-  }, "Stop sorting")
-  const updateHistoryView = () => {
-    historyMode.value = historyForm.primaryOnly ? "primary" : "unsorted"
-    historyNote.textContent = historyForm.primaryOnly
-      ? "Earlier versions put mail in Primary when sorting failed. This check can also include correctly sorted messages."
-      : "Count unsorted messages across all connected inboxes. The estimate is free."
-    if (historyDate.value !== historyForm.since) historyDate.value = historyForm.since
-    historyStatus.replaceChildren(...historyStatusContent(historyForm.result))
-    historyError.textContent = historyForm.error
-    historyError.hidden = !historyForm.error
-    startButton.hidden = historyForm.result.state !== "estimated" || !historyForm.result.total
-    startButton.textContent = `${historyForm.primaryOnly ? "Recheck" : "Sort"} ${historyForm.result.total.toLocaleString()} ${historyForm.result.total === 1 ? "message" : "messages"}`
-    startButton.disabled = historyForm.busy || historyForm.result.total === 0
-    stopButton.hidden = historyForm.result.state !== "running"
-    estimateButton.hidden = historyForm.result.state === "running"
-    estimateButton.disabled = historyForm.busy || !historyForm.since || !historyDate.validity.valid
-    estimateButton.textContent = historyForm.busy ? "Working…" : "Estimate cost"
-    historyDate.disabled = historyForm.busy || historyForm.result.state === "running"
-    historyMode.disabled = historyDate.disabled
-    stopButton.disabled = historyForm.busy
-  }
-  historyUpdate = updateHistoryView
-  updateHistoryView()
-  accountsSection.appendChild(el("div", { class: "settings-section" }, "Sort earlier mail"))
-  accountsSection.appendChild(el("label", { class: "account-form-field history-field" }, el("span", null, "Messages"), historyMode))
-  accountsSection.appendChild(historyNote)
-  accountsSection.appendChild(el("label", { class: "account-form-field history-field" }, el("span", null, "From this date through today"), historyDate))
-  accountsSection.appendChild(el("p", { class: "history-note" }, "Sorting sends the sender’s domain, filtered subject and a short preview to OpenRouter with zero data retention. Cost depends on message length."))
-  accountsSection.appendChild(el("div", { class: "history-actions" }, estimateButton, startButton, stopButton))
-  accountsSection.appendChild(historyStatus)
-  accountsSection.appendChild(historyError)
-  accountsSection.appendChild(el("div", { class: "settings-divider" }))
-  accountsSection.appendChild(el("div", { class: "settings-section" }, "Add account"))
-  accountsSection.appendChild(accountForm)
-  if (state.info?.outlook === true) {
-    const outlook = el("button", {
-      class: "key-btn",
-      type: "button",
-      onClick: async (ev: MouseEvent) => {
-        const button = ev.currentTarget as HTMLButtonElement
-        button.disabled = true
-        button.textContent = "Connecting…"
-        try {
-          await actions.connectOutlook()
-        } finally {
-          button.disabled = false
-          button.textContent = "Connect Outlook"
-        }
-      },
-    }, "Connect Outlook")
-    accountsSection.appendChild(outlook)
-  }
-  if (accounts.length > 0) {
-    accountsSection.appendChild(el("div", { class: "settings-divider" }))
-    accountsSection.appendChild(el("div", { class: "settings-section" }, "Connected accounts"))
-    if (accounts.length > 1) {
-      accountsSection.appendChild(el("p", { class: "history-note" },
-        "Turn an account off to keep its mail out of Inbox. You’ll still find it in its own inbox and in search."))
-    }
-    for (const acct of accounts) {
-      const nonGoogle = !isAccountGoogle(acct.info.kind) && !isAccountPigeon(acct.info.kind)
-      const aliasesSupported = !isAccountPigeon(acct.info.kind)
-      const canChooseDefault = acct.identities.filter((i) => i.verified).length > 1 || (aliasesSupported && acct.sender_aliases.length > 0)
-      const aliasCount = aliasesSupported ? acct.sender_aliases.length : 0
-      accountsSection.appendChild(
-        el(
-          "div",
-          { class: "account-card" },
-          el(
-            "div",
-            { class: "account-info" },
-            el("div", { class: "account-name" }, acct.info.name || acct.info.address),
-            acct.info.name === acct.info.address
-              ? (acct.trouble ? el("div", { class: "account-addr" }, acct.trouble) : null)
-              : el(
-                  "div",
-                  { class: "account-addr" },
-                  acct.info.address + (acct.trouble ? ` · ${acct.trouble}` : ""),
-                ),
-          ),
-          el(
-            "div",
-            { class: "account-actions" },
-            accounts.length > 1 ? inboxSwitch(acct, actions) : null,
-            canChooseDefault
-              ? el(
-                  "button",
-                  {
-                    class: "key-btn is-sm",
-                    type: "button",
-                    onClick: () => {
-                      actions.closeSettings()
-                      actions.openPalette({ kind: "fromDefault", account: acct.info.id })
-                    },
-                  },
-                  "Default sender",
-                )
-              : null,
-            nonGoogle
-              ? el(
-                  "button",
-                  {
-                    class: "key-btn is-sm",
-                    type: "button",
-                    onClick: () => {
-                      actions.closeSettings()
-                      actions.openPalette({ kind: "aliases", account: acct.info.id })
-                    },
-                  },
-                  aliasCount > 0 ? `Sender aliases (${aliasCount})` : "Sender aliases",
-                )
-              : null,
-          ),
-        ),
-      )
-    }
-  }
-
-  const body = el(
-    "div",
-    { class: "settings-body" },
-    el("div", { class: "settings-section" }, "Appearance"),
-    el(
-      "div",
-      { class: "settings-row" },
-      el("div", { class: "settings-row-label" }, "Density"),
-      segmented(
-        DENSITIES.map((d) => ({ id: d.id, name: d.name })),
-        p.density,
-        "Density",
-        (d) => actions.setDensity(d),
-      ),
-    ),
-    el(
-      "div",
-      { class: "settings-row" },
-      el("div", { class: "settings-row-label" }, "Text size"),
-      segmented(
-        TEXT_SIZES.map((s) => ({ id: s, name: `${s}%` })),
-        p.textSize,
-        "Text size",
-        (s) => actions.setTextSize(s),
-      ),
-    ),
-    !isDefaultPrefs(p)
-      ? el(
-          "div",
-          { class: "settings-reset" },
-          el(
-            "button",
-            { class: "key-btn is-sm", type: "button", onClick: () => actions.resetPrefs() },
-            "Reset appearance",
-          ),
-        )
-      : null,
-    el("div", { class: "settings-divider" }),
-    el("div", { class: "settings-section" }, "View"),
-    el(
-      "div",
-      { class: "settings-row" },
-      el("div", { class: "settings-row-label" }, "Layout"),
-      segmented(
-        UI_SKINS.map((s) => ({ id: s.id, name: s.name })),
-        p.layout,
-        "Layout",
-        (layout) => actions.setLayout(layout),
-      ),
-    ),
-    el("div", { class: "settings-divider" }),
-    el(
-      "div",
-      { class: "settings-row" },
-      el("div", { class: "settings-row-label" }, "Image tracking"),
-      el("button", { class: "key-btn is-sm", type: "button", onClick: () => actions.openSettings("tracking") }, "Tracked mail"),
-    ),
-    accountsSection,
-    el("div", { class: "settings-divider" }),
-    el(
-      "div",
-      { class: "settings-footer" },
-      el("span", { class: "settings-version" }, `Pigeon ${state.info?.version ?? "0.2.2"}`),
-      el(
-        "button",
-        {
-          class: "key-btn is-sm is-danger",
-          type: "button",
-          onClick: () => {
-            actions.closeSettings()
-            void actions.logout()
-          },
-        },
-        icon("logOut", 14),
-        el("span", null, "Sign out"),
-      ),
-    ),
-  )
-
-  return settingsSheet("Settings", body, actions)
-}
-
-function settingsSheet(title: string, body: HTMLElement, actions: Actions): HTMLElement {
-  const sheet = el(
-    "div",
-    { class: "settings-sheet", role: "dialog", "aria-modal": "true", "aria-label": title },
-    el(
-      "div",
-      { class: "settings-head" },
-      el("h2", { class: "settings-title" }, title),
-      el(
-        "button",
-        { type: "button", title: "Close", "aria-label": "Close", onClick: () => actions.closeSettings() },
-        keycaps(["Esc"]),
-      ),
-    ),
-    body,
-  )
-
-  const scrim = el(
-    "div",
-    {
-      class: "scrim is-center",
-      onMouseDown: (ev: MouseEvent) => {
-        if (ev.target === scrim) actions.closeSettings()
-      },
-    },
-    sheet,
-  )
-
-  return scrim
+  return el("div", { class: "scrim is-center", onMousedown: (ev: MouseEvent) => { if (ev.target === ev.currentTarget) actions.closeSettings() } }, dialog)
 }

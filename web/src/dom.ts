@@ -74,6 +74,24 @@ export function memo<T extends Element>(node: T, ...madeFrom: unknown[]): T {
   return node
 }
 
+const built = new Map<string, HTMLElement>()
+
+/** Builds an element once. While it is on the page and made from the same things, a refresh does not even build it to compare. */
+export function kept(key: string, madeFrom: unknown[], build: () => HTMLElement): HTMLElement {
+  const known = built.get(key), from = known && memos.get(known)
+  if (known?.isConnected && from?.length === madeFrom.length && madeFrom.every((value, i) => value === from[i])) {
+    const stub = document.createElement(known.localName)
+    stub.className = known.className
+    stub.dataset.key = key
+    return memo(stub, ...madeFrom)
+  }
+  for (const [name, node] of built) if (built.size > 40 && !node.isConnected) built.delete(name)
+  const node = build()
+  node.dataset.key = key
+  built.set(key, node)
+  return memo(node, ...madeFrom)
+}
+
 function isField(node: Node): node is HTMLInputElement | HTMLTextAreaElement {
   return node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement
 }

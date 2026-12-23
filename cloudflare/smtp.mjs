@@ -40,6 +40,31 @@ function base64Lines(text) {
   return encoded.match(/.{1,76}/gu)?.join("\r\n") || ""
 }
 
+// Parts of base64 as lines of 76 letters, whatever length they arrive in
+async function* wrapped(parts) {
+  let rest = ""
+  for await (const part of parts) {
+    const text = rest + part, whole = text.length - text.length % 76
+    if (whole) yield text.slice(0, whole).replace(/.{76}/gu, "$&\r\n")
+    rest = text.slice(whole)
+  }
+  if (rest) yield rest + "\r\n"
+}
+
+function fileHead({ name, mime }) {
+  if (!/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/u.test(mime) || typeof name !== "string" || /[\x00-\x1f\x7f"\\]/u.test(name)) throw new Error("Invalid message file")
+  const head = (type, disposition) => `Content-Type: ${mime}; name="${type}"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; ${disposition}\r\n\r\n`
+  if (/^[\x20-\x7e]*$/u.test(name)) return head(name, `filename="${name}"`)
+  // Programs read one or the other. A line may not be longer than 998 letters.
+  let exact = ""
+  for (const letter of name) {
+    const next = encodeURIComponent(letter).replace(/['()*]/gu, sign => "%" + sign.charCodeAt(0).toString(16).toUpperCase())
+    if (exact.length + next.length > 900) break
+    exact += next
+  }
+  return head(`=?UTF-8?B?${BufferlessBase64(encoder.encode(name))}?=`, "filename*=UTF-8''" + exact)
+}
+
 function cleanRecipients(draft) {
   const fields = draft?.fields
   if (!fields || !Array.isArray(fields.to) || !Array.isArray(fields.cc) || !Array.isArray(fields.bcc))
@@ -60,7 +85,8 @@ function cleanFrom(account, draft) {
   return from
 }
 
-function makeMessage(account, draft, groups, from) {
+// The message in pieces that end with a line, so a large one never has to fit into memory at once
+async function* makeMessage(account, draft, groups, from) {
   const fields = draft.fields
   if (typeof fields.body !== "string") throw new Error("Invalid message body")
   const headers = [
@@ -78,11 +104,22 @@ function makeMessage(account, draft, groups, from) {
   const part = (type, text) => "Content-Type: text/" + type + "; charset=UTF-8\r\n" +
     "Content-Transfer-Encoding: base64\r\n\r\n" + base64Lines(text.replace(/\r\n?|\n/g, "\r\n")) + "\r\n"
   const head = headers.join("\r\n") + "\r\n"
-  if (!draft.trackingURL) return head + part("plain", fields.body)
-  const boundary = "pigeon-" + crypto.randomUUID()
-  return head + 'Content-Type: multipart/alternative; boundary="' + boundary + '"\r\n\r\n' +
-    "--" + boundary + "\r\n" + part("plain", fields.body) +
-    "--" + boundary + "\r\n" + part("html", trackedBody(draft)) + "--" + boundary + "--\r\n"
+  const several = (type, make) => {
+    const boundary = "pigeon-" + crypto.randomUUID()
+    return make(`Content-Type: multipart/${type}; boundary="${boundary}"\r\n\r\n`, `--${boundary}\r\n`, `--${boundary}--\r\n`)
+  }
+  const text = !draft.trackingURL ? part("plain", fields.body) : several("alternative", (open, next, close) =>
+    open + next + part("plain", fields.body) + next + part("html", trackedBody(draft)) + close)
+  const files = draft.files ?? []
+  if (!files.length) return yield head + text
+  yield* several("mixed", async function* (open, next, close) {
+    yield head + open + next + text
+    for (const file of files) {
+      yield next + fileHead(file)
+      yield* wrapped(file.read())
+    }
+    yield close
+  })
 }
 
 function withTimeout(promise, ms) {
@@ -100,7 +137,7 @@ async function session(account, operation, connect, ms) {
     socket = await withTimeout(connect(account.smtpHost, account.smtpPort), ms)
     reader = socket.readable.getReader()
     writer = socket.writable.getWriter()
-    let pending = ""
+    let pending = "", patience = ms
     const readLine = async () => {
       while (true) {
         const end = pending.indexOf("\n")
@@ -109,7 +146,7 @@ async function session(account, operation, connect, ms) {
           pending = pending.slice(end + 1)
           return line
         }
-        const { value, done } = await withTimeout(reader.read(), ms)
+        const { value, done } = await withTimeout(reader.read(), patience)
         if (done) throw new Error("SMTP connection closed")
         pending += decoder.decode(value, { stream: true })
         if (pending.length > 65536) throw new Error("Invalid SMTP response")
@@ -164,14 +201,14 @@ async function session(account, operation, connect, ms) {
       error.smtpCode = auth.code
       throw error
     }
-    await operation({ write, expect })
+    await operation({ write, expect, allow: longer => { patience = Math.max(ms, longer) } })
     await write("QUIT\r\n").catch(() => {})
     return true
   } catch (error) {
     if (error?.uncertain) throw Object.assign(new Error("SMTP delivery unknown"), { uncertain: true })
     if (error?.message === "SMTP operation timed out") throw new Error("SMTP connection timed out")
     if (error?.message === "SMTP authentication failed") throw error
-    if (error?.message === "Invalid SMTP account" || /^Invalid message|^Message has no recipients|^Invalid subject|^Invalid parent id|^Invalid reference|^Invalid message body/u.test(error?.message || "")) throw error
+    if (error?.message === "Invalid SMTP account" || /^Invalid message|^Message has no recipients|^Invalid subject|^Invalid parent id|^Invalid reference|^Invalid message (?:body|file)/u.test(error?.message || "")) throw error
     throw new Error("SMTP connection or request failed")
   } finally {
     try { socket?.close?.() } catch {}
@@ -195,8 +232,9 @@ export async function verifySmtp(account, options = {}) {
 export async function sendSmtp(account, draft, options = {}) {
   const from = cleanFrom(account, draft)
   const { groups, recipients } = cleanRecipients(draft)
-  const message = makeMessage(account, draft, groups, from)
-  return session(account, async ({ write, expect }) => {
+  // What is wrong with the message itself comes out before anything is sent.
+  const message = makeMessage(account, draft, groups, from), first = await message.next()
+  return session(account, async ({ write, expect, allow }) => {
     await write(`MAIL FROM:<${from}>\r\n`)
     await expect([250])
     for (const recipient of recipients) {
@@ -205,11 +243,24 @@ export async function sendSmtp(account, draft, options = {}) {
     }
     await write("DATA\r\n")
     await expect([354])
+    let ended = false
     try {
-      await write(message.replace(/^\./gmu, "..") + ".\r\n")
+      let waiting = first.value.replace(/^\./gmu, "..")
+      for await (const piece of message) {
+        if (waiting.length > 262144) {
+          await write(waiting)
+          waiting = ""
+        }
+        waiting += piece.replace(/^\./gmu, "..")
+      }
+      // Providers look at files before they answer.
+      if (draft.files?.length) allow(90000)
+      ended = true
+      await write(waiting + ".\r\n")
       await expect([250])
     } catch (error) {
-      if (!error.smtpCode) error.uncertain = true
+      // Without the last line, no provider delivers anything.
+      if (ended && !error.smtpCode) error.uncertain = true
       throw error
     }
   }, options.connect || defaultConnect, options.timeoutMs || timeoutMs)

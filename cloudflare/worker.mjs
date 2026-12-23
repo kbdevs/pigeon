@@ -13,8 +13,8 @@ const iconPath = /^\/api\/sender-icon\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{
 
 // Browsers cap persistent cookies at 400 days. Renew on launch and inbox refresh.
 const cookieAge = 400 * 24 * 60 * 60
-const reads = new Set(["Directory", "View", "SearchMail", "DraftRows", "ReaderWithBodies", "RichBody", "GetDraft", "Attachment", "WriteDraft", "SortingRules"])
-const writes = new Set(["CheckNow", "SubmitMail", "ShowInInbox", "BeginDraft", "SaveDraft", "SendDraft", "DiscardDraft", "LearnSorting"])
+const reads = new Set(["Directory", "View", "SearchMail", "DraftRows", "ReaderWithBodies", "RichBody", "GetDraft", "Attachment", "WriteDraft", "SortingRules", "UploadPart"])
+const writes = new Set(["CheckNow", "SubmitMail", "ShowInInbox", "BeginDraft", "SaveDraft", "AttachFile", "SendDraft", "DiscardDraft", "LearnSorting"])
 
 function cookie(token, age = cookieAge) {
   return { ...noStore, "set-cookie": `crypt_session=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age}` }
@@ -138,6 +138,8 @@ export class Inbox extends DurableObject {
     }
     const vault = await mailKey(proof)
     const mail = new MailStore(this.ctx.storage, vault, this.busy, this.env, this.index)
+    // For the date above a quote, when the app does not say where it is.
+    mail.zone = request.cf?.timezone
     const run = () => runHistory(mail, () => this.valid(id), () => this.refresh())
     if (path === "/api/category-history") {
       try {
@@ -146,7 +148,7 @@ export class Inbox extends DurableObject {
     }
     const icon = path.match(iconPath)
     if (icon) {
-      const result = await iconResponse(await mail.get("message", icon[1]))
+      const result = await iconResponse(await mail.get("message", icon[1]), request.headers.get("Accept") || "")
       return this.valid(id) ? result : error(401, "Sign in required")
     }
     if (path === "/api/tracking") {

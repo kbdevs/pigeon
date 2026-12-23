@@ -33,9 +33,9 @@ test("an unsubscribe link counts too, but not in a reply, a forward or a note ab
   assert.equal(found(link, {}, [header("in-reply-to", "<1@college.edu>")]), false)
   assert.equal(found(link, {}, [header("precedence", "list")]), false)
   for (const content of [
-    `<p>Can you add an unsubscribe link to the newsletter? Thanks, Sam</p><a href="https://northstar.com">northstar.com</a>`,
-    `<p>See <a href="https://northstar.com/a">the draft</a>. How do people unsubscribe?</p>`,
-    { text: "Three people asked how to unsubscribe today.\n\nSam\n\nhttps://northstar.com" }, { text: "" }, {},
+    `<p>Can you add an unsubscribe link to the newsletter? Thanks, Sam</p><a href="https://northstar.example">northstar.example</a>`,
+    `<p>See <a href="https://northstar.example/a">the draft</a>. How do people unsubscribe?</p>`,
+    { text: "Three people asked how to unsubscribe today.\n\nSam\n\nhttps://northstar.example" }, { text: "" }, {},
   ]) assert.equal(found(content), false, JSON.stringify(content))
 })
 

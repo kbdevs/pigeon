@@ -1,35 +1,5 @@
 import { el } from "../dom"
 
-export function validSenderIconPath(path: string | null | undefined): path is string {
-  return typeof path === "string" && (
-    /^\/sender-icons\/[a-z0-9-]{1,64}\.png$/.test(path) ||
-    /^\/api\/sender-icon\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(path)
-  )
-}
-
-// Pictures that would not load, and when. The server looks for a missing one again after an hour too.
-const broken = new Map<string, number>()
-
-export function senderIcon(path?: string | null): HTMLElement {
-  const fallback = el("span", { class: "sender-silhouette" })
-  const wrap = el("span", { class: "sender-icon is-fallback", "aria-hidden": "true" }, fallback)
-  if (!validSenderIconPath(path) || Date.now() - (broken.get(path) ?? 0) < 3_600_000) return wrap
-  const image = el("img", {
-    class: "sender-image",
-    src: path,
-    alt: "",
-    onError: (ev: Event) => {
-      const picture = ev.currentTarget as HTMLElement
-      broken.set(path, Date.now())
-      picture.parentElement?.classList.add("is-fallback")
-      picture.remove()
-    },
-  })
-  wrap.classList.remove("is-fallback")
-  wrap.appendChild(image)
-  return wrap
-}
-
 const WEB_ADDRESS = /\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/gi
 
 function shortAddress(raw: string, destination = raw): string {

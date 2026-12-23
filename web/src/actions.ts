@@ -1,75 +1,72 @@
-import type { UiKind } from "./skins/types"
 import type {
-  ComposeState,
-  ConvKey,
-  DensityId,
-  DraftMode,
-  DraftRowData,
-  MessageAttachment,
-  PaletteMode,
-  TextSizeId,
-  ThreadRow,
+  AppState, Category, ConvKey, DensityId, DraftMode, DraftRowData, MessageAttachment, SettingsPage, SortingRules, TextSizeId, ThreadRow, UiKind,
 } from "./types"
 
+export type AccountProvider = "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho"
+
 export interface Actions {
-  // Auth
+  // Account
   login: () => Promise<void>
   enroll: () => Promise<void>
   logout: () => Promise<void>
-  addAccount: (provider: "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho", address: string, password: string, alias?: string) => Promise<void>
+  addAccount: (provider: AccountProvider, address: string, password: string, alias?: string) => Promise<void>
   connectOutlook: () => Promise<void>
   setInInbox: (account: string, shown: boolean) => Promise<void>
   openAddAccount: () => void
+  /** An account moved to another group. */
+  regroup: () => void
   // Navigation
   openScope: (scope: string, tab?: string | null) => void
-  selectTab: (tabId: string) => void
+  selectTab: (tab: string) => void
+  toggleUnreadOnly: () => void
   toggleFolders: () => void
   closeFolders: () => void
-  openSettings: (section?: "settings" | "tracking") => void
+  openSettings: (page?: SettingsPage) => void
   closeSettings: () => void
-  openPalette: (mode?: PaletteMode) => void
+  openPalette: () => void
   closePalette: () => void
-  setPaletteQuery: (q: string) => void
-  setPaletteIndex: (i: number) => void
-  // List & Search
+  setPaletteQuery: (query: string) => void
+  setPaletteIndex: (index: number, scroll?: boolean) => void
+  // List and search
   setCursor: (key: string | null) => void
   openThread: (thread: ThreadRow) => void
   openDraftRow: (row: DraftRowData) => void
-  loadMore: () => void
+  discardDraftRow: (row: DraftRowData) => void
+  hidesDraft: (id: string) => boolean
+  loadMore: (again?: boolean) => void
+  tryAgain: () => void
   runSearch: (query: string) => void
   exitSearch: () => void
   checkNow: () => void
-  // Mail mutations
-  archiveKey: (key: ConvKey, leaveReader?: boolean) => void
-  trashKey: (key: ConvKey, leaveReader?: boolean) => void
-  toggleStar: (key: ConvKey, currentlyStarred: boolean) => void
-  toggleRead: (key: ConvKey, currentlyUnread: boolean) => void
-  undoLast: () => void
+  select: (id: string, range?: boolean) => void
+  selectAll: () => void
+  clearSelection: () => void
+  selectedKeys: () => ConvKey[]
+  // Messages
+  archive: (keys: ConvKey[]) => void
+  trash: (keys: ConvKey[]) => void
+  file: (keys: ConvKey[], category: Category) => void
+  setRead: (keys: ConvKey[], read: boolean) => void
+  toggleStar: (key: ConvKey, starred: boolean) => void
   // Reader
   backFromReader: () => void
-  toggleMessage: (msgId: string) => void
-  toggleQuoted: (msgId: string) => void
-  showImages: (msgId: string) => void
-  loadEarlierMessages: () => void
-  copyOtp: (code: string) => void
-  downloadAttachment: (key: ConvKey, messageId: string, att: MessageAttachment) => void
-  // Compose
-  startDraft: (mode: DraftMode, account?: string, parentMsgId?: string) => void
-  updateComposeField: <K extends "toText" | "ccText" | "bccText" | "subject" | "body" | "trackOpens">(field: K, value: ComposeState[K]) => void
-  toggleComposeBcc: () => void
-  saveCompose: (quiet?: boolean) => Promise<boolean>
-  sendCompose: () => Promise<void>
-  discardCompose: () => Promise<void>
-  closeCompose: () => void
-  pickDraftFrom: (address: string) => void
-  // Identities & aliases
-  setDefaultFrom: (account: string, address: string | null) => Promise<void>
-  addSenderAlias: (account: string, pattern: string) => Promise<void>
-  removeSenderAlias: (account: string, pattern: string) => Promise<void>
-  openAliases: (account?: string) => void
+  openNeighbor: (step: number) => void
+  openAgain: () => void
+  toggleQuoted: (message: string) => void
+  toggleView: (message: string) => void
+  toggleDetails: (message: string) => void
+  showImages: (message: string) => void
+  copyCode: (code: string) => void
+  copyText: (text: string, notice: string) => void
+  downloadAttachment: (key: ConvKey, message: string, file: MessageAttachment) => void
+  // Writing
+  startDraft: (mode: DraftMode, options?: { row?: ThreadRow | null; ai?: boolean; to?: string; cc?: string; subject?: string; body?: string }) => void
   // Preferences
+  sortingRules: (action: "read" | "undo" | "reset") => Promise<SortingRules>
   setDensity: (density: DensityId) => void
   setTextSize: (size: TextSizeId) => void
   setLayout: (layout: UiKind) => void
-  resetPrefs: () => void
+  setImages: (on: boolean) => void
 }
+
+export type { AppState }

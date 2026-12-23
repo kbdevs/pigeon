@@ -1,0 +1,82 @@
+.reader-scroll { flex: 1; min-height: 0; padding: 30px 40px 56px; overflow: hidden auto; overscroll-behavior: contain; }
+.reader-col { width: 100%; max-width: 780px; margin: 0 auto; }
+
+.reader-subject { margin: 0 0 22px 56px; font-size: calc(22px * var(--scale)); font-weight: 600; letter-spacing: -0.015em; line-height: 1.28; overflow-wrap: anywhere; text-wrap: pretty; user-select: text; }
+
+.message + .message { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--line); }
+.message-head { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; column-gap: 16px; align-items: start; }
+.message-from { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding-top: 1px; overflow-wrap: anywhere; user-select: text; }
+.message-name { font-size: calc(15px * var(--scale)); font-weight: 600; }
+.message-address { color: var(--ink-3); font-size: calc(13px * var(--scale)); }
+.message-to { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; margin-left: -6px; padding: 1px 6px; border-radius: 6px; color: var(--ink-3); font-size: calc(13px * var(--scale)); }
+.message-to > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-to svg { transition: transform 0.16s var(--out); }
+.message-to[aria-expanded="true"] svg { transform: rotate(180deg); }
+.message-side { display: flex; align-items: center; gap: 2px; margin: -1px -8px 0 0; }
+.message-time { padding-right: 8px; color: var(--ink-3); font-size: calc(13px * var(--scale)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.message-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 12px 0 0 56px; padding: 14px 16px; border-radius: 12px; background: var(--hover); font-size: calc(13.5px * var(--scale)); }
+.message-details dt { padding-top: 2px; color: var(--ink-3); }
+.message-details dd { display: flex; flex-direction: column; align-items: flex-start; padding-top: 2px; }
+.person { display: inline-flex; flex-wrap: wrap; gap: 0 8px; border-radius: 6px; overflow-wrap: anywhere; }
+.person-address { color: var(--ink-3); }
+
+.message > .code { margin: 16px 0 0 56px; }
+.message > .files { margin: 16px 0 0 56px; }
+.message-body { margin: 18px 0 0 56px; }
+.message-body > .pill { margin-bottom: 12px; }
+.message-wait, .message-none, .message-note { color: var(--ink-3); }
+.message-wait { margin: 18px 0 0 56px; animation: late 0.2s ease 0.6s both; }
+.message-none + .pill { margin-top: 12px; }
+.message-note { margin-top: 16px; font-size: calc(13px * var(--scale)); }
+
+/* Words from a person sit on the page. */
+.letter { font-size: calc(15px * var(--scale)); line-height: 1.62; overflow-wrap: anywhere; user-select: text; }
+/* Hebrew and Arabic start on the right, also in the middle of an English email. */
+.letter :is(p, div, li, blockquote, h3, h4), .composer-text, .grows::after, .arriving { unicode-bidi: plaintext; }
+.letter p { margin: 0 0 0.9em; }
+.letter p:last-child, .letter > :last-child { margin-bottom: 0; }
+.letter h3 { margin: 1.1em 0 0.4em; font-size: 1.12em; font-weight: 600; }
+.letter h4 { margin: 1em 0 0.3em; font-weight: 600; }
+.letter :is(ul, ol) { margin: 0.4em 0 0.9em; padding-left: 1.5em; }
+.letter blockquote { margin: 0.6em 0 0.9em; padding-left: 14px; border-left: 2px solid var(--control); color: var(--ink-2); }
+.letter pre { padding: 12px 14px; overflow-x: auto; border-radius: 10px; background: var(--hover); font: 0.88em / 1.55 var(--mono); white-space: pre-wrap; }
+.letter code { font-family: var(--mono); font-size: 0.9em; }
+.letter hr { height: 1px; margin: 1.2em 0; border: 0; background: var(--line); }
+.letter.is-quote { color: var(--ink-2); font-size: calc(14px * var(--scale)); }
+.message-body .letter.is-quote { margin-top: 12px; padding-left: 14px; border-left: 2px solid var(--control); }
+
+/* A designed email keeps its own sheet of paper. */
+.msg-html-frame { display: block; width: 100%; min-height: 1px; border: 0; border-radius: 14px; background: #fff; color-scheme: light; }
+
+/* Three dots stand for everything that was said before. */
+.fold { display: grid; place-items: center; width: 40px; height: 22px; margin: 14px 0 0; border-radius: 999px; background: var(--control); color: var(--ink-2); transition: background-color 0.12s ease; }
+@media (hover: hover) {
+  .fold:hover { background: var(--control-up); color: var(--ink); }
+  .message-to:hover:not(:disabled) { background: var(--hover); color: var(--ink-2); }
+  .person:hover { text-decoration: underline; text-underline-offset: 3px; }
+}
+
+.answers { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 0 56px; }
+.answers .pill { background: none; box-shadow: inset 0 0 0 1px var(--edge); }
+.answers .pill svg { color: var(--ink-2); }
+.answers .keycap { margin-left: 2px; }
+@media (hover: hover) { .answers .pill:hover { background: var(--hover); } }
+
+.message > .composer { margin: 24px 0 0 56px; }
+
+@container pane (max-width: 700px) {
+  .reader-scroll { padding: 20px 20px 40px; }
+  .reader-subject { margin-left: 0; font-size: calc(20px * var(--scale)); }
+  .message-body, .answers, .message-wait, .message-details { margin-left: 0; }
+  .message > :is(.code, .files, .composer) { margin-left: 0; }
+}
+
+@media (max-width: 680px) {
+  .message-side .icon-btn { display: none; }
+  .message-side .icon-btn:last-child { display: inline-flex; }
+  .reader-scroll { padding: 18px 16px calc(40px + env(safe-area-inset-bottom)); }
+  .letter { font-size: calc(16px * var(--scale)); }
+  .bar-place { display: none; }
+  .answers .pill { height: 44px; padding: 0 16px; }
+}

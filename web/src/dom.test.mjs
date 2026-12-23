@@ -3,7 +3,7 @@ import { afterAll, expect, test } from "bun:test"
 
 if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register({ url: "https://pigeon.example/" })
 afterAll(() => GlobalRegistrator.unregister())
-const { el, memo, patch } = await import("./dom.ts")
+const { el, kept, memo, patch } = await import("./dom.ts")
 
 const page = (node) => {
   document.body.replaceChildren(el("main"))
@@ -101,4 +101,18 @@ test("whatever the page was, it ends up as the new one", () => {
     expect(patch(old, next).outerHTML).toBe(wanted)
     expect(document.body.childNodes.length).toBe(1)
   }
+}, 30_000)
+
+test("what is expensive to build is built once", () => {
+  let built = 0
+  const message = (html, title) => el("article", null, el("h1", null, title), kept("m1:paper", [html], () => { built++; return el("section", { class: "paper" }, html) }))
+  const old = page(message("Hi", "One")), paper = old.lastChild
+  patch(old, message("Hi", "Two"))
+  expect([built, old.lastChild === paper, old.textContent]).toEqual([1, true, "TwoHi"])
+  patch(old, message("Bye", "Two"))
+  expect([built, old.textContent]).toEqual([2, "TwoBye"])
+  // Another page needs one of its own again.
+  page(el("p", null, "Elsewhere"))
+  page(message("Bye", "Two"))
+  expect(built).toBe(3)
 })

@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto"
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { build } from "esbuild"
 import { encodeCBOR } from "@levischuck/tiny-cbor"
@@ -142,7 +142,9 @@ const mailPlugin = {
         let rejectedRetry = false
         export async function sendSmtp(account, draft) {
           globalThis.__testSmtpSends ||= []
-          globalThis.__testSmtpSends.push({ account: account.address, fields: draft.fields, trackingURL: draft.trackingURL || null })
+          const files = []
+          for (const { read, ...file } of draft.files) { let data = ""; for await (const part of read()) data += part; files.push({ ...file, data }) }
+          globalThis.__testSmtpSends.push({ account: account.address, fields: draft.fields, trackingURL: draft.trackingURL || null, files })
           if (draft.fields.to.includes("lost-reply@example.invalid"))
             throw Object.assign(new Error("provider response lost"), { uncertain: true })
           if (draft.fields.to.includes("retry@example.invalid") && !rejectedRetry) {
@@ -752,6 +754,42 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const { Draft: reply } = await cmd(first, { BeginDraft: { account: firstRow.key.account, mode: "ReplyAll", parent: firstRow.key.id } })
   assert.deepEqual(reply.fields.to, ["replies@example.net"])
   assert.deepEqual(reply.fields.cc, [])
+  assert.match(reply.quote, /^On .*Dec 10, 2024.*, Apple <noreply@apple\.com> wrote:\n> This is the readable first test message\.$/)
+  const unquoted = await cmd(first, { SaveDraft: { id: reply.id, revision: reply.revision, from: null, fields: reply.fields, quote: false } })
+  assert.equal(unquoted.Draft.quote, "")
+  reply.revision = unquoted.Draft.revision
+
+  // Two files, one of them in two parts. They leave with the message, and nothing of them stays.
+  const { Draft: carrier } = await cmd(first, { BeginDraft: { account: firstRow.key.account, mode: "New", zone: "America/Los_Angeles" } })
+  const big = randomBytes(720 * 1024 + 11), bigID = randomUUID(), smallID = randomUUID(), partOf = (bytes, n) => bytes.subarray(n * 720 * 1024, (n + 1) * 720 * 1024).toString("base64")
+  const uploads = async () => (await (await dbInfo({})).json()).rows.filter(row => row.kind === "upload")
+  const bad = async command => assert.ok((await (await call("/api/command", first, { command })).json()).fault, JSON.stringify(command).slice(0, 90))
+  for (const n of [0, 1]) assert.equal(await cmd(first, { UploadPart: { draft: carrier.id, file: bigID, index: n, data: partOf(big, n) } }), "Stored")
+  await cmd(first, { UploadPart: { draft: carrier.id, file: smallID, index: 0, data: "aGVsbG8=" } })
+  assert.equal((await uploads()).length, 3)
+  assert.doesNotMatch(JSON.stringify(await uploads()), /aGVsbG8/)
+  for (const change of [{ file: "nope" }, { index: -1 }, { index: 99 }, { data: "not base64!" }, { data: "" }, { data: "A".repeat(983044) }, { draft: randomUUID() }])
+    await bad({ UploadPart: { draft: carrier.id, file: smallID, index: 0, data: "aGVsbG8=", ...change } })
+  const attach = (revision, more) => ({ AttachFile: { id: carrier.id, revision, file: bigID, name: "../big.bin", mime: "application/x-test", size: big.length, parts: 2, ...more } })
+  for (const change of [{ size: 1 }, { parts: 1 }, { file: randomUUID() }, { size: 11 * 1024 * 1024, parts: 16 }]) await bad(attach(carrier.revision, change))
+  let { Draft: loaded } = await cmd(first, attach(carrier.revision))
+  ;({ Draft: loaded } = await cmd(first, attach(loaded.revision, { file: smallID, name: "hello.txt", mime: "text/plain", size: 5, parts: 1 })))
+  assert.deepEqual(loaded.attachments.map(({ name, mime, size }) => ({ name, mime, size })), [{ name: "big.bin", mime: "application/x-test", size: big.length }, { name: "hello.txt", mime: "text/plain", size: 5 }])
+  // An app that knows nothing about files keeps them, and a new sender takes them along.
+  const elsewhere = accounts.find(a => a.info.id !== carrier.account)
+  ;({ Draft: loaded } = await cmd(first, { SaveDraft: { id: carrier.id, revision: loaded.revision, from: elsewhere.info.address, fields: { to: ["files@example.invalid"], cc: [], bcc: [], subject: "Files", body: "Here" } } }))
+  assert.deepEqual([loaded.account, loaded.attachments.length], [elsewhere.info.id, 2])
+  ;({ Draft: loaded } = await cmd(first, { SaveDraft: { id: carrier.id, revision: loaded.revision, from: null, fields: loaded.fields, files: [bigID] } }))
+  assert.deepEqual([loaded.attachments.length, (await uploads()).length], [1, 2])
+  assert.equal((await cmd(first, { SendDraft: { id: carrier.id, revision: loaded.revision } })).Submission.state, "sent")
+  const carried = (await (await dbInfo({})).json()).smtpSends.at(-1)
+  assert.equal(carried.files[0].data, big.toString("base64"))
+  assert.equal((await uploads()).length, 0)
+  const { Draft: dropped } = await cmd(first, { BeginDraft: { account: firstRow.key.account, mode: "New" } })
+  await cmd(first, { UploadPart: { draft: dropped.id, file: smallID, index: 0, data: "aGVsbG8=" } })
+  await cmd(first, { DiscardDraft: { id: dropped.id, revision: dropped.revision } })
+  assert.equal((await uploads()).length, 0)
+  await bad({ UploadPart: { draft: dropped.id, file: smallID, index: 0, data: "aGVsbG8=" } })
   const otherMailbox = accounts.find(a => a.info.id !== reply.account)
   const changedReply = await call("/api/command", first, { command: { SaveDraft: { id: reply.id,
     revision: reply.revision, from: otherMailbox.info.address, fields } } })

@@ -15,6 +15,17 @@ struct ServerEndpoint: Equatable {
         self.origin = "https://\(host.lowercased())"
     }
 
+    static let pigeon = try! ServerEndpoint(defaultOrigin)
+
+    #if DEBUG
+    /// Only a test copy may open a server on this computer.
+    init?(testing rawValue: String) {
+        guard let url = URL(string: rawValue), url.host == "127.0.0.1" else { return nil }
+        self.url = url
+        origin = rawValue
+    }
+    #endif
+
     func url(for path: String) -> URL {
         URL(string: path, relativeTo: url)?.absoluteURL ?? url
     }
@@ -74,7 +85,8 @@ final class MailClient {
         return info
     }
 
-    func exchange(code: String, verifier: String) async throws {
+    @discardableResult
+    func exchange(code: String, verifier: String) async throws -> String {
         guard code.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil,
               verifier.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil else {
             throw MailClientError.invalidResponse
@@ -93,6 +105,7 @@ final class MailClient {
         try keychain.save(sessionCookie, origin: endpoint.origin)
         clearSenderIconCache()
         cookie = sessionCookie
+        return sessionCookie
     }
 
     func authenticationOptions() async throws -> AuthenticationOptions {

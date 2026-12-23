@@ -314,6 +314,11 @@ export async function sendOutlook(accessToken, draft, fetcher = fetch) {
   const message = { subject: fields.subject, body,
     toRecipients: recipients(fields.to), ccRecipients: recipients(fields.cc), bccRecipients: recipients(fields.bcc) }
   if (!fields.to.length && !fields.cc.length && !fields.bcc.length) throw cleanError()
+  for (const file of draft.files ?? []) {
+    let contentBytes = ""
+    for await (const part of file.read()) contentBytes += part
+    ;(message.attachments ??= []).push({ "@odata.type": "#microsoft.graph.fileAttachment", name: file.name, contentType: file.mime, contentBytes })
+  }
   await request(fetcher, accessToken, "/me/sendMail", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ message, saveToSentItems: true }),

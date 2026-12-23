@@ -5,6 +5,9 @@ export type IconName =
   | "search"
   | "chevronLeft"
   | "chevronDown"
+  | "chevronUp"
+  | "chevronRight"
+  | "arrowLeft"
   | "check"
   | "trash"
   | "star"
@@ -34,6 +37,25 @@ export type IconName =
   | "close"
   | "menu"
   | "compose"
+  | "sparkles"
+  | "replyAll"
+  | "arrowUp"
+  | "undo"
+  | "eye"
+  | "more"
+  | "minus"
+  | "expand"
+  | "collapse"
+  | "popOut"
+  | "stop"
+  | "alert"
+  | "house"
+  | "briefcase"
+  | "cap"
+  | "sliders"
+  | "people"
+  | "text"
+  | "funnel"
 
 const PATHS: Record<IconName, Array<[string, Record<string, string>]>> = {
   settings: [
@@ -51,6 +73,9 @@ const PATHS: Record<IconName, Array<[string, Record<string, string>]>> = {
   ],
   chevronLeft: [["path", { d: "m15 18-6-6 6-6" }]],
   chevronDown: [["path", { d: "m6 9 6 6 6-6" }]],
+  chevronUp: [["path", { d: "m6 15 6-6 6 6" }]],
+  chevronRight: [["path", { d: "m9 6 6 6-6 6" }]],
+  arrowLeft: [["path", { d: "M20 12H5M11 6l-6 6 6 6" }]],
   check: [["path", { d: "m5 13 4 4L19 7" }]],
   trash: [
     ["path", { d: "M3 6h18" }],
@@ -166,6 +191,62 @@ const PATHS: Record<IconName, Array<[string, Record<string, string>]>> = {
     ["path", { d: "M4 20v-7a4 4 0 0 1 4-4h12" }],
   ],
   close: [["path", { d: "M18 6 6 18M6 6l12 12" }]],
+  sparkles: [
+    ["path", { d: "M10.2 5.2c.7 4 2.3 5.6 6.3 6.3-4 .7-5.6 2.3-6.3 6.3-.7-4-2.3-5.6-6.3-6.3 4-.7 5.6-2.3 6.3-6.3Z", fill: "currentColor" }],
+    ["path", { d: "M18 2.8c.3 1.8 1 2.5 2.8 2.8-1.8.3-2.5 1-2.8 2.8-.3-1.8-1-2.5-2.8-2.8 1.8-.3 2.5-1 2.8-2.8Z", fill: "currentColor", "stroke-width": "0.8" }],
+    ["path", { d: "M18.5 16.3c.25 1.5.85 2.1 2.3 2.3-1.45.25-2.05.85-2.3 2.3-.25-1.45-.85-2.05-2.3-2.3 1.45-.2 2.05-.8 2.3-2.3Z", fill: "currentColor", "stroke-width": "0.8" }],
+  ],
+  replyAll: [
+    ["path", { d: "m7.5 14-5-5 5-5" }],
+    ["path", { d: "m12.5 14-5-5 5-5" }],
+    ["path", { d: "M21.5 20v-7a4 4 0 0 0-4-4h-10" }],
+  ],
+  arrowUp: [["path", { d: "M12 19V5M6 11l6-6 6 6" }]],
+  undo: [
+    ["path", { d: "M8.5 14 4 9.5 8.5 5" }],
+    ["path", { d: "M4 9.5h10a5.5 5.5 0 0 1 0 11h-4" }],
+  ],
+  eye: [
+    ["path", { d: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" }],
+    ["circle", { cx: "12", cy: "12", r: "2.8" }],
+  ],
+  more: [
+    ["circle", { cx: "5.5", cy: "12", r: "1.3", fill: "currentColor", stroke: "none" }],
+    ["circle", { cx: "12", cy: "12", r: "1.3", fill: "currentColor", stroke: "none" }],
+    ["circle", { cx: "18.5", cy: "12", r: "1.3", fill: "currentColor", stroke: "none" }],
+  ],
+  minus: [["path", { d: "M6 12h12" }]],
+  expand: [["path", { d: "M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7" }]],
+  collapse: [["path", { d: "M20 10h-6V4M14 10l6.5-6.5M4 14h6v6M10 14l-6.5 6.5" }]],
+  popOut: [
+    ["path", { d: "M14 4h6v6M20 4l-8.5 8.5" }],
+    ["path", { d: "M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" }],
+  ],
+  stop: [["rect", { x: "7", y: "7", width: "10", height: "10", rx: "2", fill: "currentColor" }]],
+  alert: [
+    ["circle", { cx: "12", cy: "12", r: "9" }],
+    ["path", { d: "M12 7.5v5M12 16h.01" }],
+  ],
+  house: [["path", { d: "M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19v-8.5ZM9.5 20.5v-6h5v6" }]],
+  briefcase: [
+    ["rect", { x: "3", y: "7.5", width: "18", height: "12", rx: "2" }],
+    ["path", { d: "M8.5 7.5V6a1.5 1.5 0 0 1 1.5-1.5h4A1.5 1.5 0 0 1 15.5 6v1.5M3 12.5h18" }],
+  ],
+  cap: [
+    ["path", { d: "M12 5 2 9.5 12 14l10-4.5L12 5Z" }],
+    ["path", { d: "M6 11.5V16c0 1.3 2.700 2.8 6 2.8s6-1.5 6-2.8v-4.5" }],
+  ],
+  sliders: [
+    ["path", { d: "M4 7h9M19 7h1M4 17h1M11 17h9" }],
+    ["circle", { cx: "16", cy: "7", r: "2.5" }],
+    ["circle", { cx: "8", cy: "17", r: "2.5" }],
+  ],
+  people: [
+    ["circle", { cx: "9", cy: "8.5", r: "3.5" }],
+    ["path", { d: "M2.5 19.5a6.5 6.5 0 0 1 13 0M16 5.3a3.5 3.5 0 0 1 0 6.400M18 14.3a6.5 6.5 0 0 1 3.5 5.200" }],
+  ],
+  funnel: [["path", { d: "M5 7h14M8 12h8M10.5 17h3" }]],
+  text: [["path", { d: "M4 6h16M4 12h16M4 18h10" }]],
   menu: [["path", { d: "M4 7h16M4 12h16M4 17h16" }]],
   compose: [
     ["path", { d: "M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6" }],

@@ -2,122 +2,59 @@ import type { Actions } from "../actions"
 import { el } from "../dom"
 import { fmtCount } from "../format"
 import { icon, type IconName } from "../icons"
-import type { AppState, DirectoryData, MailboxEntry } from "../types"
+import { GROUPS, groupOf, groupScope, setGroup, type Group } from "../people"
+import { groupsInUse, unreadIn } from "../state"
+import type { AccountEntry, AppState } from "../types"
+import { openMenu, type MenuEntry } from "./menu"
 
-// “All inboxes” is only true while none is left out.
-export function inboxName(dir: DirectoryData | null): string {
-  const accounts = dir?.accounts ?? []
-  return accounts.length > 1 && accounts.every((a) => a.in_inbox !== false) ? "All inboxes" : "Inbox"
+const GROUP_ICONS: Record<Group, IconName> = { Personal: "house", Work: "briefcase", School: "cap" }
+
+function row(label: Array<Node | string>, count: number, active: boolean, run: () => void, more: { symbol?: IconName; note?: string; key: string; menu?: () => MenuEntry[]; title?: string }): HTMLElement {
+  return el("button", {
+    class: `nav-row${active ? " is-active" : ""}${more.symbol ? "" : " is-account"}`, type: "button", "aria-current": active ? "page" : undefined, title: more.title, dataset: { key: more.key }, onClick: run,
+    onContextmenu: more.menu ? (ev: MouseEvent) => {
+      ev.preventDefault()
+      openMenu({ x: ev.clientX, y: ev.clientY }, more.title ?? "Mailbox", more.menu!())
+    } : undefined,
+  }, more.symbol ? icon(more.symbol, 17) : null, el("span", { class: "nav-name" }, ...label, more.note ? el("span", { class: "nav-note" }, more.note) : null),
+  count > 0 ? el("span", { class: "nav-count" }, fmtCount(count)) : null)
 }
 
-function roleIcon(role: string): IconName {
-  switch (role) {
-    case "inbox":
-      return "inbox"
-    case "flagged":
-      return "star"
-    case "drafts":
-      return "file"
-    case "sent":
-      return "send"
-    case "all":
-    case "archive":
-      return "archive"
-    case "junk":
-      return "spam"
-    case "trash":
-      return "trash"
-    default:
-      return "tag"
+/** Group, Inbox and trouble of one account. The same choices as in Settings. */
+export function accountMenu(account: AccountEntry, state: AppState, actions: Actions): MenuEntry[] {
+  const { id } = account.info, shown = account.in_inbox !== false
+  return ["Group", ...GROUPS.map((group) => ({ label: group, checked: groupOf(account) === group, run: () => { setGroup(id, group); actions.regroup() } })),
+    ...((state.dir?.accounts.length ?? 0) > 1 ? [null, { label: shown ? "Keep out of Inbox" : "Show in Inbox", icon: "inbox" as const, run: () => void actions.setInInbox(id, !shown) }] : []),
+    ...(account.trouble ? [{ label: "Check again", icon: "refresh" as const, run: () => actions.checkNow() }] : [])]
+}
+
+/** Every place mail can be. A group is an inbox of its own, and its accounts sit under it. */
+export function mailboxes(state: AppState, actions: Actions): HTMLElement {
+  const { dir, scope } = state, open = (to: string) => () => { actions.closeFolders(); actions.openScope(to) }
+  const nav = el("nav", { class: "nav", "aria-label": "Mailboxes" })
+  if (!dir) return nav
+  const starred = dir.starred.unread, drafts = state.draftRows.filter((draft) => !actions.hidesDraft(draft.id)).length
+  nav.append(
+    row(["Inbox"], dir.inbox.unread, scope === "@inboxes", open("@inboxes"), { symbol: "inbox", key: "@inboxes" }),
+    row(["Starred"], starred, scope === "@starred", open("@starred"), { symbol: "star", key: "@starred" }),
+    row(["Drafts"], drafts, scope === "@drafts", open("@drafts"), { symbol: "file", key: "@drafts" }),
+    row(["Tracked"], 0, state.settingsOpen === "tracked", () => { actions.closeFolders(); actions.openSettings("tracked") }, { symbol: "eye", key: "@tracked" }))
+  if (dir.accounts.length < 2) return nav
+  for (const { group, accounts } of groupsInUse(state)) {
+    nav.append(el("div", { class: "nav-group", dataset: { key: group } },
+      row([group], accounts.reduce((sum, a) => sum + unreadIn(state, a.info.id), 0), scope === groupScope(group), open(groupScope(group)), { symbol: GROUP_ICONS[group], key: groupScope(group) }),
+      ...accounts.map((account) => {
+        const { id, address } = account.info, [local, domain] = address.split("@"), inbox = dir.boxes.find((box) => box.account === id && box.role === "inbox")?.id ?? id
+        return row([el("bdi", { class: "nav-address", dir: "ltr" }, local, domain ? el("i", null, "@" + domain) : null)], unreadIn(state, id), scope === inbox, open(inbox), {
+          key: inbox, title: address, note: account.trouble ?? (account.in_inbox === false ? "Not in Inbox" : undefined), menu: () => accountMenu(account, state, actions),
+        })
+      })))
   }
+  return nav
 }
 
-function boxRow(
-  box: MailboxEntry,
-  label: string,
-  count: number,
-  active: boolean,
-  iconName: IconName,
-  actions: Actions,
-): HTMLElement {
-  return el(
-    "button",
-    {
-      class: `folders-row${active ? " is-active" : ""}`,
-      type: "button",
-      onClick: () => {
-        actions.closeFolders()
-        actions.openScope(box.id, null)
-      },
-    },
-    icon(iconName, 15),
-    el("span", { class: "folders-row-name" }, label),
-    count > 0 ? el("span", { class: "folders-row-count" }, fmtCount(count)) : null,
-  )
-}
-
-export function populateFolderNav(container: HTMLElement, state: AppState, actions: Actions): void {
-  const dir = state.dir
-  if (dir) {
-    const many = dir.accounts.length > 1
-    const unified = dir.unified.filter((b) => !b.hidden)
-    for (const b of unified) {
-      const label = b.role === "inbox" ? inboxName(dir) : b.name
-      const count =
-        b.role === "inbox"
-          ? b.count.unread
-          : b.role === "drafts"
-            ? Math.max(b.count.total, state.draftRows.length)
-            : 0
-      container.appendChild(boxRow(b, label, count, state.scope === b.id, roleIcon(b.role), actions))
-    }
-
-    // Per-account archive boxes if no unified archive exists
-    const archives = dir.boxes.filter((b) => b.role === "archive" && !b.hidden)
-    if (archives.length > 0 && !unified.some((u) => u.role === "archive")) {
-      for (const a of archives) {
-        const acct = dir.accounts.find((x) => x.info.id === a.account)
-        const label = many && acct ? `Archive · ${acct.info.name || acct.info.address}` : "Archive"
-        container.appendChild(boxRow(a, label, 0, state.scope === a.id, "archive", actions))
-      }
-    }
-
-    if (many) {
-      container.appendChild(el("div", { class: "folders-section" }, "Accounts"))
-      for (const acct of dir.accounts) {
-        const inbox = dir.boxes.find((b) => b.account === acct.info.id && b.role === "inbox")
-        if (!inbox) continue
-        const label = acct.info.name || acct.info.address
-        container.appendChild(boxRow(inbox, label, inbox.count.unread, state.scope === inbox.id, "inbox", actions))
-      }
-    }
-
-    const customs = dir.boxes.filter((b) => b.role === "custom" && !b.hidden)
-    if (customs.length > 0) {
-      const allFolders = dir.accounts.length > 0 && dir.accounts.every((a) => a.info.filing === "folders")
-      container.appendChild(el("div", { class: "folders-section" }, allFolders ? "Folders" : "Labels"))
-      for (const c of customs) {
-        const acct = dir.accounts.find((a) => a.info.id === c.account)
-        const ic: IconName = acct?.info.filing === "folders" ? "folder" : "tag"
-        container.appendChild(boxRow(c, c.name, c.count.unread, state.scope === c.id, ic, actions))
-      }
-    }
-  }
-}
-
+/** The same places as a menu, where the window has no room for them. */
 export function renderFolders(state: AppState, actions: Actions): HTMLElement {
-  const pop = el("nav", { class: "folders-pop", "aria-label": "Mailboxes" })
-  populateFolderNav(pop, state, actions)
-
-  const scrim = el(
-    "div",
-    {
-      class: "scrim is-clear",
-      onMouseDown: (ev: MouseEvent) => {
-        if (ev.target === scrim) actions.closeFolders()
-      },
-    },
-    pop,
-  )
-  return scrim
+  return el("div", { class: "scrim is-clear", onMousedown: (ev: MouseEvent) => { if (ev.target === ev.currentTarget) actions.closeFolders() } },
+    el("div", { class: "folders-pop" }, mailboxes(state, actions)))
 }

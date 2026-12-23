@@ -172,14 +172,33 @@ export async function stopTracking(id: string): Promise<void> {
   if (result?.ok !== true) throw new Error("Couldn’t stop tracking.")
 }
 
-export async function cmd<T = unknown>(command: unknown, key?: string): Promise<T> {
-  const payload: Record<string, unknown> = { command }
-  if (key) payload.key = key
+const CHANGES = new Set(["SubmitMail", "ShowInInbox", "BeginDraft", "SaveDraft", "AttachFile", "SendDraft", "DiscardDraft", "LearnSorting"])
+let changing = 0
+
+/** Waits until the server has answered every change, and the ones that follow from those answers. */
+export async function settled(): Promise<void> {
+  do await new Promise((done) => window.setTimeout(done, 40))
+  while (changing > 0)
+}
+
+/** `keepalive` lets a request finish after the page is gone. */
+export async function cmd<T = unknown>(command: unknown, options: { keepalive?: boolean; signal?: AbortSignal } = {}): Promise<T> {
+  const change = command !== null && typeof command === "object" && CHANGES.has(Object.keys(command)[0])
+  if (change) changing++
+  try {
+    return await ask<T>(command, options)
+  } finally {
+    if (change) changing--
+  }
+}
+
+async function ask<T>(command: unknown, options: { keepalive?: boolean; signal?: AbortSignal }): Promise<T> {
   const res = await fetch("/api/command", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ command }),
+    ...options,
   })
   if (res.status === 401) {
     onUnauthorized?.()

@@ -1,309 +1,219 @@
 import type { Actions } from "../actions"
-import { el, keycaps, memo } from "../dom"
-import { fmtAddress, fmtBytes, fmtMessageDate, spacedCode } from "../format"
-import { icon } from "../icons"
-import { renderHtmlFrame, renderPlainText, sanitizeHtml } from "../sanitize"
-import type { AppState, MailAddress, ReaderMessage } from "../types"
-import { compactMessageLinks, mailPreview, senderIcon } from "./mailDisplay"
+import { phone, type Composers } from "../compose"
+import { el, kept, keycaps } from "../dom"
+import { fmtBytes, fmtFullDate, fmtMessageDate, spacedCode } from "../format"
+import { icon, type IconName } from "../icons"
+import { isDesigned, splitReply, wordsOf } from "../letter"
+import { accountLabel } from "../people"
+import { parseEmail, renderHtmlFrame, renderPlainText, sanitizeHtml } from "../sanitize"
+import { threadCursorId } from "../state"
+import type { AppState, Category, DraftMode, MailAddress, MessageAttachment, ReaderMessage, ReaderMessageHeader } from "../types"
+import { avatar } from "./avatar"
+import { renderComposer } from "./composer"
+import { categoryEntries } from "./list"
+import { compactMessageLinks, mailPreview } from "./mailDisplay"
+import { openMenu, type MenuEntry } from "./menu"
 
-function recipients(label: string, addresses: MailAddress[]): HTMLElement | null {
-  const line = addresses?.map((address) => fmtAddress(address)).filter(Boolean).join(", ")
-  return line ? el("div", { class: "msg-rcpt-line" }, el("span", null, label), el("bdi", null, line)) : null
-}
+// What a message is made of. Reading a long newsletter takes a while, so it happens once.
+interface Reading { html: string | undefined; plain: string; designed: boolean; earlier: boolean; pictures: boolean }
+const readings = new Map<string, Reading>()
 
-function renderMessage(
-  msg: ReaderMessage,
-  isOnly: boolean,
-  isLast: boolean,
-  state: AppState,
-  actions: Actions,
-): HTMLElement {
-  const r = state.reader!
-  const h = msg.header
-  const isOpen = isOnly || r.expanded.has(h.id)
-  const clock = state.view?.clock ?? null
-  const fromAddr = h.from?.address?.trim() || ""
-  const fromName = h.from?.name?.trim() || (msg.from_me ? "Me" : fromAddr || msg.from_raw || "Unknown sender")
-  const avatar = senderIcon(h.sender_icon)
-  const toggle = () => actions.toggleMessage(h.id)
-  const dateStr = fmtMessageDate(h.date, clock)
-
-  if (!isOpen) {
-    return el(
-      "button",
-      {
-        class: "msg-collapsed",
-        type: "button",
-        dataset: { key: h.id },
-        "aria-expanded": "false",
-        onClick: toggle,
-      },
-      avatar,
-      el("span", { class: "msg-collapsed-from", dir: "auto" }, msg.from_me ? "Me" : fromName),
-      el("span", { class: "msg-collapsed-preview", dir: "auto" }, mailPreview(h.preview || "")),
-      el("span", { class: "msg-collapsed-date" }, dateStr),
-    )
-  }
-
-  const head = el(
-    "header",
-    {
-      class: "msg-open-head",
-      onClick: isOnly ? undefined : (event: MouseEvent) => {
-        // Keep addresses selectable, and let the explicit toggle handle its own click.
-        if ((event.target as Element).closest("button") || window.getSelection()?.isCollapsed === false) return
-        toggle()
-      },
-    },
-    avatar,
-    el(
-      "div",
-      { class: "msg-head-left" },
-      el(
-        "div",
-        { class: "msg-from-line" },
-        el("bdi", { class: "msg-from-name" }, fromName),
-        fromAddr && fromAddr.toLowerCase() !== fromName.toLowerCase()
-          ? el("bdi", { class: "msg-from-addr", dir: "ltr" }, fromAddr)
-          : null,
-      ),
-      recipients("To", h.to),
-      recipients("Cc", h.cc),
-    ),
-    el(
-      "div",
-      { class: "msg-head-right" },
-      h.starred ? icon("starFilled", 13) : null,
-      el("span", null, dateStr),
-    ),
-    isOnly ? null : el("button", {
-      class: "icon-btn msg-collapse",
-      type: "button",
-      title: "Collapse message",
-      "aria-label": `Collapse message from ${fromName}`,
-      "aria-expanded": "true",
-      onClick: toggle,
-    }, icon("chevronDown")),
-  )
-
-  const richHtml = r.bodies.get(h.id)
-  const loadingBody = r.loadingBodies.has(h.id)
-  const loadImages = r.imagesAllowed.has(h.id)
-  let canLoadImages = false
-  let blockedImages = 0
-  let trackersRemoved = 0
-  const bodyEl = el("div", { class: "msg-body" })
-
-  if (richHtml !== undefined && richHtml.trim().length > 0) {
-    const clean = sanitizeHtml(richHtml, loadImages)
-    canLoadImages = clean.remoteImages.size > 0 && !loadImages
-    blockedImages = clean.blockedImages
-    trackersRemoved = clean.trackersRemoved
-    if (clean.fragment.textContent?.trim() || clean.fragment.querySelector("img")) {
-      compactMessageLinks(clean.fragment)
-      bodyEl.appendChild(memo(renderHtmlFrame(clean, loadImages), richHtml, loadImages))
-    }
-  }
-
-  if (!bodyEl.hasChildNodes()) {
-    if (h.text?.trim()) {
-      bodyEl.appendChild(compactMessageLinks(renderPlainText(h.text)))
-    } else if (loadingBody) {
-      bodyEl.appendChild(el("p", { style: "color: var(--faint)" }, "Loading message…"))
-    } else if (h.preview) {
-      bodyEl.appendChild(compactMessageLinks(renderPlainText(h.preview)))
+function read(message: ReaderMessage, html: string | undefined, folds: boolean): Reading {
+  const { id } = message.header, plain = (message.text?.trim() || message.header.text?.trim() || message.header.preview || "").trim(), known = readings.get(id)
+  if (known && known.html === html && known.plain === plain) return known
+  let reading: Reading = { html, plain, designed: false, earlier: folds && !!splitReply(plain).earlier, pictures: false }
+  if (html?.trim()) {
+    const { body } = parseEmail(html)
+    if (isDesigned(body)) {
+      const clean = sanitizeHtml(html, true, folds)
+      if (clean.fragment.textContent?.trim() || clean.fragment.querySelector("img")) {
+        reading = { html, plain, designed: true, earlier: clean.hasEarlier, pictures: clean.remoteImages.size > 0 }
+      }
     } else {
-      bodyEl.appendChild(el("p", { style: "color: var(--faint)" }, "(Empty message)"))
+      const words = wordsOf(body, folds)
+      // Without any words in it, the plain text says more.
+      if (words.text.textContent?.trim()) reading = { html, plain, designed: false, earlier: !!words.earlier, pictures: false }
+      else reading.html = undefined
     }
   }
-
-  // Privacy / remote image / tracker notice
-  let privacyEl: HTMLElement | null = null
-  if (blockedImages > 0 || trackersRemoved > 0) {
-    const bits: string[] = []
-    if (blockedImages === 1) bits.push("1 remote picture blocked")
-    else if (blockedImages > 1) bits.push(`${blockedImages} remote pictures blocked`)
-    if (trackersRemoved === 1) bits.push("1 tracker removed")
-    else if (trackersRemoved > 1) bits.push(`${trackersRemoved} trackers removed`)
-
-    privacyEl = el(
-      "div",
-      { class: "privacy-bar" },
-      el("span", { class: "privacy-bar-text" }, icon("shield", 14), el("span", null, bits.join(" · "))),
-      canLoadImages && richHtml ? el("button", {
-        class: "key-btn", type: "button", title: "The sender may see that you opened this message.",
-        onClick: () => actions.showImages(h.id),
-      }, "Load images") : null,
-    )
-  }
-
-  // OTP sign-in code strip (on latest message)
-  let otpEl: HTMLElement | null = null
-  if (isLast) {
-    const code = msg.signin?.code
-    if (code) {
-      const copied = r.copiedCode === code
-      otpEl = el(
-        "div",
-        { class: "otp-bar" },
-        el(
-          "button",
-          {
-            class: "otp-btn",
-            type: "button",
-            onClick: () => actions.copyOtp(code),
-          },
-          icon(copied ? "check" : "copy", 14),
-          el("span", null, copied ? "Copied" : "Copy code"),
-          el("span", { class: "otp-code" }, spacedCode(code)),
-        ),
-      )
-    }
-  }
-
-  // Quoted text
-  let quoteEl: HTMLElement | null = null
-  if (h.quoted && h.quoted.trim().length > 0 && richHtml === undefined) {
-    const showing = r.showQuoted.has(h.id)
-    quoteEl = el(
-      "div",
-      null,
-      el(
-        "button",
-        {
-          class: "quote-toggle",
-          type: "button",
-          "aria-label": showing ? "Hide quoted text" : "Show quoted text",
-          "aria-expanded": showing ? "true" : "false",
-          onClick: () => actions.toggleQuoted(h.id),
-        },
-        showing ? "Hide quoted text" : "Show quoted text",
-      ),
-      showing ? el("div", { class: "msg-quoted" }, compactMessageLinks(renderPlainText(h.quoted))) : null,
-    )
-  }
-
-  // Attachments
-  const visibleAtts = (h.attachments || []).filter((a) => !a.inline)
-  let attsEl: HTMLElement | null = null
-  if (visibleAtts.length > 0) {
-    attsEl = el(
-      "div",
-      { class: "msg-attachments" },
-      ...visibleAtts.map((att) => {
-        const dlKey = `${h.id}\x1f${att.id}`
-        const busy = r.downloading.has(dlKey)
-        return el(
-          "button",
-          {
-            class: "att-chip",
-            type: "button",
-            disabled: !att.downloadable || busy,
-            title: att.name,
-            onClick: () => actions.downloadAttachment(r.key, h.id, att),
-          },
-          icon("paperclip", 13),
-          el("span", { class: "att-name" }, att.name || "Attachment"),
-          el("span", { class: "att-size" }, busy ? "Saving…" : fmtBytes(att.size)),
-          icon("download", 13),
-        )
-      }),
-    )
-  }
-
-  return el("article", { class: "msg-open", dataset: { key: h.id } }, head, privacyEl, otpEl, bodyEl, quoteEl, attsEl)
+  if (readings.size > 40) readings.clear()
+  readings.set(id, reading)
+  return reading
 }
 
-export function renderReader(state: AppState, actions: Actions): HTMLElement {
-  const r = state.reader!
-  const tray = el("main", {
-    class: "tray reader",
-    dataset: { key: `${r.key.account}\x1f${r.key.id}` },
+const letter = (words: Node, more = "") => el("div", { class: `letter ${more}`.trim() }, words)
+
+function bodyOf(message: ReaderMessage, state: AppState, actions: Actions): Array<HTMLElement | null> {
+  const r = state.reader!, { id } = message.header, subject = r.page?.title ?? ""
+  const folds = !/^fwd?:/i.test(subject.trim()), reading = read(message, r.bodies.get(id), folds)
+  const { html, plain, designed } = reading, other = r.otherView.has(id), showing = r.showQuoted.has(id)
+  const fold = reading.earlier ? el("button", {
+    class: "fold", type: "button", "aria-expanded": String(showing), "aria-label": showing ? "Hide earlier messages" : "Show earlier messages",
+    dataset: { tip: showing ? "Hide earlier messages" : "Show earlier messages" },
+    onClick: (ev: MouseEvent) => {
+      // The email stays where it is and opens up by itself.
+      const paper = (ev.currentTarget as HTMLElement).closest(".message")?.querySelector<HTMLIFrameElement>("iframe")?.contentDocument?.documentElement
+      paper?.toggleAttribute("data-earlier", !showing)
+      actions.toggleQuoted(id)
+    },
+  }, icon("more", 18)) : null
+
+  if (html && designed !== other) {
+    const images = state.prefs.images || r.imagesAllowed.has(id)
+    return [
+      reading.pictures && !images ? el("button", { class: "pill", type: "button", dataset: { tip: "The sender can see that you opened this message" }, onClick: () => actions.showImages(id) }, "Load images") : null,
+      kept(`${id}:paper`, [html, images, folds], () => renderHtmlFrame(sanitizeHtml(html, images, folds), images, showing)),
+      fold,
+    ]
+  }
+  if (html && !designed) {
+    const words = () => wordsOf(parseEmail(html).body, folds)
+    return [
+      kept(`${id}:words`, [html, folds], () => letter(compactMessageLinks(words().text))),
+      fold,
+      showing ? kept(`${id}:earlier`, [html, folds], () => letter(compactMessageLinks(words().earlier ?? document.createDocumentFragment()), "is-quote")) : null,
+    ]
+  }
+  if (!plain) return [el("p", { class: "message-none" }, "This message has no text.")]
+  const { text, earlier } = folds ? splitReply(plain) : { text: plain, earlier: "" }
+  return [
+    kept(`${id}:plain`, [plain, folds], () => letter(compactMessageLinks(renderPlainText(text)))),
+    earlier ? fold ?? null : null,
+    earlier && showing ? kept(`${id}:earlier`, [plain, folds], () => letter(compactMessageLinks(renderPlainText(earlier)), "is-quote")) : null,
+  ]
+}
+
+const own = (state: AppState) => new Set((state.dir?.accounts ?? []).flatMap((a) => [a.info.address, ...a.identities.map((identity) => identity.address)]).map((address) => address.toLowerCase()))
+
+/** Which account received it comes first. Everyone else is a name. */
+function recipientLine(header: ReaderMessageHeader | null, state: AppState): string {
+  const mine = own(state), people = [...(header?.to ?? []), ...(header?.cc ?? [])], isMine = (person: MailAddress) => mine.has(person.address.toLowerCase())
+  if (!people.length) {
+    const account = state.dir?.accounts.find((a) => a.info.id === state.reader?.key.account)
+    return account ? "to " + accountLabel(account.info.address) : ""
+  }
+  const names = [...people.filter(isMine), ...people.filter((person) => !isMine(person))]
+    .map((person) => isMine(person) ? accountLabel(person.address) : (person.name || person.address).split(" ")[0])
+  return "to " + names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "")
+}
+
+function details(header: ReaderMessageHeader, state: AppState, actions: Actions): HTMLElement {
+  const line = (label: string, people: MailAddress[]) => people.length ? [el("dt", null, label), el("dd", null, ...people.map((person) => el("button", {
+    class: "person", type: "button", "aria-haspopup": "menu",
+    onClick: (ev: MouseEvent) => openMenu(ev.currentTarget as HTMLElement, person.address, personMenu(person, actions)),
+  }, el("bdi", null, person.name || person.address), person.name ? el("bdi", { class: "person-address" }, person.address) : null)))] : []
+  return el("dl", { class: "message-details" }, ...line("From", header.from ? [header.from] : []), ...line("To", header.to ?? []), ...line("Cc", header.cc ?? []),
+    el("dt", null, "Date"), el("dd", null, fmtFullDate(header.date, state.view?.clock ?? null)))
+}
+
+function personMenu(person: MailAddress, actions: Actions): MenuEntry[] {
+  return [
+    { label: "Copy address", detail: person.address, icon: "copy", run: () => actions.copyText(person.address, "Address copied") },
+    { label: "New message", icon: "compose", run: () => actions.startDraft("New", { to: person.address }) },
+    { label: "Find mail from this address", icon: "search", run: () => actions.runSearch(person.address) },
+  ]
+}
+
+const FILE_ICONS: Array<[RegExp, IconName]> = [[/^image\//, "image"], [/zip|compressed|tar/, "archive"], [/^text\/calendar/, "bell"]]
+
+function fileCard(file: MessageAttachment, message: string, state: AppState, actions: Actions): HTMLElement {
+  const r = state.reader!, busy = r.downloading.has(`${message}\x1f${file.id}`)
+  return el("button", {
+    class: "file is-button", type: "button", disabled: busy, dataset: { key: file.id }, title: file.name,
+    onClick: () => actions.downloadAttachment(r.key, message, file),
+  }, icon(FILE_ICONS.find(([kind]) => kind.test(file.mime))?.[1] ?? "file", 16), el("span", { class: "file-name" }, file.name || "Attachment"),
+  el("span", { class: "file-size" }, busy ? "Saving…" : file.downloadable ? fmtBytes(file.size) : "Too large to open here"), file.downloadable ? icon("download", 15) : null)
+}
+
+/** Every way to answer, for the buttons, the menu and the keyboard. */
+export function answers(header: ReaderMessageHeader | null, state: AppState): Array<{ mode: DraftMode; label: string; symbol: IconName; key: string }> {
+  const people = new Set([...(header?.to ?? []), ...(header?.cc ?? [])].map((person) => person.address.toLowerCase()))
+  const mine = own(state), several = [...people].filter((address) => !mine.has(address)).length > 0
+  return [
+    { mode: "Reply", label: "Reply", symbol: "reply", key: "R" },
+    ...(several ? [{ mode: "ReplyAll" as const, label: "Reply all", symbol: "replyAll" as const, key: "A" }] : []),
+    { mode: "Forward", label: "Forward", symbol: "forward", key: "F" },
+  ]
+}
+
+function renderMessage(message: ReaderMessage | null, state: AppState, actions: Actions, compose: Composers): HTMLElement {
+  const r = state.reader!, header = message?.header ?? null, facts = r.row?.facts, id = header?.id ?? r.key.id
+  const address = header?.from?.address?.trim() || facts?.sender_address || "", name = header?.from?.name?.trim() || facts?.sender || address || "Unknown sender"
+  const open = r.details.has(id), starred = header?.starred ?? !!facts?.starred, account = state.dir?.accounts.find((a) => a.info.id === r.key.account)
+  const clock = state.view?.clock ?? null, date = header?.date ?? facts?.date ?? 0, code = message ? message.signin?.code : r.row?.signin?.code
+  const canDraft = account?.rights.can_draft !== false, files = (header?.attachments ?? []).filter((file) => !file.inline)
+  const composer = state.composers.find((c) => c.place === "reply" && c.parent?.id === r.key.id)
+  const ways = answers(header, state), start = (mode: DraftMode, ai = false) => actions.startDraft(mode, { ai })
+
+  const more = (ev: MouseEvent) => openMenu(ev.currentTarget as HTMLElement, "More", [
+    ...(canDraft ? [...ways.map((way) => ({ label: way.label, icon: way.symbol, keys: [way.key], run: () => start(way.mode) })),
+      { label: "Draft with AI", icon: "sparkles" as const, run: () => start("Reply", true) }, null] : []),
+    ...(header && r.bodies.has(id) ? [{ label: read(message!, r.bodies.get(id), true).designed === r.otherView.has(id) ? "Show original layout" : "Show plain text", icon: "text" as const, run: () => actions.toggleView(id) }] : []),
+    ...personMenu({ name, address }, actions),
+  ], "end")
+
+  return el("article", { class: "message", dataset: { key: id } },
+    el("header", { class: "message-head" },
+      avatar({ path: header?.sender_icon ?? facts?.sender_icon, address, name, size: 40 }),
+      el("div", { class: "message-who" },
+        el("div", { class: "message-from" }, el("bdi", { class: "message-name" }, name),
+          address && address.toLowerCase() !== name.toLowerCase() ? el("bdi", { class: "message-address", dir: "ltr" }, address) : null),
+        el("button", { class: "message-to", type: "button", "aria-expanded": String(open), "aria-label": "Show everyone on this message", disabled: !header, onClick: () => actions.toggleDetails(id) },
+          el("span", null, recipientLine(header, state)), icon("chevronDown", 12))),
+      el("div", { class: "message-side" },
+        el("time", { class: "message-time", title: fmtFullDate(date, clock) }, fmtMessageDate(date, clock)),
+        el("button", { class: `icon-btn${starred ? " is-lit" : ""}`, type: "button", "aria-label": starred ? "Remove star" : "Star", "aria-pressed": String(starred),
+          dataset: { tip: starred ? "Remove star" : "Star", keys: "S" }, onClick: () => actions.toggleStar(r.key, starred) }, icon(starred ? "starFilled" : "star", 17)),
+        canDraft ? el("button", { class: "icon-btn", type: "button", "aria-label": "Reply", dataset: { tip: "Reply", keys: "R" }, onClick: () => start("Reply") }, icon("reply", 17)) : null,
+        el("button", { class: "icon-btn", type: "button", "aria-label": "More", "aria-haspopup": "menu", dataset: { tip: "More" }, onClick: more }, icon("more", 18)))),
+    open && header ? details(header, state, actions) : null,
+    code ? el("button", { class: "code", type: "button", onClick: () => actions.copyCode(code) },
+      el("span", { class: "code-digits" }, spacedCode(code)), icon(r.copiedCode === code ? "check" : "copy", 15), el("span", null, r.copiedCode === code ? "Copied" : "Copy code")) : null,
+    files.length ? el("div", { class: "files" }, ...files.map((file) => fileCard(file, id, state, actions))) : null,
+    message ? el("div", { class: "message-body" }, ...bodyOf(message, state, actions),
+      header?.clipped ? el("p", { class: "message-note" }, "This message is longer than Pigeon can show. Open it with your mail provider to read the rest.") : null)
+      : r.error ? el("div", { class: "message-body" }, el("p", { class: "message-none" }, r.error), el("button", { class: "pill", type: "button", onClick: () => actions.openAgain() }, "Try again"))
+        : el("p", { class: "message-wait" }, "Loading…"),
+    composer ? renderComposer(composer, state, compose, header)
+      : message && canDraft ? el("div", { class: "answers", role: "group", "aria-label": "Answer" },
+        ...ways.map((way) => el("button", { class: "pill", type: "button", "aria-keyshortcuts": way.key, onClick: () => start(way.mode) }, icon(way.symbol, 16), way.label, phone() ? null : keycaps([way.key]))),
+        el("button", { class: "pill", type: "button", onClick: () => start("Reply", true) }, icon("sparkles", 16), "Draft with AI", phone() ? null : keycaps(["D"]))) : null)
+}
+
+/** What can happen to the open message, and the way to the next one. */
+export function readerTools(state: AppState, actions: Actions): HTMLElement[] {
+  const r = state.reader!, { key } = r, header = r.page?.messages.at(-1)?.header, at = r.order.findIndex((other) => threadCursorId(other) === threadCursorId(key))
+  const unread = header?.unread ?? false, total = state.searchQuery !== null ? state.searchTotal : state.view?.rows_total ?? r.order.length
+  const tool = (name: string, symbol: IconName, keys: string, run: (ev: MouseEvent) => void, more: Record<string, unknown> = {}) => el("button", {
+    class: "icon-btn", type: "button", "aria-label": name, dataset: { tip: name, keys }, onClick: run, ...more }, icon(symbol, 18))
+  return [
+    tool("Archive", "archive", "E", () => actions.archive([key])),
+    tool("Move to Trash", "trash", "#", () => actions.trash([key])),
+    tool(unread ? "Mark as read" : "Mark as unread", unread ? "mailOpen" : "mailUnread", "U", () => actions.setRead([key], unread)),
+    tool("Change category", "tag", "V", (ev) => openMenu(ev.currentTarget as HTMLElement, "Change category", categoryEntries(categoryOf(state), (to) => actions.file([key], to))), { "aria-haspopup": "menu" }),
+    el("span", { class: "bar-gap" }),
+    ...(at >= 0 && r.order.length > 1 ? [
+      el("span", { class: "bar-place" }, `${(at + 1).toLocaleString("en-US")} of ${Math.max(total, r.order.length).toLocaleString("en-US")}`),
+      tool("Newer", "chevronUp", "K", () => actions.openNeighbor(-1), { disabled: at === 0 }),
+      tool("Older", "chevronDown", "J", () => actions.openNeighbor(1), { disabled: at === r.order.length - 1 }),
+    ] : []),
+  ]
+}
+
+export function categoryOf(state: AppState): Category | null {
+  return (state.reader?.row?.facts.category as Category | null | undefined) ?? null
+}
+
+export function renderReader(state: AppState, actions: Actions, compose: Composers): HTMLElement {
+  const r = state.reader!, subject = r.page?.title || r.row?.facts.subject || (r.page ? "No subject" : "")
+  const messages = r.page?.messages ?? [null]
+  return el("main", {
+    class: "tray reader", dataset: { key: threadCursorId(r.key) },
     onKeydown: (ev: KeyboardEvent) => {
       // In a split view the list also handles Enter.
-      if (ev.key === "Enter" && (ev.target instanceof HTMLButtonElement || ev.target instanceof HTMLAnchorElement)) {
-        ev.stopPropagation()
-      }
+      if (ev.key === "Enter" && (ev.target instanceof HTMLButtonElement || ev.target instanceof HTMLAnchorElement)) ev.stopPropagation()
     },
-  })
-
-  if (r.loading && !r.page) {
-    tray.appendChild(el("div", { class: "empty-state" }, el("p", { class: "empty-sub" }, "Loading conversation…")))
-    return tray
-  }
-
-  if (r.error && !r.page) {
-    tray.appendChild(
-      el(
-        "div",
-        { class: "empty-state" },
-        el("p", { class: "empty-title" }, "Couldn't open conversation"),
-        el("p", { class: "empty-sub" }, r.error),
-        el("button", { class: "key-btn", type: "button", onClick: () => actions.backFromReader() }, "Back"),
-      ),
-    )
-    return tray
-  }
-
-  const page = r.page!
-  const acct = state.dir?.accounts.find((a) => a.info.id === page.key.account)
-  const subject = page.title || "(No subject)"
-  const messages = page.messages
-  const lastMsg = messages[messages.length - 1]
-  const isOnly = messages.length === 1
-  const address = acct?.info.address || lastMsg?.header.arrived_at || acct?.info.name
-  const metaParts = [
-    address,
-    page.total > 1 ? `${page.total} messages` : "",
-    acct && !acct.rights.can_send ? "Local drafts" : "",
-  ].filter(Boolean)
-
-  const col = el(
-    "div",
-    { class: "reader-col" },
-    el("h1", { class: "reader-subject", dir: "auto", title: subject }, mailPreview(subject)),
-    metaParts.length > 0 ? el("p", { class: "reader-meta" }, address ? icon("inbox", 14) : null,
-      el("span", null, metaParts.join(" · "))) : null,
-    page.earlier
-      ? el(
-          "div",
-          { class: "reader-earlier" },
-          el(
-            "button",
-            {
-              class: "key-btn is-sm",
-              type: "button",
-              disabled: r.loadingEarlier,
-              onClick: () => actions.loadEarlierMessages(),
-            },
-            r.loadingEarlier ? "Loading…" : "Show earlier messages",
-          ),
-        )
-      : null,
-    ...messages.map((m, i) => renderMessage(m, isOnly, i === messages.length - 1, state, actions)),
-  )
-  tray.appendChild(el("div", { class: "reader-scroll" }, col))
-  if (lastMsg && acct?.rights.can_draft !== false) {
-    const buttons = [
-      ["Reply", "Reply", "R"],
-      ["ReplyAll", "Reply all", "A"],
-      ["Forward", "Forward", "F"],
-    ] as const
-    tray.appendChild(el(
-      "div",
-      { class: "reader-actions", role: "group", "aria-label": "Message actions" },
-      ...buttons.map(([mode, label, shortcut]) => el(
-        "button",
-        {
-          class: mode === "Reply" ? "key-btn is-primary" : "key-btn",
-          type: "button",
-          "aria-keyshortcuts": shortcut,
-          onClick: () => actions.startDraft(mode, page.key.account, lastMsg.header.id),
-        },
-        label,
-        keycaps([shortcut]),
-      )),
-    ))
-  }
-  return tray
+  }, el("div", { class: "reader-scroll" }, el("div", { class: "reader-col" },
+    el("h1", { class: "reader-subject", dir: "auto" }, mailPreview(subject)),
+    ...messages.map((message) => renderMessage(message, state, actions, compose)))))
 }

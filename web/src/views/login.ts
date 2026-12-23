@@ -6,7 +6,7 @@ export function renderLogin(state: AppState, actions: Actions, mode: "login" | "
   const button = el(
     "button",
     {
-      class: "key-btn is-primary login-submit",
+      class: "solid login-submit",
       type: "button",
       disabled: state.loginBusy,
       onClick: retry ?? (() => void (mode === "enroll" ? actions.enroll() : actions.login())),
@@ -19,11 +19,11 @@ export function renderLogin(state: AppState, actions: Actions, mode: "login" | "
   const card = el(
     "main",
     { class: "login-card" },
-    el("img", { class: "login-icon", src: "/icon-192.png", alt: "", width: 60, height: 60 }),
+    el("img", { class: "login-icon", src: "/icon-192.png", alt: "", width: 84, height: 84 }),
     el("h1", { class: "login-title" }, "Pigeon"),
     el("p", { class: "login-sub", role: retry ? "alert" : undefined }, retry ? state.loginError : window.location.host),
     state.nativeCallback
-      ? el("a", { class: "key-btn is-primary login-submit", href: state.nativeCallback }, "Open Pigeon")
+      ? el("a", { class: "solid login-submit", href: state.nativeCallback }, "Open Pigeon")
       : button,
     !retry && state.loginError ? el("p", { class: "login-error", role: "alert" }, state.loginError) : null,
     state.loginNotice ? el("p", { class: "login-hint", role: "status" }, state.loginNotice) : null,

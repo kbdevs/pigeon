@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { mailPreview, validSenderIconPath } from "./mailDisplay.ts"
+import { validSenderIconPath } from "./avatar.ts"
+import { mailPreview } from "./mailDisplay.ts"
 import { emailFrameDocument, safeInlineStyle } from "../sanitize.ts"
 
 test("sender icon paths accept only local icon paths", () => {

@@ -1,4 +1,5 @@
-import type { UiKind } from "./skins/types"
+/** “mail” has mailboxes on the left, “classic” adds a reading pane, “zen” shows only the list. */
+export type UiKind = "zen" | "classic" | "mail"
 
 export interface ConvKey {
   account: string
@@ -18,6 +19,8 @@ export interface Identity {
   signature?: string
   signature_html?: string
 }
+
+export type Category = "Primary" | "Transactions" | "Updates" | "Promotions"
 
 export interface SenderAlias {
   pattern: string
@@ -186,6 +189,11 @@ export interface MailAddress {
   address: string
 }
 
+/** Someone to write to, with the logo of the company they write from. */
+export interface Person extends MailAddress {
+  icon?: string | null
+}
+
 export interface MessageAttachment {
   id: string
   name: string
@@ -213,6 +221,7 @@ export interface ReaderMessageHeader {
   from: MailAddress | null
   to: MailAddress[]
   cc: MailAddress[]
+  replyTo?: MailAddress[]
   preview: string
   quoted: string | null
   attachments: MessageAttachment[]
@@ -292,6 +301,13 @@ export interface TrackedMessage {
   opened: number | null
 }
 
+export interface DraftFile {
+  id: string
+  name?: string
+  mime?: string
+  size?: number
+}
+
 export interface DraftData {
   server: string
   other_version: string | null
@@ -305,7 +321,9 @@ export interface DraftData {
   thread: string | null
   parent_id: string | null
   refs: string[]
-  attachments: Array<{ id: string; name?: string; size?: number }>
+  attachments: DraftFile[]
+  /** Names of files that are too large to forward */
+  left_out?: string[]
 }
 
 export interface DraftRowData {
@@ -344,66 +362,103 @@ export interface Prefs {
   density: DensityId
   textSize: TextSizeId
   layout: UiKind
+  /** Load pictures from the web as soon as a message opens */
+  images: boolean
+  /** Inboxes show only unread mail, until someone turns it off */
+  unreadOnly: boolean
 }
 
-export type Screen = "loading" | "login" | "list" | "reader" | "compose"
+export type Screen = "loading" | "login" | "list" | "reader"
 
-export type PaletteMode =
-  | { kind: "closed" }
-  | { kind: "commands" }
-  | { kind: "fromDraft"; account: string }
-  | { kind: "fromDefault"; account: string }
-  | { kind: "aliases"; account: string }
-  | { kind: "aliasAccount" }
+export type SettingsPage = "general" | "accounts" | "sorting" | "tracked"
 
-export interface UndoEntry {
-  kind: "mail" | "send"
-  op: number
-  label: string
+export interface SortingRules {
+  categories: Array<{ name: string; text: string }>
+  rules: string[]
+  undo: boolean
+  changed: boolean
+  lessons: Array<{ id: string; at: number; from: string | null; to: string; subject: string; note: string | null; waiting: boolean }>
 }
 
 export interface ToastState {
   id: number
   text: string
   tone: "quiet" | "warn" | "bad"
-  actionLabel?: string
-  onAction?: () => void
+  action?: { label: string; run: () => void }
 }
 
+/** What the model wrote, or where it is with that. */
+export interface WriterState {
+  phase: "resting" | "asking" | "writing" | "arriving"
+  /** What the email should say. It survives a failure, Stop and Undo, so nobody types it twice. */
+  wish: string
+  problem: string
+  last: { wish: string; before: { body: string; subject: string }; after: string } | null
+}
+
+/** A file on its way to the draft */
+export interface Upload {
+  id: string
+  name: string
+  size: number
+  sent: number
+}
+
+export type RecipientField = "toText" | "ccText" | "bccText"
+
 export interface ComposeState {
-  draft: DraftData
+  /** Stays the same while the draft on the server comes and goes */
+  id: string
+  /** Null until something is worth saving */
+  draft: DraftData | null
+  account: string
+  mode: DraftMode
+  /** The message this answers or forwards */
+  parent: ConvKey | null
+  /** Right under that message, or in its own window */
+  place: "reply" | "window"
+  size: "normal" | "small" | "large"
+  from: string
   toText: string
   ccText: string
   bccText: string
-  bccOpen: boolean
   subject: string
   body: string
   trackOpens: boolean
-  from: string
-  choseFrom: boolean
+  copies: boolean
+  editSubject: boolean
+  showQuote: boolean
+  /** Nobody has touched it since it was made, so closing it leaves nothing behind */
+  fresh: boolean
+  /** What someone changed before the server answered */
+  touched: Set<string>
   dirty: boolean
+  work: Promise<unknown>
   saving: Promise<boolean> | null
-  sending: boolean
-  status: string
+  timer: number
+  uploads: Upload[]
   error: string
-  returnTo: "list" | "reader"
+  writer: WriterState
+  suggest: { field: RecipientField; people: Person[]; index: number } | null
 }
 
 export interface ReaderState {
   key: ConvKey
-  index: number
-  total: number
+  /** What the list already knew, so the top of the page never waits for the body */
+  row: ThreadRow | null
+  /** The order in the list when it was opened, for the way to the next one */
+  order: ConvKey[]
   backLabel: string
   loading: boolean
-  loadingEarlier: boolean
   error: string
   page: ReaderPage | null
   bodies: Map<string, string>
-  loadingBodies: Set<string>
-  expanded: Set<string>
   copiedCode: string | null
   showQuoted: Set<string>
   imagesAllowed: Set<string>
+  /** Shown as plain text, or with the colors of the sender, against the usual choice */
+  otherView: Set<string>
+  details: Set<string>
   downloading: Set<string>
 }
 
@@ -425,8 +480,11 @@ export interface AppState {
   nextCursor: string | null
   loadingList: boolean
   loadingMore: boolean
+  /** The last page did not come. The next try is up to the person. */
+  moreFailed: boolean
   listError: string
   cursorKey: string | null // `${account}\x1f${id}` or `draft:${id}`
+  selected: Set<string> // the same keys
   // Search state
   searchQuery: string | null
   searchHits: SearchHit[]
@@ -434,16 +492,16 @@ export interface AppState {
   searchNext: string | null
   // Sub-screens
   reader: ReaderState | null
-  compose: ComposeState | null
+  composers: ComposeState[]
   // Overlays
-  palette: PaletteMode
+  paletteOpen: boolean
   paletteQuery: string
   paletteIndex: number
+  foundMail: { query: string; hits: SearchHit[] }
   foldersOpen: boolean
-  settingsOpen: false | "settings" | "tracking"
+  settingsOpen: false | SettingsPage
   // Feedback
-  undoStack: UndoEntry[]
-  toast: ToastState | null
+  toasts: ToastState[]
   // Login
   loginError: string
   loginNotice: string

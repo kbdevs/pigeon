@@ -3,11 +3,13 @@
 ## Sign in and add an account
 
 1. Open [Pigeon](https://pigeon.karstenpalmer.com) or the Apple app. Select **Sign in with passkey**. Use the same synced passkey on all devices.
-2. Select **Add account** in the empty inbox. For another account, choose **Settings → Add account**. On iPhone or Mac, open Settings from the three-dot menu.
+2. Select **Add account** in the empty inbox. For another account, choose **Settings → Accounts → Add account**. On iPhone, open Settings from the three-dot menu. On the web and Mac, select the gear.
 3. Enter the mailbox address and select Google, iCloud, Yahoo, Fastmail, AOL or Zoho. For Google Workspace, choose Google.
 4. Use your provider’s link to create an app password. Enter it in Pigeon and select **Add** or **Add account**. Your provider must permit IMAP and SMTP access. For an iCloud custom address that shares an inbox, enter the address as an alias on the iCloud account.
 
 Sign in once per app or browser profile. Pigeon keeps you signed in across restarts. The iPhone and Mac apps save your session in Keychain. On the web, Pigeon renews a 400-day cookie when you open Pigeon or refresh your inbox. If your browser removes the cookie, sign in again.
+
+The Mac app opens your browser for the passkey. After an update of a Mac app without a developer certificate, sign in once more. macOS takes every such build for a different app and keeps the old session from it.
 
 Each signed-in device can read and send mail from all connected accounts. Use **Sign out** before you leave a shared device. Pigeon keeps the 32 most recent sign-ins. Signing out on one device leaves the others signed in.
 
@@ -15,27 +17,52 @@ Your passkey provider and browser must support the WebAuthn PRF extension. This 
 
 ## Keyboard controls
 
-| Action | Mac app | Web |
-| --- | --- | --- |
-| Find a command or mailbox | ⌘K | ⌘K or Ctrl+K |
-| Pick a command | ↑ or ↓, then Return | ↑ or ↓, then Return |
-| Close the menu | Esc | Esc |
-| Compose | ⌘N | C |
-| Add account | ⇧⌘A | ⇧⌘A or Ctrl+Shift+A |
-| Inbox, Starred, Drafts | ⌘1, ⌘2, ⌘3 | ⌘K, then the mailbox name |
-| Refresh | ⌘R | ⌘K, then Check mail |
+The website and the Mac app share these keys. On Windows and Linux, press Ctrl for ⌘. Letters are off while you type.
 
-On the web, use J and K to move, Return to open, R to reply, A to reply to all, F to forward, S to star, U to change read status and E to archive. Letter shortcuts are off while you type. Press ⌘Enter or Ctrl+Enter to send a draft.
+| Key | What it does |
+| --- | --- |
+| ⌘K or / | Search mail, run a command or open a mailbox |
+| C | New message |
+| J, K or ↑, ↓ | Move through the list. In an open message, J and K open the next and the previous one |
+| Return | Open |
+| R, A, F | Reply, reply all, forward |
+| D | Reply with an AI draft |
+| E, # | Archive, move to Trash |
+| S, U, X | Star, change read status, select |
+| V | Change category |
+| 1 to 4 | Primary, Transactions, Updates, Promotions |
+| Z or ⌘Z | Undo |
+| ⌘Enter | Send |
+| ⌘J | Draft with AI while you write |
+| ⇧⌘C, ⇧⌘B | Add Cc, add Bcc |
+| ⌘, | Settings |
+| Esc | Close what is open. A message you’re writing goes to Drafts |
+
+The Mac app also has menus with the usual keys, such as ⌘N for a new message, ⌘R to reply, ⌘F to search, ⌃⌘A to archive and ⌘1 to ⌘4 for Inbox, Starred, Drafts and Tracked.
+
+## Write a message
+
+On the web and Mac, a new message opens in a window beside your mail. You can minimize it, enlarge it or open several. A reply opens under the message, with the earlier text folded behind three dots. Select the arrow beside the recipients to reply to all, change the subject or move the reply to a window.
+
+Type a name or an address in **To**. Pigeon suggests people from your mail. Select a name to copy, edit or remove the address. The text is plain, and web addresses in it become links in most mail apps.
+
+Pigeon saves while you write. Closing a message keeps it in **Drafts**, and a draft of a reply also waits under its message. If you never typed anything, nothing is kept. When a draft changes on another device, the open one follows. If both changed, Pigeon keeps both.
+
+To attach files, select the paper clip, drop them on the message or paste them. One message holds up to 10 MB, or 3 MB from an Outlook account. Files are encrypted on the server while the draft exists. A forwarded message keeps its files and names any that are too large.
+
+You can undo sending, discarding, archiving, moving to Trash and changing a category for 5 seconds. If you close the tab, quit the Mac app or leave the iPhone app during that time, Pigeon finishes the action. When a message can’t go out, it opens again with the reason. The Mac app then stays open.
+
+To act on several messages, point at a sender’s icon and select the box, or press X. Shift-click selects everything in between. Right-click a message for all actions.
 
 ## What syncs
 
-On iPhone, select the inbox name to switch mailboxes. **Personal**, **Work** and **School** each open as one combined inbox. To move an account to another group, open **Settings → Accounts** on iPhone or **Settings → Groups and Inbox** on Mac. Each device saves its own groups. Select an address to open that inbox or select **Inbox** to see mail from all accounts. Scroll down to load older mail.
+**Personal**, **Work** and **School** each open as one combined inbox. On iPhone, select the inbox name to switch mailboxes. On the web and Mac, they are on the left. To move an account to another group, open **Settings → Accounts**. Each device saves its own groups. Select an address to open that inbox or select **Inbox** to see mail from all accounts. Scroll down to load older mail.
 
-To keep an account out of **Inbox**, turn it off in the same place, or under **Settings → Connected accounts** on the web. On iPhone, you can also hold the address in the mailbox list and select **Show in Inbox**. All your devices follow this choice. The account keeps its own inbox, and its mail still appears in its group, Starred and search.
+To keep an account out of **Inbox**, turn it off in the same place. You can also hold the address in the mailbox list on iPhone, or right-click it on the web and Mac. All your devices follow this choice. The account keeps its own inbox, and its mail still appears in its group, Starred and search.
 
-For a new message, select **From** to change the sending account. Pigeon keeps the same draft when you switch. Replies and forwarded messages use the original account. On Mac and web, discarding a draft removes it from all devices immediately. On iPhone, you can undo sending, discarding, archiving and moving to Trash for 5 seconds. If you leave the app during that time, Pigeon finishes the action.
+For a new message, select **From** to change the sending account. Pigeon keeps the same draft when you switch. Replies and forwarded messages use the original account.
 
-The Worker checks mail when a signed-in client requests the mailbox directory. The web client and the iPhone app keep a connection that tells them when mail changes. A browser tab closes it after a minute in the background and reconnects when you return. Other clients refresh about once a minute. Each check covers every account that was last checked more than 90 seconds ago, three at a time, and shows new mail as soon as its account answers. **Check mail** checks all accounts right away. No Mac service or private tunnel is required.
+The Worker checks mail when a signed-in client requests the mailbox directory. Every client keeps a connection that tells it when mail changes. A browser tab or a hidden Mac window closes it after a minute and reconnects when you return. Each check covers every account that was last checked more than 90 seconds ago, three at a time, and shows new mail as soon as its account answers. **Check mail** checks all accounts right away. No Mac service or private tunnel is required.
 
 A refresh changes only what is different. The list, search results, an open email and anything you’re typing stay in place while new mail comes in.
 
@@ -45,9 +72,9 @@ The first IMAP sync reads the newest 40 messages in each inbox. Later checks kee
 
 ## Draft with AI
 
-On iPhone, swipe right on the message while you write, or select the sparkles above the keyboard. Say in a few words what the email should say, such as “thank them for replying”, and press Return. Pigeon writes the whole email, and a subject if a new message has none. Read it, change what you like and send it.
+On iPhone, swipe right on the message while you write, or select the sparkles above the keyboard. On the web and Mac, press D on a message, press / in an empty one, or select **Draft with AI**. Say in a few words what the email should say, such as “thank them for replying”, and press Return. Pigeon writes the whole email, and a subject if a new message has none. Read it, change what you like and send it.
 
-Swipe again to change the text, for example “shorter”. The arrow beside the sparkles brings back what was there before. Your words stay in the bar if something goes wrong.
+Open the bar again to change the text, for example “shorter”. The arrow beside the sparkles brings back what was there before. Your words stay in the bar if something goes wrong. To stop while Pigeon writes, select the square.
 
 Claude Sonnet 5.6 writes the draft through OpenRouter. The Worker sends your words, the draft, the subject, the names on the message and up to 24,000 characters of the message you answer. It removes links and email addresses. Only providers with zero data retention get the request. Nothing is sent until you ask for a draft. Your name comes from the mail people send you, so Pigeon can sign for you. This uses the same `OPENROUTER_API_KEY` as sorting.
 
@@ -75,15 +102,15 @@ After an update to the sorter, Pigeon looks again at the labels that the update 
 
 ### Teach the sorter
 
-On iPhone, hold a message, choose **Change category** and pick where it belongs. An open message has the same choice under **More**. The message moves at once on every device, and the sorter never touches it again. You can undo the move for 5 seconds.
+On iPhone, hold a message, choose **Change category** and pick where it belongs. An open message has the same choice under **More**. On the web and Mac, drag the message onto a filter, press V, right-click it or select the tag. The message moves at once on every device, and the sorter never touches it again. You can undo the move for 5 seconds.
 
 After that, Claude Sonnet 5.6 rewrites the sorting prompt so that similar mail goes there too. It gets the current prompt, your choice, the sender’s name and domain, the subject and the first 1,500 characters, without links, addresses and long numbers. Pigeon tries every rewrite before it keeps it: the message you moved, your last eight lessons and [nine plain examples](../cloudflare/lessons.mjs) all have to land in the right filter. A rewrite that fails gets one more attempt. If that fails too, the old prompt stays and only your message moves. This takes about 10 seconds, and a note says what Pigeon learned. It then looks again at up to 120 messages in the filter you corrected, first from the same sender.
 
-**Settings → Sorting rules** shows the whole prompt and what it learned from you. **Undo last change** takes back the last lesson. **Start over** returns to the original prompt, and you can undo that too. Your messages stay where you put them. The prompt and the lessons are encrypted like your mail.
+**Settings → Sorting rules**, or **Settings → Sorting** on the web and Mac, shows the whole prompt and what it learned from you. **Undo last change** takes back the last lesson. **Start over** returns to the original prompt, and you can undo that too. Your messages stay where you put them. The prompt and the lessons are encrypted like your mail.
 
 Sign-in codes teach nothing, because a plain rule files them. Mass mail reaches **Primary** only from a sender you moved there yourself.
 
-Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter. Select it to show only unread mail. That choice applies to every inbox and stays on after you close the app, until you select it again. **Starred** always opens in full. A dot on a filter means mail arrived since you last opened it. On the web, use the arrow keys on the tabs or press ⌘K and type a category name.
+Each filter shows the unread count for the current inbox. On iPhone, the header shows the count for the open filter, and a dot on a filter means mail arrived since you last opened it. To see only unread mail, select that count on iPhone or **Unread** on the web and Mac. The choice applies to every inbox and stays on after you close Pigeon, until you select it again. **Starred** always opens in full.
 
 To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All Mail** until you sort it.
 
@@ -93,16 +120,14 @@ For each decision, the Worker sends the sender’s base domain, up to 150 charac
 
 ### Copy a sign-in code
 
-For an hour after a code arrives, iPhone and the web show it on a button in the list. Select the button to copy the code. Pigeon also marks the message as read. The open message shows the code above the text. On iPhone, you can hold a message and select **Copy code**, also when the code is older.
+For an hour after a code arrives, every client shows it on a button in the list. Select the button to copy the code. Pigeon also marks the message as read. The open message shows the code above the text. On iPhone, you can hold a message and select **Copy code**, also when the code is older.
 
 ### Sort earlier mail
 
-1. On iPhone or Mac, open the account menu and select **Settings**. On the web, open **Settings**.
+1. On iPhone, open **Settings** from the three-dot menu. On the web and Mac, open **Settings → Sorting**.
 2. Under **Sort earlier mail**, choose the first day to include. The range ends today. IMAP uses the provider’s received day. Microsoft Graph uses UTC.
 3. Select **Estimate cost**, or **Count messages** on iPhone. Pigeon requests message IDs in each connected inbox, including messages outside the initial 40. It skips messages that already have a category or are waiting for automatic sorting. An estimate sends no message content to OpenRouter. Check for a warning about any inbox that Pigeon could not reach.
 4. Select **Sort** with the displayed message count to start. Leave a signed-in client open to keep processing. You can close Settings and return to check progress. **Stop sorting** keeps completed batches. Requests already in progress can still incur charges.
-
-Earlier versions saved some failed decisions as **Primary**. To review those labels on the web, open **Settings → Sort earlier mail** and choose **Recheck Primary**. Set the date and select **Estimate cost**. The estimate includes older Primary messages that may already be correct. Select **Recheck** to start. A confirmed result syncs to every device and stays out of future reviews.
 
 The estimate uses 360 input tokens per message at $0.042 per million tokens, or about $0.015 for 1,000 messages. Actual usage and provider rates can change. The Worker saves an encrypted list of the selected IDs. If the connection drops, an active client can resume the work. Run a new estimate to retry unsorted messages.
 
@@ -118,11 +143,18 @@ Use sample mail. A recording can contain everything visible on screen and nearby
 
 ## Images and open tracking
 
-Pigeon blocks scripts. On iPhone and Mac, the reader loads remote images over HTTPS by default. A sender may learn that you opened a message. Turn off **Settings → Load images** on iPhone or **Load remote images** on Mac to load pictures only when you choose **Load images**. The web reader asks before loading remote pictures. To switch to the text version, choose **More → Show plain text** on iPhone or **Message options → Show plain text** on Mac. On iPhone, the earlier messages under a reply stay folded until you select the three dots.
+Pigeon blocks scripts and leaves out images that only track you. It loads other remote images over HTTPS, so a sender may learn that you opened a message. To load pictures only when you choose **Load images**, turn off **Settings → Load images**, which is under **General** on the web and Mac. To switch to the text version, choose **More → Show plain text**. Earlier messages under a reply stay folded until you select the three dots. An address in an email starts a new message.
 
 Embedded PNG, JPEG, GIF and WebP pictures up to 256 KiB each can appear without a network request to the sender. Messages synced before Pigeon saved the picture IDs can still show those pictures as attachments.
 
-Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For other eligible domains, the Worker requests an icon from Google’s favicon service using the base domain. It accepts PNG and JPEG files. Personal addresses at common shared mail providers show initials on iPhone and a neutral icon elsewhere. A logo does not verify the sender’s identity.
+Pigeon serves [a few icons](pigeon-icons.md) locally. For other companies, the Worker looks for a logo in this order and keeps the answer for a week:
+
+1. The verified logo that the company publishes for Gmail and Apple Mail, known as BIMI. The Worker reads it from the company’s DNS and accepts only a logo with a certificate. The website and the Mac app draw it. The iPhone app starts with step 2.
+2. A large icon from Google’s favicon service.
+3. The icon that the company’s website offers for a phone’s home screen.
+4. The small icon from Google’s service.
+
+These requests contain the company’s base domain and nothing about you or the message. People show their initials, always in the same color for the same address. A logo does not verify the sender’s identity.
 
 **Track opens** is off by default. When enabled on a draft, it adds a small remote image to the HTML copy. Pigeon adds no notice to the message. Some places require consent before you track opens, so check the rules for your recipients. **Tracked mail** shows the first image load, which can come from a mail proxy. A reader can also block images. This signal cannot confirm that a person read the message. Pigeon stores up to 200 records and does not save the viewer’s IP address or user agent in them. Stop tracking a message to delete its record and ignore later loads.
 
@@ -130,7 +162,7 @@ Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For
 
 - The passkey private key stays with your passkey provider. After user verification, the app hashes the PRF result with SHA-256 and sends the derived key over HTTPS with the signed WebAuthn response. The Worker verifies the signature, origin, challenge and user verification.
 - The Worker uses AES-256-GCM with a fresh random nonce and the record type and ID as authenticated data. It encrypts provider app passwords, mailbox addresses, message metadata, bodies, attachments and drafts. The mail list is compressed and encrypted in pages of 2,048 messages. Waking the Worker reads about one row per page, which keeps a large mailbox within Cloudflare’s daily row limits. Rows from the older layout stay in the database as a backup. The database can still show record types, random IDs, sizes, revision counts, public passkey data and the order of sign-ins.
-- A device gets a random session token. The database holds its digest and an encrypted copy of the mailbox key. To unwrap that key the Worker needs both the device token and a Worker secret. The web client uses a secure HTTP-only cookie. Apple apps keep the token in the local Keychain. Protect signed-in devices.
+- A device gets a random session token. The database holds its digest and an encrypted copy of the mailbox key. To unwrap that key the Worker needs both the device token and a Worker secret. The web client uses a secure HTTP-only cookie. Apple apps keep the token in the local Keychain. The Mac app keeps mail in memory only. Protect signed-in devices.
 - Pigeon uses HTTPS to Cloudflare, TLS for IMAP on port 993 and TLS for SMTP on port 465 or mandatory STARTTLS on port 587. Clients can negotiate hybrid X25519MLKEM768 on the Cloudflare connection. Support depends on the client and provider.
 - The Worker decrypts mail and credentials in memory to sync and send. Your provider also processes mail. Pigeon cannot guarantee end-to-end encryption, post-quantum protection on every connection or encryption of copies outside Pigeon.
 
@@ -141,9 +173,9 @@ Pigeon serves [Apple, TestFlight and Google icons](pigeon-icons.md) locally. For
 3. Run [the deploy script](../scripts/pigeon-deploy). It tests and builds the web client, then deploys the Worker. Until you set the secrets, the service rejects sign-in.
 4. In Cloudflare, add two encrypted Worker secrets named MAIL_KEY and ENROLLMENT_KEY. Generate a separate random 32-byte value for each. Encode each as 43 base64url characters without padding. Never commit the secrets. Keep MAIL_KEY stable across deployments. Rotating it ends existing sessions.
 5. Run [the enrollment helper](../scripts/pigeon-enroll) on a device with a browser. Enter ENROLLMENT_KEY at its hidden prompt. Select **Create your passkey** within ten minutes. The Worker blocks further enrollment after registration. You can remove ENROLLMENT_KEY after setup.
-6. Run the test scripts in [the Worker package](../cloudflare/package.json) and [the web package](../web/package.json). Tests use simulated providers, a synthetic passkey and invented mail. They never send mail.
+6. Run the test scripts in [the Worker package](../cloudflare/package.json) and [the web package](../web/package.json). The web tests need Bun 1.3.14 or later. Tests use simulated providers, a synthetic passkey and invented mail. They never send mail.
 
-For Apple builds, generate the project with XcodeGen from [project.yml](../apple/project.yml). The iPhone and iPad app requires iOS 26. Its screens are in `Sources/iOS`, the Mac screens are in `Sources/Mac`, and both share `Sources/Pigeon`. Select Pigeon-macOS or Pigeon-iOS. Enable Associated Domains for the iOS App ID. Check that the webcredentials entry on the website matches the signed application identifier. Archive Pigeon-iOS to upload it to the matching App Store Connect app.
+For Apple builds, generate the project with XcodeGen from [project.yml](../apple/project.yml). The iPhone and iPad app requires iOS 26. Its screens are in `Sources/iOS` and use the shared code in `Sources/Pigeon`. The Mac app requires macOS 14. It shows the website in a window of its own, so both change together. `Sources/Mac` adds what a page can’t do: the passkey, the menu bar, saving files, opening links in your browser and finishing before it quits. Tests for the shared code run inside the Mac app. Select Pigeon-macOS or Pigeon-iOS. Enable Associated Domains for the iOS App ID. Check that the webcredentials entry on the website matches the signed application identifier. Archive Pigeon-iOS to upload it to the matching App Store Connect app.
 
 For an internal TestFlight archive, pass `-xcconfig TestFlight.xcconfig` to Xcode from the Apple project directory. The [internal configuration](../apple/TestFlight.xcconfig) enables the recorder in the pinned Debuggah package and sets the microphone and motion usage descriptions. Export with `testFlightInternalTestingOnly` enabled. Standard Release archives omit the recorder and its permission prompts.
 

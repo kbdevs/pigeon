@@ -1,0 +1,143 @@
+.composer { position: relative; display: flex; flex-direction: column; min-width: 0; background: var(--raised); }
+.composer-main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+
+/* Under the message it answers */
+.composer.is-reply { border-radius: 16px; box-shadow: inset 0 0 0 1px var(--edge); }
+.composer.is-reply .composer-scroll { min-height: 132px; }
+
+/* In a window of its own */
+.windows { position: fixed; right: 24px; bottom: 0; z-index: 30; display: flex; flex-direction: row-reverse; align-items: flex-end; gap: 14px; pointer-events: none; }
+.windows .composer { width: 580px; height: min(660px, calc(100dvh - 76px)); border-radius: 16px 16px 0 0; box-shadow: var(--shadow); pointer-events: auto; transition: opacity 0.18s var(--out), transform 0.18s var(--out); }
+@starting-style { .windows .composer { opacity: 0; transform: translateY(14px); } }
+.windows .composer.is-small { width: 280px; height: 44px; }
+.windows .composer.is-large { position: fixed; top: 50%; left: 50%; width: min(920px, calc(100vw - 64px)); height: min(860px, calc(100dvh - 64px)); border-radius: 16px; transform: translate(-50%, -50%); }
+.windows.has-large::before { position: fixed; inset: 0; background: var(--scrim); content: ""; pointer-events: auto; }
+
+.composer-head { display: flex; align-items: center; flex: none; height: 44px; padding: 0 6px 0 0; border-radius: 16px 16px 0 0; background: var(--float); }
+.composer-title { flex: 1; min-width: 0; height: 100%; padding: 0 8px 0 18px; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.composer-head .icon-btn { min-width: 34px; height: 32px; }
+
+/* Who it goes to */
+
+.composer-fields { flex: none; padding: 0 18px; }
+.field { position: relative; display: flex; align-items: flex-start; gap: 10px; min-height: 42px; border-bottom: 1px solid var(--line); }
+.field-label { flex: none; min-width: 34px; color: var(--ink-3); line-height: 41px; user-select: none; }
+.field-more { flex: none; height: 28px; margin: 7px -6px 0 0; padding: 0 6px; border-radius: 6px; color: var(--ink-3); font-size: calc(13px * var(--scale)); }
+.composer.is-reply .composer-fields { padding: 0 10px 0 8px; }
+.composer.is-reply .field:not(.reply-line) { margin-left: 10px; }
+.composer.is-reply .reply-line { gap: 4px; min-height: 48px; }
+.composer.is-reply .reply-line :is(.field-more, .icon-btn) { margin-top: 8px; }
+.composer.is-reply .reply-line .field-more { margin: 10px 2px 0; }
+.composer.is-reply .reply-line .icon-btn { height: 32px; }
+.reply-mode { display: flex; align-items: center; gap: 3px; flex: none; height: 32px; margin-top: 8px; padding: 0 7px 0 9px; border-radius: 8px; color: var(--ink-2); }
+
+.people { display: flex; flex: 1; flex-wrap: wrap; gap: 5px; min-width: 0; padding: 7px 0; cursor: text; }
+.composer.is-reply .reply-line .people { padding: 10px 0; }
+.people-entry { flex: 1 1 60px; min-width: 60px; }
+.people-input { width: 100%; height: 28px; padding: 0; border: 0; background: none; }
+.chip { display: inline-flex; align-items: center; max-width: 100%; height: 28px; border-radius: 999px; background: var(--control); font-size: calc(13.5px * var(--scale)); font-weight: 500; }
+.chip-name { display: flex; align-items: center; gap: 5px; min-width: 0; height: 100%; padding: 0 2px 0 12px; }
+.chip-name bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-x { display: grid; place-items: center; flex: none; width: 26px; height: 100%; color: var(--ink-3); }
+.chip.is-bad { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
+
+.people-list { position: absolute; top: calc(100% - 2px); left: 0; z-index: 5; width: min(380px, 100%); padding: 6px; border-radius: 14px; background: var(--float); box-shadow: var(--shadow); }
+.people-choice { display: flex; align-items: center; gap: 12px; width: 100%; padding: 6px 10px; border-radius: 9px; }
+.people-choice.is-active { background: var(--press); }
+.people-who { display: grid; min-width: 0; line-height: 1.32; }
+.people-who > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.people-who b { font-weight: 500; }
+.people-who span { color: var(--ink-3); font-size: calc(13px * var(--scale)); }
+
+.from { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; margin: 7px 0 0 -8px; padding: 0 8px; border-radius: 8px; }
+.from bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.from svg { color: var(--ink-3); }
+.composer-subject { flex: 1; min-width: 0; height: 41px; padding: 0; border: 0; background: none; font-weight: 600; }
+.composer-subject::placeholder { font-weight: 400; }
+
+/* The message. The field grows with its text, so everything below follows it. */
+
+.composer-scroll { display: flex; flex: 1; flex-direction: column; align-items: flex-start; min-height: 0; padding: 14px 18px 12px; overflow: hidden auto; overscroll-behavior: contain; cursor: text; }
+.composer-scroll > :not(.composer-page) { cursor: auto; }
+.composer.is-reply .composer-scroll { max-height: none; overflow: visible; }
+.grows { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; }
+.grows::after { grid-area: 1 / 1; visibility: hidden; overflow-wrap: anywhere; white-space: pre-wrap; content: attr(data-text) "\200b"; pointer-events: none; }
+.grows > textarea { grid-area: 1 / 1; width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; border: 0; background: none; overflow-wrap: anywhere; resize: none; }
+.composer-page { flex: none; min-height: 3.2em; font-size: calc(15px * var(--scale)); line-height: 1.6; }
+.composer-text.is-hidden { color: transparent; caret-color: transparent; }
+.composer-scroll .fold { flex: none; margin-top: 10px; }
+.composer-quote { width: 100%; margin-top: 12px; padding-left: 14px; border-left: 2px solid var(--control); }
+.composer-quote .text-btn { margin: 6px 0 0 -8px; font-size: calc(13px * var(--scale)); }
+
+/* The finished text settles onto the page in the order it is read. */
+.arriving { grid-area: 1 / 1; overflow-wrap: anywhere; white-space: pre-wrap; pointer-events: none; }
+.arriving span { display: inline-block; max-width: 100%; animation: settle 0.42s cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes settle { from { opacity: 0; filter: blur(6px); transform: translateY(7px); } }
+
+/* A few words become an email. */
+.wish-box { width: 100%; margin-bottom: 14px; }
+.wish { position: relative; display: flex; align-items: flex-end; width: 100%; padding: 5px 5px 5px 14px; border-radius: 14px; background: var(--float); box-shadow: inset 0 0 0 1px var(--edge); }
+.wish-spark { height: 36px; color: var(--ink); }
+.wish-grows { flex: 1; margin: 0 8px 0 11px; padding: 7px 0; line-height: 22px; }
+.wish-text:disabled { color: var(--ink-2); opacity: 1; }
+.wish-go { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--solid); color: var(--on-solid); transition: background-color 0.14s ease, color 0.14s ease, transform 0.14s var(--out); }
+.wish-go.is-empty { background: none; color: var(--ink-3); }
+.wish-go:active { transform: scale(0.94); }
+.wish-problem { margin: 8px 14px 0; color: var(--ink-2); font-size: calc(13px * var(--scale)); }
+.wish.is-writing { box-shadow: inset 0 0 0 1px var(--line); }
+.wish.is-writing .wish-spark { animation: glimmer 1.3s ease-in-out infinite alternate; }
+@keyframes glimmer { from { opacity: 0.4; } }
+
+.comet { position: absolute; inset: 0.75px; width: calc(100% - 1.5px); height: calc(100% - 1.5px); overflow: visible; pointer-events: none; }
+.comet rect { fill: none; stroke: rgb(255 255 255 / 0.2); stroke-width: 1.5; stroke-dasharray: var(--tail) calc(1000 - var(--tail)); stroke-dashoffset: var(--tail); animation: lap 1.7s linear infinite; }
+@keyframes lap { to { stroke-dashoffset: calc(var(--tail) - 1000); } }
+
+/* Files */
+
+.files { display: flex; flex-wrap: wrap; gap: 8px; }
+.composer-scroll .files { flex: none; margin-top: 14px; }
+.file { position: relative; display: inline-flex; align-items: center; gap: 9px; max-width: 320px; height: 38px; padding: 0 12px; overflow: hidden; border-radius: 10px; background: var(--control); font-size: calc(13.5px * var(--scale)); }
+.file svg { color: var(--ink-2); }
+.file-name { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.file-size { flex: none; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.file-x { display: grid; place-items: center; width: 26px; height: 26px; margin-right: -6px; border-radius: 7px; }
+.file-bar { position: absolute; right: 0; bottom: 0; left: 0; height: 2px; background: rgb(255 255 255 / 0.12); }
+.file-bar span { display: block; height: 100%; background: var(--ink); transform-origin: left; transition: transform 0.2s linear; }
+
+.composer-note { margin-top: 10px; color: var(--ink-3); font-size: calc(13px * var(--scale)); }
+.composer-error { display: flex; align-items: flex-start; gap: 9px; flex: none; margin: 0 18px; padding: 10px 14px; border-radius: 12px; background: var(--control); font-size: calc(13.5px * var(--scale)); }
+.composer-error svg { margin-top: 2px; }
+
+.composer-tools { display: flex; align-items: center; gap: 2px; flex: none; padding: 10px 12px 12px 18px; }
+.composer-tools .solid { margin-right: 8px; }
+.composer.is-reply .composer-tools { padding-left: 16px; }
+.composer-status { flex: 1; min-width: 0; padding: 0 8px; overflow: hidden; color: var(--ink-3); font-size: calc(13px * var(--scale)); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+
+.drop-note { position: absolute; inset: 0; z-index: 6; display: none; place-items: center; border-radius: inherit; background: rgb(20 20 20 / 0.92); box-shadow: inset 0 0 0 2px var(--ink-2); font-weight: 600; pointer-events: none; }
+.composer.is-dropping .drop-note { display: grid; }
+
+@media (hover: hover) {
+  .composer-title:hover { color: #fff; }
+  .field-more:hover, .from:hover, .reply-mode:hover { background: var(--press); color: var(--ink); }
+  .chip-x:hover { color: var(--ink); }
+  .file-x:hover, .file.is-button:hover { background: var(--control-up); }
+}
+
+@media (max-width: 680px) {
+  .windows { inset: 0; display: block; }
+  .windows .composer, .windows .composer.is-large, .windows .composer.is-small { position: fixed; top: 0; right: 0; bottom: auto; left: 0; width: 100%; height: var(--view, 100dvh); padding-bottom: env(safe-area-inset-bottom); border-radius: 0; transform: none; }
+  .windows .composer.is-small { display: none; }
+  .composer-head { height: calc(52px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); border-radius: 0; background: none; }
+  .composer-head .icon-btn:not(:last-child) { display: none; }
+  .composer-page, .people-input, .composer-subject, .wish-text { font-size: 16px; }
+  .composer-tools { gap: 0; padding: 8px 8px 10px 14px; }
+  .composer-tools .icon-btn { height: 40px; }
+  .composer-status { display: none; }
+  .composer-tools .icon-btn:last-child { margin-left: auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arriving span { animation: late 0.3s ease both; }
+  .comet rect, .wish.is-writing .wish-spark { animation: none; }
+  .comet rect { stroke-dasharray: none; opacity: 0.15; }
+}

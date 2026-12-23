@@ -1,4 +1,4 @@
-import type { MailAddress, ViewClock } from "./types"
+import type { ViewClock } from "./types"
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -51,68 +51,44 @@ export function spacedCode(code: string): string {
   return `${code.slice(0, half)} ${code.slice(half)}`
 }
 
-export function fmtRowTime(ms: number, clock: ViewClock | null): string {
+type Parts = ReturnType<typeof shiftedParts>
+
+const dayNumber = (p: Parts) => Math.round(Date.UTC(p.year, p.month, p.day) / 86_400_000)
+
+/** `under` a title such as “Yesterday”, a row only adds what is missing. */
+export function fmtRowTime(ms: number, clock: ViewClock | null, under = false): string {
   if (!ms) return ""
-  const nowMs = clock ? clock.now_ms : Date.now()
-  const hour12 = clock ? clock.hour12 : false
-  const p = shiftedParts(ms, clock)
-  const n = shiftedParts(nowMs, clock)
-  if (p.year === n.year && p.month === n.month && p.day === n.day) {
-    return fmtClockTime(p.hour, p.minute, hour12)
-  }
-  const diffDays = Math.floor((nowMs - ms) / 86_400_000)
-  if (diffDays >= 0 && diffDays < 6) {
-    return WEEKDAYS[p.weekday]
-  }
-  if (p.year === n.year) {
-    return `${p.day} ${MONTHS[p.month]}`
-  }
-  return `${p.day} ${MONTHS[p.month]} ${p.year}`
+  const p = shiftedParts(ms, clock), n = shiftedParts(clock ? clock.now_ms : Date.now(), clock), days = dayNumber(n) - dayNumber(p)
+  if (days <= 0) return fmtClockTime(p.hour, p.minute, clock ? clock.hour12 : true)
+  if (days === 1) return under ? fmtClockTime(p.hour, p.minute, clock ? clock.hour12 : true) : "Yesterday"
+  if (days < 7) return WEEKDAYS[p.weekday]
+  return `${MONTHS[p.month]} ${p.day}${p.year === n.year ? "" : `, ${p.year}`}`
 }
 
 export function fmtMessageDate(ms: number, clock: ViewClock | null): string {
   if (!ms) return ""
-  const hour12 = clock ? clock.hour12 : false
+  const p = shiftedParts(ms, clock), n = shiftedParts(clock ? clock.now_ms : Date.now(), clock), days = dayNumber(n) - dayNumber(p)
+  const time = fmtClockTime(p.hour, p.minute, clock ? clock.hour12 : true)
+  if (days <= 0) return time
+  if (days === 1) return `Yesterday, ${time}`
+  if (days < 7) return `${WEEKDAYS[p.weekday]}, ${time}`
+  return `${MONTHS[p.month]} ${p.day}${p.year === n.year ? "" : `, ${p.year}`}, ${time}`
+}
+
+export function fmtFullDate(ms: number, clock: ViewClock | null): string {
+  if (!ms) return ""
   const p = shiftedParts(ms, clock)
-  const nowYear = shiftedParts(clock ? clock.now_ms : Date.now(), clock).year
-  const time = fmtClockTime(p.hour, p.minute, hour12)
-  if (p.year === nowYear) {
-    return `${WEEKDAYS[p.weekday]} ${p.day} ${MONTHS[p.month]}, ${time}`
-  }
-  return `${p.day} ${MONTHS[p.month]} ${p.year}, ${time}`
+  return `${WEEKDAYS[p.weekday]}, ${MONTHS[p.month]} ${p.day}, ${p.year} at ${fmtClockTime(p.hour, p.minute, clock ? clock.hour12 : true)}`
 }
 
 export function fmtCount(n: number): string {
   return n.toLocaleString("en-US")
 }
 
-export function fmtUnread(n: number, compact = false): string {
-  if (n > 0) return `${fmtCount(n)} unread`
-  return compact ? "All read" : "Nothing unread"
-}
-
 export function fmtBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-export function fmtAddress(addr: MailAddress | null | undefined, fallback = ""): string {
-  if (!addr) return fallback
-  const name = addr.name?.trim()
-  const email = addr.address?.trim()
-  if (name && email && name.toLowerCase() !== email.toLowerCase()) return `${name} <${email}>`
-  return email || name || fallback
-}
-
-export function fmtAddressShort(addr: MailAddress | null | undefined): string {
-  if (!addr) return ""
-  return addr.name?.trim() || addr.address?.trim() || ""
-}
-
-export function fmtAddressList(list: MailAddress[] | null | undefined): string {
-  if (!list || list.length === 0) return ""
-  return list.map(fmtAddressShort).filter(Boolean).join(", ")
 }
 
 export function formatFault(fault: unknown): string {
@@ -161,13 +137,4 @@ export function isStaleFault(fault: unknown): boolean {
     return o.kind === "Stale" || "Stale" in o
   }
   return false
-}
-
-export function isAccountGoogle(kind: string): boolean {
-  const k = kind.toLowerCase()
-  return k === "google" || k === "gmail"
-}
-
-export function isAccountPigeon(kind: string): boolean {
-  return kind.toLowerCase() === "pigeon"
 }
