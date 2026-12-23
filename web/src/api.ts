@@ -1,4 +1,4 @@
-import type { ServerInfo, TrackedMessage } from "./types"
+import type { ConvKey, ServerInfo, TrackedMessage } from "./types"
 import type { AuthenticationResponseJSON, PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON, RegistrationResponseJSON } from "@simplewebauthn/browser"
 
 export class AuthError extends Error {
@@ -120,7 +120,7 @@ export async function addAccount(account: {
   address: string
   password: string
   alias?: string
-}): Promise<void> {
+}): Promise<{ updated: boolean }> {
   let res: Response
   try {
     res = await fetch("/api/accounts", {
@@ -132,7 +132,7 @@ export async function addAccount(account: {
   } catch {
     throw new Error("Couldn’t reach Pigeon. Check your connection and try again.")
   }
-  const result = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null
+  const result = (await res.json().catch(() => null)) as { ok?: boolean; updated?: boolean; error?: string } | null
   if (res.status === 401) {
     onUnauthorized?.()
     throw new AuthError()
@@ -141,6 +141,33 @@ export async function addAccount(account: {
     throw new Error(
       typeof result?.error === "string" ? result.error : "Pigeon couldn’t add this account. Check the details and try again.",
     )
+  }
+  return { updated: result.updated === true }
+}
+
+/** A file of a message, however large it is. `progress` hears how many bytes are here. */
+export async function fetchFile(key: ConvKey, part: string, progress: (bytes: number) => void): Promise<Blob> {
+  const res = await fetch("/api/file", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key, part }),
+  })
+  if (res.status === 401) {
+    onUnauthorized?.()
+    throw new AuthError()
+  }
+  // Files come as bytes. JSON says why there is none.
+  if (!res.ok || !res.body || res.headers.get("Content-Type")?.startsWith("application/json")) {
+    const answer = (await res.json().catch(() => null)) as { fault?: unknown } | null
+    throw answer?.fault ? new CommandFault(answer.fault) : new Error(`Request failed (${res.status})`)
+  }
+  const reader = res.body.getReader(), pieces: Uint8Array<ArrayBuffer>[] = []
+  for (let bytes = 0; ; ) {
+    const { value, done } = await reader.read()
+    if (done) return new Blob(pieces)
+    pieces.push(value)
+    progress((bytes += value.length))
   }
 }
 
@@ -172,7 +199,7 @@ export async function stopTracking(id: string): Promise<void> {
   if (result?.ok !== true) throw new Error("Couldn’t stop tracking.")
 }
 
-const CHANGES = new Set(["SubmitMail", "ShowInInbox", "BeginDraft", "SaveDraft", "AttachFile", "SendDraft", "DiscardDraft", "LearnSorting"])
+const CHANGES = new Set(["SubmitMail", "ShowInInbox", "RemoveAccount", "SetName", "BeginDraft", "SaveDraft", "AttachFile", "SendDraft", "DiscardDraft", "LearnSorting"])
 let changing = 0
 
 /** Waits until the server has answered every change, and the ones that follow from those answers. */

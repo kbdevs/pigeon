@@ -18,6 +18,7 @@ export type IconName =
   | "download"
   | "image"
   | "shield"
+  | "key"
   | "copy"
   | "inbox"
   | "personCircle"
@@ -124,6 +125,10 @@ const PATHS: Record<IconName, Array<[string, Record<string, string>]>> = {
     ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "2" }],
     ["circle", { cx: "8.5", cy: "9.5", r: "1.5" }],
     ["path", { d: "m21 16-5-5-6 6-2.5-2.5L3 19" }],
+  ],
+  key: [
+    ["circle", { cx: "8", cy: "16", r: "4" }],
+    ["path", { d: "m10.8 13.2 8.7-8.7M15 9l3 3M18 6l2 2" }],
   ],
   shield: [
     ["path", { d: "M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z" }],

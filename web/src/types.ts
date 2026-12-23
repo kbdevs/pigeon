@@ -53,8 +53,11 @@ export interface AccountEntry {
   identities: Identity[]
   sender_aliases: SenderAlias[]
   in_inbox?: boolean
+  provider?: string
   rights: AccountRights
   trouble: string | null
+  /** The trouble goes away with a new app password, or by connecting Outlook again. */
+  needs_sign_in?: boolean
   sync: string
   pending_changes?: number
 }
@@ -79,6 +82,8 @@ export interface DirectoryData {
   auto_images: boolean
   revision: number
   auto_archive_signin: boolean
+  /** What people read next to the address on everything the owner sends */
+  name?: string
   accounts: AccountEntry[]
   boxes: MailboxEntry[]
   unified: MailboxEntry[]
@@ -274,14 +279,6 @@ export interface ReaderWithBodiesData {
   bodies: Array<[string, RichBodyData | null]>
 }
 
-export interface AttachmentData {
-  name: string
-  mime: string
-  detected: string | null
-  bytes: number
-  data: string
-}
-
 export type DraftMode = "New" | "Reply" | "ReplyAll" | "Forward"
 
 export interface DraftFields {
@@ -426,6 +423,8 @@ export interface ComposeState {
   body: string
   trackOpens: boolean
   copies: boolean
+  /** Files of the forwarded message, while the server is still adding them */
+  coming: DraftFile[]
   editSubject: boolean
   showQuote: boolean
   /** Nobody has touched it since it was made, so closing it leaves nothing behind */
@@ -459,7 +458,8 @@ export interface ReaderState {
   /** Shown as plain text, or with the colors of the sender, against the usual choice */
   otherView: Set<string>
   details: Set<string>
-  downloading: Set<string>
+  /** Files on their way, and how much of each is here, from 0 to 1 */
+  downloading: Map<string, number>
 }
 
 export interface AppState {

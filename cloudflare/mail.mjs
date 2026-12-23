@@ -1,7 +1,7 @@
 import { seal, open } from "./vault.mjs"
 import PostalMime from "postal-mime"
-import { verifyImap, fetchInbox, fetchImapBody, updateFlags } from "./imap.mjs"
-import { verifySmtp, sendSmtp } from "./smtp.mjs"
+import { verifyImap, fetchIdentities, fetchInbox, fetchImapBody, fetchParts, updateFlags } from "./imap.mjs"
+import { newIdentity, oneLine, verifySmtp, sendSmtp } from "./smtp.mjs"
 import { validEmail } from "./address.mjs"
 import { senderIcon } from "./sender-icons.mjs"
 import { categoryView, classify, decisionFailure, oldPlaceholder, outdated, sorter } from "./categories.mjs"
@@ -9,13 +9,14 @@ import { hasOptOut, isBulk } from "./bulk.mjs"
 import { codeOf, signInCode } from "./codes.mjs"
 import { refreshOutlook } from "./outlook.mjs"
 import { prepareTracking } from "./tracking.mjs"
-import { fetchOutlookBody, fetchOutlookInbox, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
+import { fetchOutlookBody, fetchOutlookFiles, fetchOutlookInbox, sendOutlook, updateOutlookFlags } from "./outlook-mail.mjs"
 import { error, noStore } from "./passkeys.mjs"
 import { MessageList } from "./messages.mjs"
 import { currentPrompt, fileByHand, learn, sortingRules } from "./lessons.mjs"
 import { personName, writeDraft } from "./writer.mjs"
 import { attachFile, copyFiles, dropFiles, readFile, storePart } from "./files.mjs"
 import { quoteOf } from "./quote.mjs"
+import { keepsCopies, waitingCopy } from "./sent.mjs"
 import { preview, savedPreview, visibleText } from "./text.mjs"
 
 const providers = new Map([
@@ -32,16 +33,27 @@ const fault = reason => ({ fault: { reason } })
 const missing = () => fault("This item changed. Refresh and try again.")
 // What a person can do about a sync that fails. The words come from imap.mjs.
 const troubles = { password: "The app password stopped working", "app-password": "This account needs an app password",
+  outlook: "Outlook wants you to sign in again",
   "imap-off": "Mail access (IMAP) is turned off", busy: "The mail provider asked Pigeon to wait",
   timeout: "Couldn’t reach the mail provider", connection: "Couldn’t reach the mail provider" }
 // These stay until someone does something about them. The others pass.
-const lasting = new Set(["password", "app-password", "imap-off"])
+const lasting = new Set(["password", "app-password", "outlook", "imap-off"])
+const wantsSignIn = trouble => [troubles.password, troubles["app-password"], troubles.outlook].includes(trouble)
+// The same when someone is just entering a password
+const refusals = { password: "The provider didn’t accept this app password. Create a new one and try again.",
+  "app-password": "This account needs an app password, not its usual password.",
+  "imap-off": "Mail access (IMAP) is turned off for this account. Turn it on with the provider, then try again.",
+  busy: "The mail provider is busy. Try again in a minute.", timeout: "Pigeon couldn’t reach the mail provider. Try again in a minute.",
+  connection: "Pigeon couldn’t reach the mail provider. Try again in a minute." }
 const inlineImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 const maxInlineImage = 256 * 1024
 const maxInlineImages = 1024 * 1024
 const maxRichBodyBytes = 2 * 1024 * 1024
-// Microsoft takes four megabytes per request, and a file grows by a third on its way into one.
+// Microsoft takes four megabytes per request, and a file grows by a third on its way into one. An answer goes out as a finished message, where that happens twice.
 const maxOutlookFiles = 2.9 * 1024 * 1024
+const maxOutlookReply = 2.1 * 1024 * 1024
+// An iPhone app from before December 23, 2026, gets a file in one answer. Newer apps ask for a stream.
+const maxAtOnce = 4 * 1024 * 1024
 const box = (id, name, role, count, account = "") =>
   ({ id, name, role, count, account, leaf: name, depth: 0, hidden: false, parent: null })
 
@@ -127,27 +139,50 @@ function headersOf(raw) {
   return end < 0 ? bytes : bytes.subarray(0, end + 4)
 }
 
-async function parseMessage(raw) {
+// When a message arrived, from the last server that handled it. Its own date comes from the computer of the sender, whose clock can be years off.
+function arrival(headers) {
+  const trace = headers.find(header => header.key === "received")?.value ?? ""
+  return Date.parse(trace.slice(trace.lastIndexOf(";") + 1).replace(/\([^)]*\)/g, " ").trim()) || 0
+}
+
+// What stays the same when a provider gives a message a new number
+const identity = mail => ({ subject: (mail.subject || "").slice(0, 998), sent: Date.parse(mail.date) || 0,
+  from: addresses(mail.from ? [mail.from] : [])[0] || { name: "", address: "" } })
+
+// Base64 writes 57 bytes as a line of 76 letters and a line break.
+const fileSize = ({ size, encoding }) => /base64/i.test(encoding) ? Math.floor(size * 57 / 78) : size
+
+async function parseMessage(raw, outline) {
   // A message with too many layers to read still says who sent it and why.
   let layered = false
   const mail = await PostalMime.parse(raw).catch(() => { layered = true; return PostalMime.parse(headersOf(raw)) })
   const text = (mail.text || "").slice(0, 200000)
   const originalHtml = mail.html || ""
   const html = originalHtml.slice(0, 300000)
-  const from = addresses(mail.from ? [mail.from] : [])[0] || { name: "", address: "" }
+  const { from, subject, sent } = identity(mail)
   const files = []
+  // Where a large file would be, there is a ticket that says where to get it.
+  const ticket = data => {
+    const [token, index] = outline && data.length < 80 ? new TextDecoder().decode(data).trim().split(".") : []
+    return token === outline?.token ? outline?.files[index] : undefined
+  }
   const attachments = mail.attachments.map((a, i) => {
-    const data = new Uint8Array(a.content)
+    const data = new Uint8Array(a.content), away = ticket(data)
+    const file = { id: String(i), name: oneLine(a.filename || "Attachment").slice(0, 250), mime: a.mimeType, inline: false }
+    if (away) {
+      const { section, encoding, id } = away
+      return { ...file, size: fileSize(away), downloadable: true, cached: false, too_large: false, part: id ? { id } : { section, encoding } }
+    }
     const downloadable = data.length <= 1024 * 1024
     if (downloadable) files.push([String(i), data])
     const contentId = a.related && inlineImageTypes.has(a.mimeType) && data.length && data.length <= maxInlineImage
       ? cidKey(a.contentId) : null
-    return { id: String(i), name: (a.filename || "Attachment").slice(0, 250), mime: a.mimeType, size: data.length,
-      downloadable, cached: downloadable, too_large: !downloadable, inline: false, ...(contentId ? { contentId } : {}) }
+    return { ...file, size: data.length, downloadable, cached: downloadable, too_large: !downloadable, ...(contentId ? { contentId } : {}) }
   })
   const content = { from, to: addresses(mail.to), cc: addresses(mail.cc), replyTo: addresses(mail.replyTo), text, html, attachments,
     messageID: mail.messageId || null, clipped: layered || text.length < (mail.text || "").length || originalHtml.length > 300000 }
-  return { content, files, subject: (mail.subject || "").slice(0, 998), date: Date.parse(mail.date) || Date.now(), headers: mail.headers }
+  const now = Date.now()
+  return { content, files, subject, sent, date: Math.min(arrival(mail.headers) || sent || now, now), headers: mail.headers }
 }
 
 // Only random entity IDs, record classes and a revision are indexed. Addresses,
@@ -208,12 +243,16 @@ export class MailStore {
       if (this.accountLocks.get(id) === current) this.accountLocks.delete(id)
     }
   }
+  // Accounts someone removed. Their mail stays here, encrypted and out of sight, so adding the account again brings everything back.
+  get removed() {
+    return this.index.removed ??= new Set(this.sql.exec("SELECT id FROM vault WHERE kind='removed'").toArray().map(row => row.id))
+  }
   async get(kind, id) {
     if (typeof id !== "string") return
     if (kind === "message") {
       await this.messages.load()
       const row = this.messages.rows.get(id)
-      return row && { ...row, files: [...(row.files || [])] }
+      return row && !this.removed.has(row.account) ? { ...row, files: [...(row.files || [])] } : undefined
     }
     const row = this.sql.exec("SELECT box FROM vault WHERE kind=? AND id=?", kind, id).toArray()[0]
     if (row) return open(this.key, kind + "/" + id, row.box)
@@ -222,7 +261,8 @@ export class MailStore {
     // These rows are shared. Copy one before changing it.
     if (kind === "message") {
       await this.messages.load()
-      return [...this.messages.rows.values()]
+      const rows = [...this.messages.rows.values()]
+      return this.removed.size ? rows.filter(row => !this.removed.has(row.account)) : rows
     }
     const rows = this.sql.exec("SELECT id,box FROM vault WHERE kind=? ORDER BY rowid", kind).toArray()
     return Promise.all(rows.map(r => open(this.key, kind + "/" + r.id, r.box)))
@@ -246,53 +286,95 @@ export class MailStore {
     if (this.busy.has("add")) return error(409, "Another account is being added. Try again in a moment.")
     this.busy.add("add")
     try {
-      const { provider, address, alias } = input
-      const accounts = await this.all("account")
-      if (accounts.some(a => overlaps(a, input))) return error(409, "This address is already in Pigeon.")
-      if (accounts.length >= 32) return error(409, "Pigeon already has 32 accounts.")
+      const { provider, address } = input, accounts = await this.all("account")
+      const same = a => a.provider === provider && a.address.toLowerCase() === address.toLowerCase()
+      // An address that is already here comes with a new app password. Google and Apple cancel the old one when the password of the account changes.
+      const known = accounts.find(same) ?? (await this.all("removed")).find(same)
+      if (accounts.some(a => a.id !== known?.id && overlaps(a, input))) return error(409, "This address is already in Pigeon.")
+      if (!accounts.includes(known) && accounts.length >= 32) return error(409, "Pigeon already has 32 accounts.")
       const password = provider === "gmail" ? input.password.replaceAll(" ", "") : input.password
-      const account = connection(input, password)
+      const login = { provider, address: known?.address ?? address, alias: input.alias ?? known?.alias }
       try {
-        await verifyImap(account)
-        await verifySmtp(account)
-      } catch {
-        return error(422, "Pigeon couldn’t connect to incoming and outgoing mail. Check the provider, address and app password.")
+        await verifyImap(connection(login, password))
+        await verifySmtp(connection(login, password))
+      } catch (err) {
+        return error(422, refusals[err?.reason] ?? "Pigeon couldn’t connect to incoming and outgoing mail. Check the provider, address and app password.")
       }
-      const id = crypto.randomUUID()
-      const row = { id, provider, address, alias, password, checked: 0, trouble: null }
-      const box = await this.pack("account", id, row)
-      if (!valid()) return error(401, "Sign in again to connect this account.")
-      this.put("account", id, box)
-      this.bump()
-      return Response.json({ ok: true }, { headers: noStore })
+      const save = async () => {
+        // A check may have finished in the meantime.
+        const now = known && (await this.get("account", known.id) ?? known)
+        const row = { id: crypto.randomUUID(), measured: true, ...now, ...login, password, checked: 0, trouble: null }
+        const box = await this.pack("account", row.id, row)
+        if (!valid()) return error(401, "Sign in again to connect this account.")
+        this.storage.transactionSync(() => {
+          this.put("account", row.id, box)
+          this.remove("removed", row.id)
+          this.bump()
+        })
+        this.removed.delete(row.id)
+        return Response.json({ ok: true, ...(accounts.includes(known) ? { updated: true } : {}) }, { headers: noStore })
+      }
+      return known ? await this.withAccount(known.id, save) : await save()
     } finally { this.busy.delete("add") }
+  }
+  // Pigeon forgets how to sign in, and hides the mail. Nothing changes at the provider.
+  removeAccount({ account }) {
+    return this.withAccount(account, async () => {
+      const a = await this.get("account", account)
+      if (!a) return missing()
+      const { password, trouble, ...rest } = a
+      const box = await this.pack("removed", account, { ...rest, removed: Date.now() })
+      this.storage.transactionSync(() => {
+        this.put("removed", account, box)
+        for (const kind of ["account", "oauth"]) this.remove(kind, account)
+        this.bump()
+      })
+      this.removed.add(account)
+      return "Removed"
+    })
+  }
+  // What people read next to the address on everything the owner sends. Empty means only the address.
+  async ownerName() { return (await this.get("profile", "me"))?.name ?? "" }
+  async setName({ name }) {
+    if (typeof name !== "string" || name.length > 100) return fault("Use up to 100 letters for your name.")
+    this.put("profile", "me", await this.pack("profile", "me", { name: oneLine(name).trim() }))
+    this.bump()
+    return "Configured"
   }
   async addOutlook({ msID, address }, tokens, valid) {
     if (!validEmail(address)) return error(400, "Check the Outlook address.")
     if (this.busy.has("add")) return error(409, "Another account is being added.")
     this.busy.add("add")
     try {
-      const accounts = await this.all("account")
-      const existing = accounts.find(a => a.provider === "outlook" && a.msID === msID)
-      if (accounts.some(a => a !== existing && overlaps(a, { address }))) return error(409, "This address is already in Pigeon.")
-      if (!existing && accounts.length >= 32) return error(409, "Pigeon already has 32 accounts.")
+      const accounts = await this.all("account"), same = a => a.provider === "outlook" && a.msID === msID
+      const existing = accounts.find(same) ?? (await this.all("removed")).find(same)
+      if (accounts.some(a => a.id !== existing?.id && overlaps(a, { address }))) return error(409, "This address is already in Pigeon.")
+      if (!accounts.includes(existing) && accounts.length >= 32) return error(409, "Pigeon already has 32 accounts.")
       const id = existing?.id || crypto.randomUUID()
-      const row = { id, provider: "outlook", msID, address, checked: 0, trouble: null }
-      const account = await this.pack("account", id, row)
-      const auth = await this.pack("oauth", id, tokens)
-      if (!valid()) return error(401, "Sign in again to connect Outlook.")
-      if (this.busy.has(id)) return error(409, "Mail is syncing. Try again in a moment.")
-      this.storage.transactionSync(() => {
-        this.put("account", id, account)
-        this.put("oauth", id, auth)
-        this.bump()
+      return await this.withAccount(id, async () => {
+        const row = { ...await this.get("account", id) ?? existing, id, provider: "outlook", msID, address, checked: 0, trouble: null }
+        const account = await this.pack("account", id, row)
+        const auth = await this.pack("oauth", id, tokens)
+        if (!valid()) return error(401, "Sign in again to connect Outlook.")
+        this.storage.transactionSync(() => {
+          this.put("account", id, account)
+          this.put("oauth", id, auth)
+          this.remove("removed", id)
+          this.bump()
+        })
+        this.removed.delete(id)
+        return Response.json({ ok: true }, { headers: noStore })
       })
-      return Response.json({ ok: true }, { headers: noStore })
     } finally { this.busy.delete("add") }
   }
-  // Call only while holding the account lock. Store refresh tokens separately
-  // so writes to sync status cannot restore a token after rotation.
-  async accessToken(id) {
+  // Microsoft replaces the refresh token with every use, so everything that needs a new one waits for the same answer.
+  accessToken(id) {
+    const asking = this.index.tokens ??= new Map()
+    if (!asking.has(id)) asking.set(id, this.currentToken(id).finally(() => asking.delete(id)))
+    return asking.get(id)
+  }
+  // Tokens have a row of their own, so writing down how a check went cannot bring an old one back.
+  async currentToken(id) {
     let tokens = await this.get("oauth", id)
     if (tokens.expires <= Date.now() + 60000) {
       tokens = await refreshOutlook(this.env, tokens.refreshToken)
@@ -306,11 +388,12 @@ export class MailStore {
   }
   async prepareMessage(row, msg, writes, summaryOnly = false) {
     const id = row.id
-    const { content, files, date, subject, headers } = await parseMessage(msg.raw)
+    const { content, files, date, sent, subject, headers } = await parseMessage(msg.raw, msg.outline)
     const address = content.from.address.slice(0, 320), bulk = isBulk(headers)
     Object.assign(row, { date, subject, sender: content.from.name.slice(0, 200), address,
       ...await gist(subject, content, bulk),
       attachment: !!content.attachments.length || !!msg.hasAttachments })
+    if (sent && sent !== date) row.sent = sent
     // A very large Outlook message comes without its headers. checkPrimary asks for those.
     if (!headers.some(header => header.key === "x-pigeon-outlook-header-only")) row.bulk = bulk || hasOptOut(headers, { address, subject }, content)
     if (summaryOnly || msg.headerOnly) return
@@ -332,48 +415,58 @@ export class MailStore {
     syncing.set(a.id, task)
     return task
   }
-  async syncAccount(a) {
-    if (this.index.batch?.account === a.id) await this.index.batch.finished
-    if (this.busy.has(a.id)) return
-    this.busy.add(a.id)
+  async syncAccount({ id }) {
+    if (this.index.batch?.account === id) await this.index.batch.finished
+    if (this.busy.has(id)) return
+    this.busy.add(id)
     const started = Date.now()
-    let issue = null
+    let issue = null, a
     try {
-      const known = (await this.all("message")).filter(m => m.account === a.id)
-      const baseline = a.uidValidity ?? known[0]?.validity
-      const previousUID = a.lastUID ?? known.reduce((max, row) => typeof row.uid === "number" ? Math.max(max, row.uid) : max, 0)
-      const { uidValidity, messages, partial } = a.provider === "outlook"
-        ? await fetchOutlookInbox(await this.accessToken(a.id), known)
-        : await fetchInbox(this.imapAccount(a), 40, known, { validity: baseline, uid: previousUID })
+      // It may have a new password by now, or be gone.
+      a = await this.get("account", id)
+      if (!a) return
+      let known = (await this.all("message")).filter(m => m.account === id)
+      let baseline = a.uidValidity ?? known[0]?.validity
+      let previousUID = a.lastUID ?? known.reduce((max, row) => typeof row.uid === "number" ? Math.max(max, row.uid) : max, 0)
+      const graph = a.provider === "outlook", ask = async () => graph ? fetchOutlookInbox(await this.accessToken(id), known)
+        : fetchInbox(this.imapAccount(a), 40, known, { validity: baseline, uid: previousUID, measure: !a.measured })
+      let answer = await ask()
+      if (answer.renumbered) {
+        known = await this.renumber(known, await fetchIdentities(this.imapAccount(a)))
+        baseline = answer.uidValidity
+        previousUID = known.reduce((max, row) => row.validity === baseline ? Math.max(max, row.uid) : max, 0)
+        answer = await ask()
+      }
+      const { uidValidity, messages, partial, gone, more } = answer, large = answer.large && new Set(answer.large)
+      this.asked += answer.asked ?? 0
       const byUID = new Map(known.filter(m => m.validity === uidValidity).map(m => [m.uid, m]))
-      const seen = new Set(), writes = [], changed = []
+      const seen = new Set(), writes = [], changed = new Map()
       // Do not upload the initial mailbox import or a rebuilt UID namespace.
       const established = baseline ? baseline === uidValidity : !!a.checked && !a.trouble
       for (const msg of messages) {
-        const old = byUID.get(msg.uid)
-        const id = old?.id || crypto.randomUUID()
-        seen.add(id)
-        if (old && old.unseen === msg.unseen && old.starred === msg.starred) continue
-        const row = old ? { ...old } : { id, account: a.id, uid: msg.uid, validity: uidValidity, files: [] }
-        row.unseen = msg.unseen
-        row.starred = msg.starred
-        if (!old) {
-          // One message nobody can read must not stop the whole account. It stays in the list without a name.
-          try { await this.prepareMessage(row, msg, writes) }
-          catch { Object.assign(row, { subject: "", sender: "", address: "", snippet: "", date: Date.now(), attachment: false, ...row }) }
-          if (established) {
-            row.sortAttempts = 0
-          }
+        const old = byUID.get(msg.uid), { unseen, starred } = msg
+        if (old) {
+          seen.add(old.id)
+          const news = { ...(old.unseen === unseen && old.starred === starred ? {} : { unseen, starred }), ...(msg.date ? { date: msg.date } : {}),
+            // A second look for mail that was saved without its text or its files
+            ...(large && (large.has(msg.uid) || !old.snippet) ? { peek: true } : {}), ...(old.leaving ? { leaving: false } : {}) }
+          if (Object.keys(news).length) changed.set(old.id, news)
+          continue
         }
-        changed.push(row)
+        const row = { id: crypto.randomUUID(), account: id, uid: msg.uid, validity: uidValidity, files: [], unseen, starred, ...(msg.headerOnly ? { peek: true } : {}) }
+        // One message nobody can read must not stop the whole account. It stays in the list without a name.
+        try { await this.prepareMessage(row, msg, writes) }
+        catch { Object.assign(row, { subject: "", sender: "", address: "", snippet: "", date: Date.now(), attachment: false, ...row }) }
+        if (established) row.sortAttempts = 0
+        changed.set(row.id, row)
       }
-      const expired = partial ? [] : known.filter(m => !seen.has(m.id))
-      if (expired.length || changed.length) await this.commit(book => {
+      const expired = known.filter(m => gone ? gone.has(m.uid) : !partial && !seen.has(m.id))
+      if (expired.length || changed.size) await this.commit(book => {
         for (const old of expired) book.remove(old.id)
-        for (const row of changed) {
+        for (const [id, news] of changed) {
           // The provider only knows the flags. Keep a category decided during this sync.
-          const now = book.get(row.id)
-          book.put(now ? { ...now, unseen: row.unseen, starred: row.starred } : row)
+          const { leaving, ...row } = { ...book.get(id), ...news }
+          if (row.id) book.put(row)
         }
       }, () => {
         for (const old of expired) this.deleteParts(old)
@@ -383,18 +476,44 @@ export class MailStore {
       else if (a.trouble || !a.checked) this.bump()
       a.trouble = null
       a.uidValidity = uidValidity
-      if (a.provider !== "outlook") a.lastUID = messages.reduce((max, msg) => Math.max(max, msg.uid), established ? previousUID : 0)
+      if (!graph) {
+        a.lastUID = messages.reduce((max, msg) => Math.max(max, msg.uid), established ? previousUID : 0)
+        a.measured = true
+      }
+      // There is more than fits into one check, so the next one does not wait.
+      a.checked = more ? 1 : Date.now()
     } catch (err) {
       issue = err?.reason ?? "pigeon " + err?.name
+      if (!a) return
       a.trouble = troubles[issue] ?? "Couldn’t sync mail"
+      a.checked = Date.now()
       this.bump()
     } finally {
       try {
-        a.checked = Date.now()
-        this.put("account", a.id, await this.pack("account", a.id, a))
-        this.health(a.id, issue, started)
-      } finally { this.busy.delete(a.id) }
+        if (a) {
+          this.put("account", id, await this.pack("account", id, a))
+          this.health(id, issue, started)
+        }
+      } finally { this.busy.delete(id) }
     }
+  }
+  // The provider gave the messages of an account new numbers. Date, sender and subject find them again, with their categories.
+  async renumber(known, { uidValidity, messages }) {
+    const sign = (sent, address, subject) => JSON.stringify([sent, address, subject]), waiting = new Map(), found = new Map()
+    for (const row of known) {
+      const key = sign(row.sent ?? row.date, row.address, row.subject)
+      waiting.set(key, [...waiting.get(key) ?? [], row])
+    }
+    for (const { uid, header } of messages) {
+      const mail = await PostalMime.parse(header).catch(() => null)
+      if (!mail) continue
+      const { sent, from, subject } = identity(mail), row = waiting.get(sign(sent, from.address.slice(0, 320), subject))?.shift()
+      if (row) found.set(row.id, { uid, validity: uidValidity })
+    }
+    await this.commit(book => {
+      for (const [id, number] of found) if (book.get(id)) book.put({ ...book.get(id), ...number })
+    })
+    return known.map(row => ({ ...row, ...found.get(row.id) }))
   }
   // New mail goes first, newest first. Then labels an older sorter chose, and mail that was already here
   // when the owner asked to sort everything, so what is on screen does not wait for the full pass.
@@ -409,8 +528,8 @@ export class MailStore {
       const isNew = m => Number.isInteger(m.sortAttempts)
       const waiting = m => isNew(m) || m.again || outdated(m, prompt) || (everything && !m.category)
       const due = m => waiting(m) && !this.busy.has(m.account) && (!isNew(m) || manual || !m.retryAfter || m.retryAfter <= Date.now())
-      // A free Worker may send 50 requests at a time. Mail sync and the full pass need some of them.
-      const room = Math.max(0, 16 - this.asked)
+      // A free Worker may send 50 requests at a time. A check of Outlook and the full pass need some of them.
+      const room = Math.max(0, Math.min(16, 40 - this.asked))
       const queue = (await this.all("message")).filter(due)
         .sort((a, b) => isNew(b) - isNew(a) || (a.sortAttempts || 0) - (b.sortAttempts || 0) || b.date - a.date)
       // The model judges a message best on its own. Only a long backlog of unsorted mail shares requests.
@@ -507,11 +626,11 @@ export class MailStore {
     const delayed = new Set(rows.filter(r => r.sortAttempts > 0).map(r => r.account))
     const accounts = await this.all("account")
     const inbox = asCount(rows.filter(r => !away.has(r.account))), starred = asCount(rows.filter(r => r.starred))
-    const drafts = this.sql.exec("SELECT count(*) AS n FROM vault WHERE kind='draft'").one().n
+    const drafts = this.removed.size ? (await this.shownDrafts()).length : this.sql.exec("SELECT count(*) AS n FROM vault WHERE kind='draft'").one().n
     return { keep_draft_copy: true, repairing: false, network: "Online", download_anyway: false, auto_images: false,
-      revision: this.revision, auto_archive_signin: false, inbox, starred,
-      accounts: accounts.map(({ id, address, alias, trouble, checked }) => ({
-        info: { id, address, name: address, kind: "pigeon", owner: id }, in_inbox: !away.has(id),
+      revision: this.revision, auto_archive_signin: false, inbox, starred, name: await this.ownerName(),
+      accounts: accounts.map(({ id, provider, address, alias, trouble, checked }) => ({
+        info: { id, address, name: address, kind: "pigeon", owner: id }, in_inbox: !away.has(id), provider, needs_sign_in: wantsSignIn(trouble),
         identities: senders({ address, alias }).map((address, index) => ({ address, name: "", default: index === 0, verified: true })),
         sender_aliases: [], rights: { can_draft: true, can_send: true, open: true, mark: "Remote", star: "Remote",
           archive: "Remote", trash: "Remote", remote_writes: true },
@@ -553,34 +672,60 @@ export class MailStore {
       rows_total: rows.length, rows: page.map(Thread => ({ Thread })), next, tabs, active_tab } }
   }
   async messageBody(row) {
-    const cached = await this.get("body", row.id)
+    const cached = row.peek ? null : await this.get("body", row.id)
     if (cached && !(cached.clipped && cached.text === oldPlaceholder)) return cached
     const a = await this.get("account", row.account)
     if (!a) return
     if (this.index.batch?.account === a.id) await this.index.batch.finished
-    const graph = a.provider === "outlook"
-    if (graph && this.busy.has(a.id)) return
-    if (graph) this.busy.add(a.id)
     try {
-      const msg = graph ? await fetchOutlookBody(await this.accessToken(a.id), row.uid)
+      const msg = a.provider === "outlook" ? await fetchOutlookBody(await this.accessToken(a.id), row.uid)
         : await fetchImapBody(this.imapAccount(a), row.validity, row.uid)
-      const writes = [], updated = { ...row, files: [] }
+      const writes = [], updated = { ...row, files: [] }, old = []
       const body = await this.prepareMessage(updated, msg, writes)
       if (!body) return
       // The reader can race a flag change, a sort or an archive. Never write
       // the stale message back, or attach files to a removed message.
       const saved = await this.commit(book => {
         const current = book.get(row.id)
-        if (!current || current.files.length) return false
-        book.put({ ...current, snippet: updated.snippet, attachment: current.attachment || updated.attachment, files: updated.files,
+        if (!current || (current.files.length && !current.peek)) return false
+        const { peek, ...rest } = current
+        old.push(current)
+        book.put({ ...rest, snippet: updated.snippet, attachment: updated.attachment, files: updated.files,
           bulk: updated.bulk, ...(updated.code ? { code: updated.code } : {}) })
       }, () => {
+        for (const current of old) this.deleteParts(current)
         for (const write of writes) this.put(...write)
         this.bump()
       })
       return saved ? body : this.get("body", row.id)
     } catch { return undefined }
-    finally { if (graph) this.busy.delete(a.id) }
+  }
+  // Hands over files that are still with the provider, one after another. `take` gets the bytes and which file they belong to.
+  async fetchFiles(row, files, take) {
+    const a = await this.get("account", row.account)
+    if (!a) throw new Error("Missing account")
+    if (a.provider === "outlook") return fetchOutlookFiles(await this.accessToken(a.id), row.uid, files.map(file => file.part.id), take)
+    return fetchParts(this.imapAccount(a), row.validity, row.uid, files.map(file => file.part), take)
+  }
+  // One file as a stream, however large it is. What goes wrong before its first byte is an answer. After that, the stream breaks off.
+  async file({ key, part } = {}) {
+    const row = await this.get("message", key?.id), changed = missing()
+    if (!row || row.account !== key.account) return changed
+    const file = (await this.messageBody(row))?.attachments.find(a => a.id === part && a.downloadable)
+    if (!file) return changed
+    const headers = { ...noStore, "content-type": "application/octet-stream" }
+    if (file.fileID) {
+      const data = await this.get("attachment", file.fileID)
+      return data ? new Response(Uint8Array.fromBase64(data), { headers }) : changed
+    }
+    const { readable, writable } = new IdentityTransformStream(), writer = writable.getWriter()
+    let begin
+    const begun = new Promise(done => { begin = done })
+    this.fetchFiles(row, [file], async bytes => { begin(); await writer.write(bytes) })
+      .then(async () => { begin(); await writer.close() }, async err => { begin(err); await writer.abort(err) }).catch(() => {})
+    const problem = await begun
+    if (!problem) return new Response(readable, { headers })
+    return problem.reason === "gone" ? changed : fault(lasting.has(problem.reason) ? troubles[problem.reason] + "." : "Couldn’t reach the mail provider. Try again.")
   }
   async read(name, arg) {
     const row = await this.get("message", arg.key?.id)
@@ -593,13 +738,20 @@ export class MailStore {
     if (name === "Attachment") {
       const file = body.attachments.find(a => a.id === arg.part && a.downloadable)
       if (!file || arg.message !== id) return missing()
-      const data = await this.get("attachment", file.fileID)
-      return { Attachment: { name: file.name, mime: file.mime, bytes: file.size, data } }
+      const answer = (bytes, data) => ({ Attachment: { name: file.name, mime: file.mime, bytes, data } })
+      if (file.fileID) return answer(file.size, await this.get("attachment", file.fileID))
+      if (file.size > maxAtOnce) return fault("Update Pigeon to open this file.")
+      const pieces = []
+      try { await this.fetchFiles(row, [file], async bytes => { pieces.push(bytes) }) }
+      catch { return fault("Couldn’t reach the mail provider. Try again.") }
+      const bytes = new Uint8Array(await new Blob(pieces).arrayBuffer())
+      return answer(bytes.length, bytes.toBase64())
     }
     const formatted = await restoreInlineImages(html || "", body.attachments || [], fileID => this.get("attachment", fileID))
     const rich = { html: formatted, inline_images: [], legacy_metadata: false }
     if (name === "RichBody") return { RichBody: rich }
-    const header = { ...body, attachments: (body.attachments || []).filter(file => !file.inline), id, date, sender_icon: senderIcon(row), preview: snippet, quoted: null, parts: [], mailboxes: [account + "/inbox"],
+    const attachments = (body.attachments || []).filter(file => !file.inline).map(({ fileID, contentId, part, ...file }) => file)
+    const header = { ...body, attachments, id, date, sender_icon: senderIcon(row), preview: snippet, quoted: null, parts: [], mailboxes: [account + "/inbox"],
       mime: html ? "text/html" : "text/plain", fetchable: false, unread: !!row.unseen, starred: !!row.starred,
       images_allowed: false, images_guarded: true, automated: null, problem: null, arrived_at: null }
     const { code } = row.code ? row : await gist(subject, loaded, row.bulk)
@@ -674,6 +826,10 @@ export class MailStore {
       return { Action: 0 }
     } catch (err) {
       issue = err?.reason ?? "pigeon " + err?.name
+      // The connection may have broken off between two steps of a delete. The next check finishes what was begun.
+      if (gone && a.provider !== "outlook" && !lasting.has(issue)) await this.commit(book => {
+        for (const { id } of rows) if (book.get(id)) book.put({ ...book.get(id), leaving: true })
+      })
       const what = rows.length > 1 ? rows.length + " messages" : "the message"
       return fault(`Couldn’t ${changes.trash ? `move ${what} to Trash` : (changes.archive ? "archive " : "update ") + what}. ` +
         (lasting.has(issue) ? troubles[issue] + "." : "Try again in a minute."))
@@ -697,8 +853,8 @@ export class MailStore {
       if (!loaded) return fault("Pigeon couldn’t load this message. Try again.")
       const { from, to, cc, replyTo = [], text, html, messageID } = loaded
       const forward = mode === "Forward"
-      const prefix = forward ? "Fwd: " : "Re: "
-      fields.subject = source.subject.toLowerCase().startsWith(prefix.toLowerCase()) ? source.subject : prefix + source.subject
+      const prefix = forward ? "Fwd: " : "Re: ", subject = oneLine(source.subject)
+      fields.subject = subject.toLowerCase().startsWith(prefix.toLowerCase()) ? subject : prefix + subject
       if (!forward) {
         if (row.alias && [...to, ...cc].some(a => a.address.toLowerCase() === row.alias.toLowerCase())) draft.from = row.alias
         const exclude = new Set(senders(row).map(v => v.toLowerCase()))
@@ -718,9 +874,11 @@ export class MailStore {
       draft.thread = parent
       draft.quote = quoteOf({ from, to, cc, date: source.date, subject: source.subject, text: text || (html ? await visibleText(html) : "") }, forward, zone ?? this.zone)
       if (forward) {
-        const { rows, left } = await copyFiles(this, draft, loaded.attachments)
-        files = rows
-        if (left.length) draft.left_out = left
+        try {
+          const { rows, left } = await copyFiles(this, draft, loaded.attachments, (sources, take) => this.fetchFiles(source, sources, take))
+          files = rows
+          if (left.length) draft.left_out = left
+        } catch { return fault("Pigeon couldn’t load the files of this message. Try again.") }
       }
     }
     const box = await this.pack("draft", draft.id, draft)
@@ -733,6 +891,8 @@ export class MailStore {
   }
   // What other people call the owner of an account. Their mail says it, so nobody has to type it in.
   async ownName(a, content) {
+    const chosen = await this.ownerName()
+    if (chosen) return chosen
     const mine = new Set(senders(a).map(address => address.toLowerCase()))
     const named = body => [...body?.to ?? [], ...body?.cc ?? []].filter(person => mine.has(person.address.toLowerCase()))
       .map(person => personName(person.name, person.address)).find(Boolean)
@@ -770,8 +930,9 @@ export class MailStore {
         : "Couldn’t write the draft. Try again.")
     }
   }
+  async shownDrafts() { return (await this.all("draft")).filter(d => !this.removed.has(d.account)) }
   async drafts({ account, limit }) {
-    return (await this.all("draft")).filter(d => !account || d.account === account)
+    return (await this.shownDrafts()).filter(d => !account || d.account === account)
       .sort((a, b) => b.updated - a.updated).slice(0, Math.min(Number(limit) || 200, 200)).map(d => ({
         id: d.id, account: d.account, revision: d.revision, conversation: d.thread, local: false, on_server: true,
         to: d.fields.to, subject: d.fields.subject, preview: d.fields.body.replace(/\s+/g, " ").trim().slice(0, 170), date: d.updated,
@@ -786,7 +947,10 @@ export class MailStore {
       if (!d) return missing()
       if (name === "GetDraft") return { Draft: d }
       if (arg.revision !== d.revision) return fault("This draft changed on another device. Reopen it to see the latest version.")
-      const uncertain = "Delivery is uncertain. Check Sent before you discard this draft or start a new message."
+      const a = await this.get("account", d.account)
+      if (!a) return missing()
+      const uncertain = "Delivery is uncertain. " + (keepsCopies.has(a.provider) ? "Check Sent before you discard this draft or start a new message."
+        : "The message may have gone out, so ask the recipient before you send it again.")
       if (d.sending && name !== "DiscardDraft") return fault(uncertain)
       if (name === "SaveDraft") {
         const f = arg.fields
@@ -816,16 +980,13 @@ export class MailStore {
         return wrong ? fault(wrong) : await this.keepDraft(d)
       }
       if (name === "SendDraft") {
-        const a = await this.get("account", d.account)
-        const outlook = a.provider === "outlook"
-        if (outlook && this.busy.has(a.id)) return fault("Mail is syncing. Try again in a moment.")
-        if (outlook) this.busy.add(a.id)
+        const outlook = a.provider === "outlook", outgoing = Object.assign(structuredClone(d), newIdentity(d.from), { name: await this.ownerName() })
         let saveTracking
         try {
-          const outgoing = structuredClone(d)
           outgoing.files = (d.attachments ?? []).map(file => ({ ...file, read: () => readFile(this, id, file) }))
-          if (outlook && outgoing.files.reduce((sum, file) => sum + file.size, 0) > maxOutlookFiles)
-            return fault("An Outlook account can send up to 3 MB of files. Remove some, or send them from another account.")
+          const limit = d.parent_id ? maxOutlookReply : maxOutlookFiles
+          if (outlook && outgoing.files.reduce((sum, file) => sum + file.size, 0) > limit)
+            return fault(`An Outlook account can send up to ${d.parent_id ? "2 MB of files in a reply" : "3 MB of files"}. Remove some, or send them from another account.`)
           if (d.quote) outgoing.fields.body += "\n\n" + d.quote
           if (d.fields.track_opens === true) saveTracking = await prepareTracking(this, outgoing)
           const token = outlook ? await this.accessToken(a.id) : null
@@ -837,8 +998,8 @@ export class MailStore {
           if (error.uncertain) return fault(uncertain)
           this.put("draft", id, await this.pack("draft", id, d))
           return fault("Pigeon couldn’t send this message. Check the sender and recipients, then try again.")
-        } finally { if (outlook) this.busy.delete(a.id) }
-        this.dropDraft(id)
+        }
+        this.dropDraft(id, keepsCopies.has(a.provider) ? null : await this.pack("sent", id, waitingCopy(outgoing)))
         // A tracking failure after acceptance must never offer a retry.
         if (saveTracking) {
           try { this.storage.transactionSync(saveTracking) } catch {}
@@ -861,10 +1022,12 @@ export class MailStore {
     })
     return { Draft: d }
   }
-  dropDraft(id) {
+  dropDraft(id, copy) {
     this.storage.transactionSync(() => {
       this.remove("draft", id)
-      dropFiles(this, id)
+      // The copy for the Sent folder still needs the files.
+      if (copy) this.put("sent", id, copy)
+      else dropFiles(this, id)
       this.bump()
     })
   }
@@ -876,6 +1039,8 @@ export class MailStore {
       case "CheckNow": await this.syncDue(true); return "Configured"
       case "SubmitMail": return this.change(arg)
       case "ShowInInbox": return this.showInInbox(arg ?? {})
+      case "RemoveAccount": return this.removeAccount(arg ?? {})
+      case "SetName": return this.setName(arg ?? {})
       case "LearnSorting": return { Learned: await learn(this, valid) }
       case "SortingRules": return sortingRules(this, arg?.action)
       case "WriteDraft": return this.write(arg ?? {})

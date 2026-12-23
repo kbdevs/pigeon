@@ -3,18 +3,20 @@ import { Passkeys, authPaths, digest, error, noStore, randomToken, validToken } 
 
 import { MailStore } from "./mail.mjs"
 import { checkPrimary } from "./bulk.mjs"
+import { fillGaps } from "./gaps.mjs"
 import { mailKey, open, seal, sessionKey } from "./vault.mjs"
 import { finishOutlook, startOutlook } from "./outlook.mjs"
 import { imageResponse, pixelPath, recordLoad, tracking } from "./tracking.mjs"
 import { iconResponse } from "./sender-icons.mjs"
 import { historyRequest, runHistory } from "./history.mjs"
 import { learn, overdue } from "./lessons.mjs"
+import { fileSent } from "./sent.mjs"
 const iconPath = /^\/api\/sender-icon\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/
 
 // Browsers cap persistent cookies at 400 days. Renew on launch and inbox refresh.
 const cookieAge = 400 * 24 * 60 * 60
 const reads = new Set(["Directory", "View", "SearchMail", "DraftRows", "ReaderWithBodies", "RichBody", "GetDraft", "Attachment", "WriteDraft", "SortingRules", "UploadPart"])
-const writes = new Set(["CheckNow", "SubmitMail", "ShowInInbox", "BeginDraft", "SaveDraft", "AttachFile", "SendDraft", "DiscardDraft", "LearnSorting"])
+const writes = new Set(["CheckNow", "SubmitMail", "ShowInInbox", "RemoveAccount", "SetName", "BeginDraft", "SaveDraft", "AttachFile", "SendDraft", "DiscardDraft", "LearnSorting"])
 
 function cookie(token, age = cookieAge) {
   return { ...noStore, "set-cookie": `crypt_session=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age}` }
@@ -47,10 +49,10 @@ export default {
     const auth = authPaths.has(url.pathname)
     const tracked = url.pathname === "/api/tracking"
     if (url.search || (!auth && !iconPath.test(url.pathname) && !["/auth/logout", "/api/info", "/api/command", "/api/connect", "/api/accounts",
-      "/api/tracking", "/api/category-history", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)))
+      "/api/tracking", "/api/category-history", "/api/file", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)))
       return error(404, "Not found")
     const post = auth || (tracked && request.method === "POST") ||
-      ["/auth/logout", "/api/command", "/api/accounts", "/api/category-history", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)
+      ["/auth/logout", "/api/command", "/api/accounts", "/api/category-history", "/api/file", "/api/outlook/start", "/api/outlook/finish"].includes(url.pathname)
     if (request.method !== (post ? "POST" : "GET")) return error(405, "Method not allowed")
     const origin = request.headers.get("Origin")
     if ((post || origin || url.pathname === "/api/connect") && origin !== url.origin)
@@ -92,7 +94,7 @@ export class Inbox extends DurableObject {
     const length = Number(request.headers.get("Content-Length"))
     if (request.method === "POST" && path !== "/auth/logout") {
       if (!/^application\/json(?:;|$)/i.test(request.headers.get("Content-Type") || "")) return error(415, "JSON required")
-      const limit = ["/api/accounts", "/api/tracking", "/api/category-history"].includes(path) ? 2048 : path.startsWith("/api/outlook/") ? 16384 :
+      const limit = ["/api/accounts", "/api/tracking", "/api/category-history", "/api/file"].includes(path) ? 2048 : path.startsWith("/api/outlook/") ? 16384 :
         authPaths.has(path) ? 65536 : 4 * 1024 * 1024
       if (!length || length > limit) return error(413, "Invalid body size")
     }
@@ -155,6 +157,12 @@ export class Inbox extends DurableObject {
       const result = await tracking(mail, request.method, input)
       return this.valid(id) ? result : error(401, "Sign in required")
     }
+    // A file goes out while it comes in from the provider, so it never has to fit into memory.
+    if (path === "/api/file") {
+      const result = await mail.file(input ?? {}).catch(() => ({ fault: { reason: "Couldn’t load this file. Try again." } }))
+      if (!this.valid(id)) return error(401, "Sign in required")
+      return result instanceof Response ? result : Response.json(result, { status: 409, headers: noStore })
+    }
     if (path === "/api/accounts") {
       try {
         const result = await mail.add(input, () => this.valid(id))
@@ -187,6 +195,7 @@ export class Inbox extends DurableObject {
       // These take a while. They go on when the phone locks or the app closes.
       if (name === "LearnSorting" || name === "SubmitMail") this.ctx.waitUntil(work.catch(() => {}))
       const answer = await work
+      if (name === "SendDraft" && !answer.fault) this.ctx.waitUntil(new Promise(done => setTimeout(done, 9000)).then(() => fileSent(mail, valid)).catch(() => {}))
       if (name === "CheckNow") await mail.sortPending(valid, true)
       if (!this.valid(id)) return error(401, "Sign in required")
       if (name === "Directory" || name === "CheckNow") {
@@ -198,9 +207,12 @@ export class Inbox extends DurableObject {
           }
           // Show new mail as soon as its account answers. It should not wait for the slowest one.
           if (name === "Directory") await mail.syncDue(false, () => this.refresh())
+          // Before the sorter looks, so it sees more than a subject
+          if (await fillGaps(mail, valid).catch(() => false)) this.refresh()
           if (await mail.sortPending(valid)) this.refresh()
           // The next round files what this finds. A failure here must not hold up anything else.
           if (await checkPrimary(mail, valid).catch(() => false)) this.refresh()
+          await fileSent(mail, valid).catch(() => {})
           await run()
         })())
       }

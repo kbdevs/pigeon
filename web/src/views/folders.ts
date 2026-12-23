@@ -20,12 +20,26 @@ function row(label: Array<Node | string>, count: number, active: boolean, run: (
   count > 0 ? el("span", { class: "nav-count" }, fmtCount(count)) : null)
 }
 
-/** Group, Inbox and trouble of one account. The same choices as in Settings. */
-export function accountMenu(account: AccountEntry, state: AppState, actions: Actions): MenuEntry[] {
+export const groupMenu = (account: AccountEntry, actions: Actions): MenuEntry[] => GROUPS.map((group) => ({
+  label: group, checked: groupOf(account) === group, run: () => { setGroup(account.info.id, group); actions.regroup() } }))
+
+/** How to sign in again: with a new app password, or at Microsoft. */
+export const renewLabel = (account: AccountEntry): string => account.provider === "outlook" ? "Connect Outlook again" : "New app password"
+
+/** Everything else that can happen to one account */
+export function accountMenu(account: AccountEntry, actions: Actions): MenuEntry[] {
+  return [
+    ...(account.trouble ? [{ label: "Check again", icon: "refresh" as const, run: () => actions.checkNow() }] : []),
+    { label: renewLabel(account), icon: "key", run: () => actions.renewAccount(account) },
+    { label: "Remove account", icon: "trash", run: () => actions.removeAccount(account.info.id) },
+  ]
+}
+
+function rowMenu(account: AccountEntry, state: AppState, actions: Actions): MenuEntry[] {
   const { id } = account.info, shown = account.in_inbox !== false
-  return ["Group", ...GROUPS.map((group) => ({ label: group, checked: groupOf(account) === group, run: () => { setGroup(id, group); actions.regroup() } })),
-    ...((state.dir?.accounts.length ?? 0) > 1 ? [null, { label: shown ? "Keep out of Inbox" : "Show in Inbox", icon: "inbox" as const, run: () => void actions.setInInbox(id, !shown) }] : []),
-    ...(account.trouble ? [{ label: "Check again", icon: "refresh" as const, run: () => actions.checkNow() }] : [])]
+  return ["Group", ...groupMenu(account, actions), null,
+    ...((state.dir?.accounts.length ?? 0) > 1 ? [{ label: shown ? "Keep out of Inbox" : "Show in Inbox", icon: "inbox" as const, run: () => void actions.setInInbox(id, !shown) }] : []),
+    ...accountMenu(account, actions)]
 }
 
 /** Every place mail can be. A group is an inbox of its own, and its accounts sit under it. */
@@ -46,7 +60,7 @@ export function mailboxes(state: AppState, actions: Actions): HTMLElement {
       ...accounts.map((account) => {
         const { id, address } = account.info, [local, domain] = address.split("@"), inbox = dir.boxes.find((box) => box.account === id && box.role === "inbox")?.id ?? id
         return row([el("bdi", { class: "nav-address", dir: "ltr" }, local, domain ? el("i", null, "@" + domain) : null)], unreadIn(state, id), scope === inbox, open(inbox), {
-          key: inbox, title: address, note: account.trouble ?? (account.in_inbox === false ? "Not in Inbox" : undefined), menu: () => accountMenu(account, state, actions),
+          key: inbox, title: address, note: account.trouble ?? (account.in_inbox === false ? "Not in Inbox" : undefined), menu: () => rowMenu(account, state, actions),
         })
       })))
   }

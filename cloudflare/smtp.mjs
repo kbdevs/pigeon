@@ -24,19 +24,28 @@ function safeHeader(value, name) {
   return value
 }
 
-function encodeSubject(subject) {
-  safeHeader(subject, "subject")
-  return /^[\x20-\x7e]*$/u.test(subject) ? subject : `=?UTF-8?B?${BufferlessBase64(encoder.encode(subject))}?=`
+/** Some subjects arrive with a tab or a line break in them. A header has one line, so they become spaces. */
+export const oneLine = value => value.replace(/[\x00-\x1f\x7f]+/gu, " ")
+
+function encodeWords(text) {
+  const line = oneLine(text)
+  return /^[\x20-\x7e]*$/u.test(line) ? line : `=?UTF-8?B?${base64(encoder.encode(line))}?=`
 }
 
-function BufferlessBase64(bytes) {
+function sender({ name, from }) {
+  const words = oneLine(name ?? "").trim()
+  if (!words) return from
+  return (/^[\x20-\x7e]+$/u.test(words) ? `"${words.replace(/["\\]/gu, "\\$&")}"` : encodeWords(words)) + ` <${from}>`
+}
+
+export function base64(bytes) {
   let binary = ""
   for (const byte of bytes) binary += String.fromCharCode(byte)
   return btoa(binary)
 }
 
 function base64Lines(text) {
-  const encoded = BufferlessBase64(encoder.encode(text))
+  const encoded = base64(encoder.encode(text))
   return encoded.match(/.{1,76}/gu)?.join("\r\n") || ""
 }
 
@@ -51,7 +60,7 @@ async function* wrapped(parts) {
   if (rest) yield rest + "\r\n"
 }
 
-function fileHead({ name, mime }) {
+export function fileHead({ name, mime }) {
   if (!/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/u.test(mime) || typeof name !== "string" || /[\x00-\x1f\x7f"\\]/u.test(name)) throw new Error("Invalid message file")
   const head = (type, disposition) => `Content-Type: ${mime}; name="${type}"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; ${disposition}\r\n\r\n`
   if (/^[\x20-\x7e]*$/u.test(name)) return head(name, `filename="${name}"`)
@@ -62,7 +71,7 @@ function fileHead({ name, mime }) {
     if (exact.length + next.length > 900) break
     exact += next
   }
-  return head(`=?UTF-8?B?${BufferlessBase64(encoder.encode(name))}?=`, "filename*=UTF-8''" + exact)
+  return head(`=?UTF-8?B?${base64(encoder.encode(name))}?=`, "filename*=UTF-8''" + exact)
 }
 
 function cleanRecipients(draft) {
@@ -85,15 +94,23 @@ function cleanFrom(account, draft) {
   return from
 }
 
+/** An ID and a date of our own, so the copy in Sent is the same message. iCloud drops IDs with a long first half or an incomplete domain. */
+export const newIdentity = from => ({ messageID: `<${crypto.randomUUID().replaceAll("-", "")}@${new URL("https://" + from.split("@").at(-1)).hostname}>`, date: Date.now() })
+
 // The message in pieces that end with a line, so a large one never has to fit into memory at once
-async function* makeMessage(account, draft, groups, from) {
+async function* makeMessage(draft, groups, from) {
   const fields = draft.fields
   if (typeof fields.body !== "string") throw new Error("Invalid message body")
+  if (typeof fields.subject !== "string") throw new Error("Invalid subject")
   const headers = [
-    `From: ${from}`,
+    `From: ${sender({ name: draft.name, from })}`,
     groups.to.length ? `To: ${groups.to.join(", ")}` : null,
     groups.cc.length ? `Cc: ${groups.cc.join(", ")}` : null,
-    `Subject: ${encodeSubject(fields.subject)}`,
+    // Only the copy in Sent says who else got it.
+    draft.copy && groups.bcc.length ? `Bcc: ${groups.bcc.join(", ")}` : null,
+    `Subject: ${encodeWords(fields.subject)}`,
+    draft.date ? `Date: ${new Date(draft.date).toUTCString().replace("GMT", "+0000")}` : null,
+    draft.messageID ? `Message-ID: ${safeHeader(draft.messageID, "message id")}` : null,
     "MIME-Version: 1.0",
   ].filter(Boolean)
   if (draft.parent_id != null) headers.push(`In-Reply-To: ${safeHeader(draft.parent_id, "parent id")}`)
@@ -108,7 +125,8 @@ async function* makeMessage(account, draft, groups, from) {
     const boundary = "pigeon-" + crypto.randomUUID()
     return make(`Content-Type: multipart/${type}; boundary="${boundary}"\r\n\r\n`, `--${boundary}\r\n`, `--${boundary}--\r\n`)
   }
-  const text = !draft.trackingURL ? part("plain", fields.body) : several("alternative", (open, next, close) =>
+  // Opening the copy in Sent must not count as the first open.
+  const text = !draft.trackingURL || draft.copy ? part("plain", fields.body) : several("alternative", (open, next, close) =>
     open + next + part("plain", fields.body) + next + part("html", trackedBody(draft)) + close)
   const files = draft.files ?? []
   if (!files.length) return yield head + text
@@ -120,6 +138,21 @@ async function* makeMessage(account, draft, groups, from) {
     }
     yield close
   })
+}
+
+/** The message for the Sent folder: how long it is, and its pieces. */
+export async function sentCopy(draft) {
+  const { groups } = cleanRecipients(draft), make = () => makeMessage({ ...draft, copy: true }, groups, draft.from)
+  let size = 0
+  for await (const piece of make()) size += encoder.encode(piece).length
+  return { messageID: draft.messageID, date: draft.date, size, pieces: make() }
+}
+
+/** The whole message at once, for a provider that takes it that way. */
+export async function wholeMessage(draft) {
+  const pieces = []
+  for await (const piece of makeMessage(draft, cleanRecipients(draft).groups, draft.from)) pieces.push(piece)
+  return pieces.join("")
 }
 
 function withTimeout(promise, ms) {
@@ -192,9 +225,9 @@ async function session(account, operation, connect, ms) {
     }
     await write("AUTH LOGIN\r\n")
     await expect([334])
-    await write(`${BufferlessBase64(encoder.encode(account.address))}\r\n`)
+    await write(`${base64(encoder.encode(account.address))}\r\n`)
     await expect([334])
-    await write(`${BufferlessBase64(encoder.encode(account.password))}\r\n`)
+    await write(`${base64(encoder.encode(account.password))}\r\n`)
     const auth = await response()
     if (auth.code !== 235) {
       const error = new Error("SMTP authentication failed")
@@ -233,7 +266,7 @@ export async function sendSmtp(account, draft, options = {}) {
   const from = cleanFrom(account, draft)
   const { groups, recipients } = cleanRecipients(draft)
   // What is wrong with the message itself comes out before anything is sent.
-  const message = makeMessage(account, draft, groups, from), first = await message.next()
+  const message = makeMessage(draft, groups, from), first = await message.next()
   return session(account, async ({ write, expect, allow }) => {
     await write(`MAIL FROM:<${from}>\r\n`)
     await expect([250])

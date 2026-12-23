@@ -147,13 +147,15 @@ function status(c: ComposeState): string {
 
 function files(c: ComposeState, compose: Composers): HTMLElement | null {
   const done = c.draft?.attachments ?? []
-  if (!done.length && !c.uploads.length) return null
+  if (!done.length && !c.uploads.length && !c.coming.length) return null
   const card = (id: string, name: string, size: number | undefined, sent?: number) => el("span", { class: "file", dataset: { key: id } },
     icon("paperclip", 14), el("span", { class: "file-name", title: name }, name), size === undefined ? null : el("span", { class: "file-size" }, fmtBytes(size)),
     el("button", { class: "file-x", type: "button", "aria-label": `Remove ${name}`, onClick: () => compose.removeFile(c, id) }, icon("close", 13)),
     sent === undefined || !size ? null : el("span", { class: "file-bar", role: "progressbar", "aria-label": `Attaching ${name}`, "aria-valuenow": Math.round(sent / size * 100) },
       el("span", { style: `transform: scaleX(${Math.max(0.04, sent / size)})` })))
-  return el("div", { class: "files" }, ...done.map((file) => card(file.id, file.name || "Attachment", file.size)),
+  const coming = c.coming.map((file) => el("span", { class: "file", dataset: { key: `coming-${file.id}` } }, icon("paperclip", 14), el("span", { class: "file-name", title: file.name }, file.name || "Attachment"),
+    el("span", { class: "file-size" }, c.error ? "Not added" : "Adding…")))
+  return el("div", { class: "files" }, ...coming, ...done.map((file) => card(file.id, file.name || "Attachment", file.size)),
     ...c.uploads.map((file) => card(file.id, file.name, file.size, file.sent)))
 }
 
@@ -258,7 +260,7 @@ export function renderComposer(c: ComposeState, state: AppState, compose: Compos
     c.showQuote && c.draft?.quote ? el("div", { class: "composer-quote" }, memo(el("div", { class: "letter is-quote" }, compactMessageLinks(renderPlainText(c.draft.quote))), c.draft.quote),
       el("button", { class: "text-btn", type: "button", onClick: () => compose.removeQuote(c) }, "Remove quote")) : null,
     files(c, compose),
-    c.draft?.left_out?.length ? el("p", { class: "composer-note" }, `${c.draft.left_out.map((name) => `“${name}”`).join(", ")} ${c.draft.left_out.length === 1 ? "is" : "are"} too large to forward.`) : null)
+    c.draft?.left_out?.length ? el("p", { class: "composer-note" }, `${c.draft.left_out.map((name) => `“${name}”`).join(", ")} ${c.draft.left_out.length === 1 ? "isn’t" : "aren’t"} included. Files can add up to 10 MB in one message.`) : null)
 
   const tools = el("footer", { class: "composer-tools" },
     canSend ? el("button", {

@@ -11,20 +11,31 @@ afterAll(() => GlobalRegistrator.unregister())
 
 const day = 86_400_000, now = Date.now()
 export const message = (n, subject = `Essay ${n}`) => ({ id: `m${n}`, subject, date: now - n * day, unread: false, category: "Primary" })
-export const box = { revision: 1, mail: [], calls: [], hold: null, refuse: null, drafts: new Map(), sent: [], write: null }
+export const box = { revision: 1, mail: [], calls: [], hold: null, refuse: null, drafts: new Map(), sent: [], write: null, name: "", accounts: [], files: [], post: null }
 const thread = ({ id, subject, date, unread, category }) => ({ key: { account: "a", id }, participants: "Lee Park", people: [], lead: id, mailboxes: [], fresh: false,
   impostor: null, signin: null, facts: { account: "a", id, subject, date, category, team: false, unread, starred: false, attachment: false,
     invite: false, messages: 1, sender: "Lee Park", sender_icon: null, preview: "", sender_address: "lee@example.org", unread_count: 0, draft: false } })
 const count = () => ({ total: box.mail.length, unread: box.mail.filter((m) => m.unread).length })
 const inbox = (id, account) => ({ id, name: "Inbox", role: "inbox", count: count(), account, leaf: "Inbox", depth: 0, hidden: false, parent: null })
-const account = (id, address) => ({ info: { id, name: address, address, kind: "pigeon", owner: id }, identities: [{ address, name: "", default: true, verified: true }], sender_aliases: [], trouble: null, sync: "Idle",
+const account = (id, address) => ({ info: { id, name: address, address, kind: "pigeon", owner: id }, identities: [{ address, name: "", default: true, verified: true }], sender_aliases: [], trouble: null, needs_sign_in: false, provider: "gmail", sync: "Idle",
   rights: { can_draft: true, can_send: true, open: true, mark: "Remote", star: "Remote", archive: "Remote", trash: "Remote", remote_writes: true } })
 const rowsFor = ({ tab, unread }) => box.mail.filter((m) => (!tab || tab === "all" || m.category.toLowerCase() === tab) && (!unread || m.unread))
 const html = { m5: "<p>Hello <b>there</b></p>", m6: "<table><tr><td>Sale</td></tr></table>" }
 let serial = 0
 export const answers = {
-  Directory: () => ({ Directory: { revision: box.revision, inbox: count(), starred: { total: 0, unread: 0 }, unified: [inbox("@inboxes", "")], boxes: [inbox("a/inbox", "a"), inbox("b/inbox", "b")],
-    accounts: [account("a", "me@example.org"), account("b", "work@northstar.example")] } }),
+  Directory: () => ({ Directory: { revision: box.revision, inbox: count(), starred: { total: 0, unread: 0 }, unified: [inbox("@inboxes", "")], boxes: box.accounts.map(({ info }) => inbox(`${info.id}/inbox`, info.id)),
+    accounts: structuredClone(box.accounts), name: box.name } }),
+  RemoveAccount: ({ account }) => {
+    if (box.refuse) return { fault: { reason: box.refuse } }
+    box.accounts = box.accounts.filter(({ info }) => info.id !== account)
+    box.revision++
+    return "Removed"
+  },
+  SetName: ({ name }) => {
+    if (box.refuse) return { fault: { reason: box.refuse } }
+    box.name = name.trim()
+    return "Configured"
+  },
   View: ({ route, after, limit }) => {
     const found = rowsFor(route), from = Number(after) || 0, next = from + limit < found.length ? String(from + limit) : null
     return { View: { revision: box.revision, clock: { now_ms: Date.now(), offset_s: 0, zone: "UTC", hour12: true }, title: "Mail", count: count(), rows_total: found.length,
@@ -36,12 +47,14 @@ export const answers = {
     return { SearchPage: { revision: box.revision, top: from, total: found.length, more: !!next, next, hits: found.slice(from, from + limit).map((m) => ({ row: thread(m) })) } }
   },
   ReaderWithBodies: ({ key }) => ({ ReaderWithBodies: { page: { earlier: null, total: 1, key, title: "Essay", revision: box.revision, messages: [{ text: "Hello\n\n> Older", content: "Loaded", from_me: false, signin: null,
-    header: { id: key.id, date: now, from: { name: "Lee Park", address: "lee@example.org" }, to: [{ name: "", address: "me@example.org" }], cc: [{ name: "Kim", address: "kim@example.org" }], attachments: [], parts: [], mime: "text/html", preview: "", quoted: null, unread: false, starred: false } }] },
+    header: { id: key.id, date: now, from: { name: "Lee Park", address: "lee@example.org" }, to: [{ name: "", address: "me@example.org" }], cc: [{ name: "Kim", address: "kim@example.org" }], attachments: box.files, parts: [], mime: "text/html", preview: "", quoted: null, unread: false, starred: false } }] },
     bodies: html[key.id] ? [[key.id, { html: html[key.id] }]] : [] } }),
   DraftRows: () => ({ DraftRows: [...box.drafts.values()].map((d) => ({ id: d.id, account: d.account, revision: d.revision, conversation: d.thread, to: d.fields.to, subject: d.fields.subject, preview: d.fields.body, date: now })) }),
-  BeginDraft: ({ account, mode, parent }) => {
+  BeginDraft: async ({ account, mode, parent }) => {
+    await box.hold
+    if (box.refuse) return { fault: { reason: box.refuse } }
     const Draft = { account, id: `d${++serial}`, mode, fields: { to: mode === "New" || mode === "Forward" ? [] : ["lee@example.org"], cc: mode === "ReplyAll" ? ["kim@example.org"] : [], bcc: [], subject: mode === "New" ? "" : `${mode === "Forward" ? "Fwd" : "Re"}: Essay`, body: "" },
-      from: "me@example.org", revision: 1, thread: parent ?? null, attachments: [], quote: parent ? "On Mon, Lee wrote:\n> Hello" : "" }
+      from: "me@example.org", revision: 1, thread: parent ?? null, attachments: mode === "Forward" ? box.files.map(({ id, name, size }) => ({ id: "f" + id, name, size })) : [], quote: parent ? "On Mon, Lee wrote:\n> Hello" : "" }
     box.drafts.set(Draft.id, Draft)
     return { Draft: structuredClone(Draft) }
   },
@@ -71,6 +84,7 @@ export const answers = {
 }
 globalThis.fetch = async (path, init) => {
   if (path === "/api/info") return Response.json({ version: "1.0", protocol: 1 })
+  if (path === "/api/accounts" || path === "/api/file") return box.post(JSON.parse(init.body))
   const { command } = JSON.parse(init.body), name = typeof command === "string" ? command : Object.keys(command)[0]
   box.calls.push(name)
   const answer = await answers[name](command[name])
@@ -124,13 +138,14 @@ export const watching = async (during) => {
 }
 
 const fill = () => Array.from({ length: 60 }, (_, i) => message(i + 1))
+const everyone = () => [account("a", "me@example.org"), account("b", "work@northstar.example")]
 
 /** Opens the page once for every test in a file. */
 export async function start() {
   document.body.innerHTML = '<div id="app"></div>'
   // Pictures from the web need a real browser.
   localStorage.setItem("pigeon.web.prefs.v1", JSON.stringify({ images: false }))
-  box.mail = fill()
+  Object.assign(box, { mail: fill(), accounts: everyone() })
   await import("./main.ts")
 }
 
@@ -140,7 +155,7 @@ export async function startOver() {
   for (const composer of document.querySelectorAll(".composer")) press("Escape", composer)
   leave()
   await Bun.sleep(30)
-  Object.assign(box, { mail: fill(), hold: null, refuse: null, sent: [], write: null })
+  Object.assign(box, { mail: fill(), hold: null, refuse: null, sent: [], write: null, name: "", files: [], post: null, accounts: everyone() })
   box.drafts.clear()
   box.revision++
   $(".brand") ?? await until(() => $(".brand"))

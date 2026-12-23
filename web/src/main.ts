@@ -7,7 +7,7 @@ import "./styles/overlays.css"
 import { startAuthentication, startRegistration, type PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser"
 import type { Actions } from "./actions"
 import {
-  AuthError, CommandFault, type SocketHandle, addAccount as postAccount, authenticationOptions, cmd, connectSocket, fetchInfo, finishOutlookConnection, logout,
+  AuthError, CommandFault, type SocketHandle, addAccount as postAccount, authenticationOptions, cmd, connectSocket, fetchFile, fetchInfo, finishOutlookConnection, logout,
   registrationOptions, settled, setUnauthorizedHandler, startOutlookConnection, vaultProof, verifyAuthentication, verifyRegistration,
 } from "./api"
 import { createComposers } from "./compose"
@@ -18,7 +18,7 @@ import { remember } from "./people"
 import { CATEGORIES, draftCursorId, isDraftsScope, isInboxScope, placeTitle, threadCursorId, visibleThreads, wireScope } from "./state"
 import { TEXT_SIZES, applyPrefs, isUiKind, loadPrefs, savePrefs } from "./theme"
 import type {
-  AppState, AttachmentData, Category, ComposeState, ConvKey, DirectoryData, DraftData, DraftRowData, Prefs, ReaderWithBodiesData, SearchHit, SearchPageData, SortingRules, ThreadRow,
+  AppState, Category, ComposeState, ConvKey, DirectoryData, DraftData, DraftRowData, Prefs, ReaderWithBodiesData, SearchHit, SearchPageData, SortingRules, ThreadRow,
   ToastState, ViewData, ViewRow,
 } from "./types"
 import { UNDO_MS, commitHeld, dropHeld, hold, holding, undoLatest } from "./undo"
@@ -30,7 +30,7 @@ import { renderLogin } from "./views/login"
 import { closeMenu, menuOpen, openMenu } from "./views/menu"
 import { renderPalette, renderPaletteList } from "./views/palette"
 import { answers } from "./views/reader"
-import { clearSettings, openAccountForm, renderSettings } from "./views/settings"
+import { clearSettings, openAccountForm, openRenewForm, renderSettings } from "./views/settings"
 import { renderShell, splits } from "./views/shell"
 
 const PAGE_LIMIT = 40
@@ -107,7 +107,7 @@ function render(): void {
 // What the open overlay was built from. While this stays the same, a refresh leaves it alone, with whatever someone types there.
 function overlayContent(): string {
   const { paletteOpen, settingsOpen, foldersOpen, dir, draftRows, scope, prefs } = state
-  return JSON.stringify([paletteOpen, settingsOpen && [settingsOpen, settingsOpen === "accounts" && dir?.accounts, prefs], foldersOpen && [dir, draftRows.length, scope]])
+  return JSON.stringify([paletteOpen, settingsOpen && [settingsOpen, settingsOpen === "accounts" && [dir?.accounts, dir?.name], prefs], foldersOpen && [dir, draftRows.length, scope]])
 }
 
 function renderOverlay(): void {
@@ -228,6 +228,7 @@ function enterLogin(error = ""): void {
   dropHeld()
   forgetLogos()
   underway.clear()
+  leaving.clear()
   state.epoch += 1
   readerSeq += 1
   rowsRevision = hitsRevision = -1
@@ -249,12 +250,23 @@ setUnauthorizedHandler(() => enterLogin(""))
 
 // Loading
 
+// Accounts someone just removed. The server still has them until Undo is gone.
+const leaving = new Set<string>()
+const stays = (row: ViewRow) => "Heading" in row || !leaving.has(row.Thread.key.account)
+
+function withoutLeaving(dir: DirectoryData): DirectoryData {
+  if (!leaving.size) return dir
+  const gone = dir.boxes.filter((box) => leaving.has(box.account) && dir.accounts.find((a) => a.info.id === box.account)?.in_inbox !== false)
+  const inbox = gone.reduce((left, { count }) => ({ total: left.total - count.total, unread: left.unread - count.unread }), dir.inbox)
+  return { ...dir, inbox, accounts: dir.accounts.filter((a) => !leaving.has(a.info.id)), boxes: dir.boxes.filter((box) => !leaving.has(box.account)) }
+}
+
 async function loadDirectory(): Promise<DirectoryData | null> {
   const session = state.info
   try {
     const { Directory } = await cmd<{ Directory: DirectoryData }>("Directory")
     if (!session || session !== state.info || !Directory) return null
-    state.dir = Directory
+    state.dir = withoutLeaving(Directory)
     state.revision = Math.max(state.revision, Directory.revision)
     return Directory
   } catch (err) {
@@ -340,7 +352,7 @@ async function loadView(opts: { more?: boolean; quiet?: boolean } = {}): Promise
     state.revision = Math.max(state.revision, view.revision)
     if (isInboxScope(state) && !view.tabs.some((tab) => tab.id === state.tab)) state.tab = view.active_tab
     state.nextCursor = view.next ?? null
-    state.rows = more ? joinRows(state.rows, view.rows) : view.rows
+    state.rows = (more ? joinRows(state.rows, view.rows) : view.rows).filter(stays)
     if (!more) rowsRevision = view.revision
     // The rows above this page are older than it.
     else if (rowsRevision !== view.revision) scheduleRefresh()
@@ -439,7 +451,7 @@ function openConversation(key: ConvKey, row: ThreadRow | null, order?: ConvKey[]
   state.cursorKey = threadCursorId(key)
   state.reader = {
     key, row, order: order ?? visibleThreads(state).map((item) => item.key), backLabel: state.searchQuery !== null ? "search" : placeTitle(state),
-    loading: true, error: "", page: null, bodies: new Map(), copiedCode: null, showQuoted: new Set(), imagesAllowed: new Set(), otherView: new Set(), details: new Set(), downloading: new Set(),
+    loading: true, error: "", page: null, bodies: new Map(), copiedCode: null, showQuoted: new Set(), imagesAllowed: new Set(), otherView: new Set(), details: new Set(), downloading: new Map(),
   }
   if (row) remember({ name: row.facts.sender, address: row.facts.sender_address })
   render()
@@ -714,8 +726,8 @@ const actions: Actions = {
   },
 
   async addAccount(provider, address, password, alias) {
-    await postAccount({ provider, address, password, ...(provider === "icloud" && alias ? { alias } : {}) })
-    showToast(`${address} added. Its mail arrives in a moment.`)
+    const { updated } = await postAccount({ provider, address, password, ...(provider === "icloud" && alias ? { alias } : {}) })
+    showToast(updated ? "New app password saved" : `${address} added. Its mail arrives in a moment.`)
     await Promise.allSettled([loadDirectory(), loadView({ quiet: true })])
     render()
   },
@@ -733,6 +745,46 @@ const actions: Actions = {
     }
     await Promise.allSettled([loadDirectory(), loadView({ quiet: true })])
     render()
+  },
+
+  renewAccount(account) {
+    if (account.provider === "outlook") return void actions.connectOutlook()
+    openRenewForm(account.info.id)
+    actions.openSettings("accounts")
+    queueMicrotask(() => document.getElementById("renew-password")?.focus())
+  },
+
+  removeAccount(account) {
+    const entry = state.dir?.accounts.find((a) => a.info.id === account)
+    if (!entry || !state.dir) return
+    const showing = state.dir.boxes.some((box) => box.account === account && box.id === state.scope)
+    const done = async () => {
+      leaving.delete(account)
+      await Promise.allSettled([loadDirectory(), loadView({ quiet: true }), loadDraftRows()])
+      render()
+    }
+    leaving.add(account)
+    state.dir = withoutLeaving(state.dir)
+    state.rows = state.rows.filter(stays)
+    if (state.reader?.key.account === account) leaveReader()
+    if (showing) actions.openScope("@inboxes")
+    render()
+    withUndo(`${entry.info.address} removed`, (now) => void cmd({ RemoveAccount: { account } }, { keepalive: now })
+      .catch((err: unknown) => handleError(err, "Couldn’t remove the account. Check your connection and try again.")).then(() => now ? undefined : done()), () => void done())
+  },
+
+  async setName(name) {
+    if (!state.dir || name.trim() === (state.dir.name ?? "")) return
+    const before = state.dir.name
+    state.dir.name = name.trim()
+    try {
+      await cmd({ SetName: { name } })
+      showToast(name.trim() ? "Name saved" : "Name removed")
+    } catch (err) {
+      if (state.dir) state.dir.name = before
+      handleError(err, "Couldn’t save your name. Check your connection and try again.")
+      throw err
+    }
   },
 
   async connectOutlook() {
@@ -919,8 +971,9 @@ const actions: Actions = {
       await cmd({ CheckNow: null })
       const dir = await loadDirectory()
       await reloadList()
-      const failed = dir?.accounts.find((account) => account.trouble)
-      showToast(failed ? `${failed.info.address}: ${failed.trouble}` : "You’re up to date", failed ? "warn" : "quiet")
+      const failed = dir?.accounts.find((account) => account.needs_sign_in) ?? dir?.accounts.find((account) => account.trouble)
+      showToast(failed ? `${failed.info.address}: ${failed.trouble}` : "You’re up to date", failed ? "warn" : "quiet",
+        failed?.needs_sign_in ? { label: failed.provider === "outlook" ? "Connect" : "New password", run: () => actions.renewAccount(failed) } : undefined)
     } catch (err) {
       handleError(err, "Couldn’t check mail. Check your connection and try again.")
     } finally {
@@ -1019,13 +1072,19 @@ const actions: Actions = {
     const reader = state.reader, id = `${message}\x1f${file.id}`
     if (!file.downloadable) return void showToast("This file is too large to open here. Open the message with your mail provider.", "warn")
     if (!reader || reader.downloading.has(id)) return
-    reader.downloading.add(id)
+    let painted = performance.now()
+    reader.downloading.set(id, 0)
     render()
     try {
-      const { Attachment } = await cmd<{ Attachment: AttachmentData }>({ Attachment: { key, message, part: file.id } })
-      const bytes = Uint8Array.from(atob(Attachment.data || ""), (letter) => letter.charCodeAt(0))
-      const url = URL.createObjectURL(new Blob([bytes], { type: Attachment.mime || file.mime || "application/octet-stream" }))
-      const link = document.body.appendChild(el("a", { href: url, download: Attachment.name || file.name || "attachment" }))
+      const bytes = await fetchFile(key, file.id, (here) => {
+        // The size comes from the mail provider and is a little too high.
+        reader.downloading.set(id, Math.min(here / Math.max(file.size, 1), 1))
+        if (performance.now() - painted < 120 || state.reader !== reader) return
+        painted = performance.now()
+        render()
+      })
+      const url = URL.createObjectURL(new Blob([bytes], { type: file.mime || "application/octet-stream" }))
+      const link = document.body.appendChild(el("a", { href: url, download: file.name || "attachment" }))
       link.click()
       link.remove()
       window.setTimeout(() => URL.revokeObjectURL(url), 30_000)

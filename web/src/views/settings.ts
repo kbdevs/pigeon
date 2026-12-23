@@ -6,7 +6,7 @@ import { icon, type IconName } from "../icons"
 import { groupOf } from "../people"
 import { DENSITIES, TEXT_SIZES } from "../theme"
 import type { AccountEntry, AppState, SettingsPage, SortingRules } from "../types"
-import { accountMenu } from "./folders"
+import { accountMenu, groupMenu, renewLabel } from "./folders"
 import { openMenu } from "./menu"
 import { LAYOUTS } from "./shell"
 import { renderTracking } from "./tracking"
@@ -21,17 +21,27 @@ const PAGES: Array<{ id: SettingsPage; name: string; symbol: IconName }> = [
 // What the open page needs to know. It lives as long as Settings is open.
 const emptyForm = { open: false, provider: "" as AccountProvider | "", picked: false, address: "", password: "", alias: "", error: "", busy: false }
 const form = { ...emptyForm }
+const emptyRenewal = { account: "", password: "", error: "", busy: false }
+const renewal = { ...emptyRenewal }
+/** What is typed into the name field, until it is saved */
+const owner: { name: string | null; busy: boolean } = { name: null, busy: false }
 const idle: HistoryState = { state: "idle", id: "", since: "", total: 0, done: 0, failed: 0, estimatedUSD: 0, unavailable: 0 }
 const earlier = { since: "", result: idle, busy: false, error: "", timer: 0, run: 0 }
 const sorting: { rules: SortingRules | null; busy: boolean; error: string; timer: number; run: number } = { rules: null, busy: false, error: "", timer: 0, run: 0 }
 let repaint: (() => void) | null = null
 
 export function openAccountForm(): void { form.open = true }
+export function openRenewForm(account: string): void {
+  Object.assign(renewal, emptyRenewal, { account })
+  repaint?.()
+}
 
 export function clearSettings(): void {
   window.clearTimeout(earlier.timer)
   window.clearTimeout(sorting.timer)
   Object.assign(form, emptyForm)
+  Object.assign(renewal, emptyRenewal)
+  Object.assign(owner, { name: null, busy: false })
   Object.assign(earlier, { since: "", result: idle, busy: false, error: "", timer: 0, run: earlier.run + 1 })
   Object.assign(sorting, { rules: null, busy: false, error: "", timer: 0, run: sorting.run + 1 })
   repaint = null
@@ -75,12 +85,66 @@ const PROVIDERS: Array<{ id: AccountProvider; name: string; help: string; href: 
   { id: "zoho", name: "Zoho", help: "Create a Zoho app password", href: "https://help.zoho.com/portal/en/kb/accounts/manage-your-zoho-account/security/articles/app-passwords", domains: /^zoho\.[a-z.]+$/ },
 ]
 
-function accountRow(account: AccountEntry, state: AppState, actions: Actions, several: boolean): HTMLElement {
-  const { id, address } = account.info
-  return el("div", { class: "set-row", dataset: { key: id } },
-    el("div", { class: "set-label" }, el("bdi", { dir: "ltr" }, address), account.trouble ? el("span", { class: "set-trouble" }, icon("alert", 14), account.trouble) : null),
-    several ? el("button", { class: "set-pick", type: "button", "aria-haspopup": "menu", "aria-label": `Group for ${address}, ${groupOf(account)}`, onClick: (ev: MouseEvent) => openMenu(ev.currentTarget as HTMLElement, address, accountMenu(account, state, actions), "end") }, groupOf(account), icon("chevronDown", 13)) : null,
-    several ? toggle(`Show ${address} in Inbox`, account.in_inbox !== false, (on) => void actions.setInInbox(id, on), `in-inbox-${id}`) : null)
+function accountRow(account: AccountEntry, actions: Actions, several: boolean): HTMLElement {
+  const { id, address } = account.info, renewing = renewal.account === id
+  return el("div", { class: "set-account", dataset: { key: id } }, el("div", { class: "set-row" },
+    el("div", { class: "set-label" }, el("bdi", { dir: "ltr" }, address), account.trouble ? el("span", { class: "set-trouble" }, icon("alert", 14), account.trouble) : null,
+      account.needs_sign_in && !renewing ? el("button", { class: "pill set-renew", type: "button", onClick: () => actions.renewAccount(account) }, renewLabel(account)) : null),
+    several ? el("button", { class: "set-pick", type: "button", "aria-haspopup": "menu", "aria-label": `Group for ${address}, ${groupOf(account)}`, onClick: (ev: MouseEvent) => openMenu(ev.currentTarget as HTMLElement, address, groupMenu(account, actions), "end") }, groupOf(account), icon("chevronDown", 13)) : null,
+    several ? el("span", { class: "set-inline", "aria-hidden": "true" }, "In Inbox") : null,
+    several ? toggle(`Show ${address} in Inbox`, account.in_inbox !== false, (on) => void actions.setInInbox(id, on), `in-inbox-${id}`) : null,
+    el("button", { class: "icon-btn", type: "button", "aria-haspopup": "menu", "aria-label": `More for ${address}`, dataset: { tip: "More" }, onClick: (ev: MouseEvent) => openMenu(ev.currentTarget as HTMLElement, address, accountMenu(account, actions), "end") }, icon("more", 18))),
+  renewing ? renewForm(account, actions) : null)
+}
+
+/** The account stays as it is. Only the way in is new. */
+function renewForm(account: AccountEntry, actions: Actions): HTMLElement {
+  const provider = PROVIDERS.find((other) => other.id === account.provider), { address, id } = account.info
+  const close = () => { Object.assign(renewal, emptyRenewal); repaint?.() }
+  return el("form", {
+    class: "set-form is-renewal", id: "renew-form",
+    onKeydown: (ev: KeyboardEvent) => { if (ev.key === "Escape") { ev.stopPropagation(); close() } },
+    onSubmit: async (ev: SubmitEvent) => {
+      ev.preventDefault()
+      if (renewal.busy || !renewal.password.trim() || !provider) return
+      Object.assign(renewal, { busy: true, error: "" })
+      repaint?.()
+      try {
+        await actions.addAccount(provider.id, address, renewal.password)
+        if (renewal.account === id) Object.assign(renewal, emptyRenewal)
+      } catch (err) {
+        if (!(err instanceof Error && err.name === "AuthError")) renewal.error = err instanceof Error ? err.message : "Couldn’t save the app password. Try again."
+      }
+      renewal.busy = false
+      repaint?.()
+    },
+  },
+  el("label", { class: "set-field" }, el("span", null, "New app password"), el("input", {
+    class: "set-input", id: "renew-password", name: "password", type: "password", autocomplete: "new-password", required: true, value: renewal.password,
+    onInput: (ev: Event) => { renewal.password = (ev.currentTarget as HTMLInputElement).value } })),
+  provider ? el("p", { class: "set-note" }, el("a", { href: provider.href, target: "_blank", rel: "noopener noreferrer" }, provider.help), ". The old one stops working when you change the password of your account.") : null,
+  renewal.error ? el("p", { class: "set-problem", role: "alert" }, icon("alert", 15), el("span", null, renewal.error)) : null,
+  el("div", { class: "set-actions" }, el("button", { class: "solid", type: "submit", disabled: renewal.busy }, renewal.busy ? "Checking…" : "Save"),
+    el("button", { class: "pill", type: "button", disabled: renewal.busy, onClick: close }, "Cancel")))
+}
+
+function ownerName(state: AppState, actions: Actions): HTMLElement {
+  const save = async () => {
+    if (owner.name === null || owner.busy) return
+    owner.busy = true
+    // What could not be saved stays in the field.
+    await actions.setName(owner.name).then(() => { owner.name = null }, () => {})
+    owner.busy = false
+    repaint?.()
+  }
+  return el("section", { class: "set-block" }, el("div", { class: "set-rows" }, el("div", { class: "set-row" },
+    el("label", { class: "set-label", for: "owner-name" }, "Your name", el("span", null, "People see it next to your address. Leave it empty to show only the address.")),
+    el("input", {
+      class: "set-input is-name", id: "owner-name", name: "name", type: "text", autocomplete: "name", spellcheck: "false", maxlength: "100", placeholder: "Not set", value: owner.name ?? state.dir?.name ?? "",
+      onInput: (ev: Event) => { owner.name = (ev.currentTarget as HTMLInputElement).value },
+      onKeydown: (ev: KeyboardEvent) => { if (ev.key === "Enter" && !ev.isComposing) (ev.currentTarget as HTMLInputElement).blur() },
+      onBlur: () => void save(),
+    }))))
 }
 
 function accountForm(actions: Actions, first: boolean): HTMLElement {
@@ -130,8 +194,9 @@ function accounts(state: AppState, actions: Actions): HTMLElement[] {
   const all = state.dir?.accounts ?? [], several = all.length > 1, adding = form.open || !all.length
   const outlook = state.info?.outlook ? el("button", { class: "pill", type: "button", onClick: () => void actions.connectOutlook() }, "Connect Outlook") : null
   return [
+    all.length ? ownerName(state, actions) : null,
     all.length ? el("section", { class: "set-block" }, several ? el("div", { class: "set-columns" }, el("span", null, "Group"), el("span", null, "In Inbox")) : null,
-      el("div", { class: "set-rows" }, ...all.map((account) => accountRow(account, state, actions, several))),
+      el("div", { class: "set-rows" }, ...all.map((account) => accountRow(account, actions, several))),
       several ? el("p", { class: "set-note" }, "Turn an account off to keep its mail out of Inbox. You’ll still find it in its group and in search.") : null) : null,
     adding ? el("section", { class: "set-block" }, el("h3", { class: "set-title" }, "Add account"), accountForm(actions, !all.length),
       outlook ? el("div", { class: "set-actions is-apart" }, outlook) : null)

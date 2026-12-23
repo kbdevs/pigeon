@@ -58,7 +58,7 @@ export function createComposers(host: ComposeHost) {
   function make(mode: DraftMode, account: string, place: ComposeState["place"]): ComposeState {
     const c: ComposeState = {
       id: `composer-${++serial}`, draft: null, account, mode, parent: null, place, size: "normal", from: "", toText: "", ccText: "", bccText: "",
-      subject: "", body: "", trackOpens: false, copies: false, editSubject: mode === "New" || mode === "Forward", showQuote: false, fresh: true,
+      subject: "", body: "", trackOpens: false, copies: false, coming: [], editSubject: mode === "New" || mode === "Forward", showQuote: false, fresh: true,
       touched: new Set(), dirty: false, work: Promise.resolve(), saving: null, timer: 0, uploads: [], error: "",
       writer: { phase: "resting", wish: "", problem: "", last: null }, suggest: null,
     }
@@ -119,6 +119,8 @@ export function createComposers(host: ComposeHost) {
     if (parent) {
       c.parent = parent
       guess(c, header, row)
+      // The server gets large files from the mail provider first, which takes a few seconds.
+      if (mode === "Forward") c.coming = (header?.attachments ?? []).filter((file) => !file.inline).map(({ id, name, size }) => ({ id, name, size }))
     } else Object.assign(c, { toText: recipientText(parseRecipients(to)), ccText: recipientText(parseRecipients(cc)), copies: !!cc.trim(), subject, body })
     originals.set(c, head(c))
     if (ai) c.writer.phase = "asking"
@@ -157,6 +159,7 @@ export function createComposers(host: ComposeHost) {
   function adopt(c: ComposeState, draft: DraftData): void {
     const { fields } = draft
     c.draft = draft
+    c.coming = []
     if (!c.touched.has("from")) c.from = draft.from || c.from
     if (!c.touched.has("toText")) c.toText = recipientText(fields.to ?? [])
     if (!c.touched.has("ccText")) c.ccText = recipientText(fields.cc ?? [])

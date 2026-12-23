@@ -52,12 +52,7 @@ async function checkAccount(mail, a, unknown, valid) {
   const graph = a.provider === "outlook", { validity } = unknown[0]
   const rows = unknown.filter(row => row.validity === validity).sort((x, y) => y.date - x.date).slice(0, graph ? 100 : 500)
   const uids = rows.map(row => row.uid)
-  let found
-  // An Outlook access token needs the account to itself.
-  if (graph) mail.busy.add(a.id)
-  try {
-    found = graph ? await fetchOutlookHeaders(await mail.accessToken(a.id), uids) : await fetchHeaders(mail.imapAccount(a), validity, uids)
-  } finally { if (graph) mail.busy.delete(a.id) }
+  const found = graph ? await fetchOutlookHeaders(await mail.accessToken(a.id), uids) : await fetchHeaders(mail.imapAccount(a), validity, uids)
   const answers = new Map()
   for (const row of rows) {
     const headers = found.get(row.uid)

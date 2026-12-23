@@ -1,5 +1,5 @@
 import type {
-  AppState, Category, ConvKey, DensityId, DraftMode, DraftRowData, MessageAttachment, SettingsPage, SortingRules, TextSizeId, ThreadRow, UiKind,
+  AccountEntry, AppState, Category, ConvKey, DensityId, DraftMode, DraftRowData, MessageAttachment, SettingsPage, SortingRules, TextSizeId, ThreadRow, UiKind,
 } from "./types"
 
 export type AccountProvider = "gmail" | "icloud" | "yahoo" | "fastmail" | "aol" | "zoho"
@@ -12,6 +12,10 @@ export interface Actions {
   addAccount: (provider: AccountProvider, address: string, password: string, alias?: string) => Promise<void>
   connectOutlook: () => Promise<void>
   setInInbox: (account: string, shown: boolean) => Promise<void>
+  /** Opens Settings where the account gets a new app password, or connects Outlook again. */
+  renewAccount: (account: AccountEntry) => void
+  removeAccount: (account: string) => void
+  setName: (name: string) => Promise<void>
   openAddAccount: () => void
   /** An account moved to another group. */
   regroup: () => void

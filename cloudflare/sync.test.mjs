@@ -72,7 +72,7 @@ test("deleting many messages is one visit to the provider, and every request get
       visits.push([account.address, validity, uids, changes])
       if (next.reason) throw Object.assign(new Error("IMAP request failed"), { reason: next.reason })
     }
-    export const verifyImap = null, fetchInbox = null, fetchImapBody = null, fetchHeaders = null, listInboxSince = null, fetchInboxByUIDs = null`
+    export const verifyImap = null, fetchIdentities = null, fetchInbox = null, fetchImapBody = null, fetchHeaders = null, fetchParts = null, listInboxSince = null, fetchInboxByUIDs = null, saveSent = null`
   const { outputFiles } = await build({ bundle: true, format: "esm", write: false, external: ["cloudflare:*"],
     plugins: [{ name: "provider", setup: it => it.onLoad({ filter: /\/imap\.mjs$/ }, () => ({ contents: provider })) }],
     stdin: { resolveDir: import.meta.dirname, contents: `

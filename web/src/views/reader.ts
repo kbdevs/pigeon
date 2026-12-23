@@ -117,12 +117,13 @@ function personMenu(person: MailAddress, actions: Actions): MenuEntry[] {
 const FILE_ICONS: Array<[RegExp, IconName]> = [[/^image\//, "image"], [/zip|compressed|tar/, "archive"], [/^text\/calendar/, "bell"]]
 
 function fileCard(file: MessageAttachment, message: string, state: AppState, actions: Actions): HTMLElement {
-  const r = state.reader!, busy = r.downloading.has(`${message}\x1f${file.id}`)
+  const r = state.reader!, here = r.downloading.get(`${message}\x1f${file.id}`), busy = here !== undefined, name = file.name || "Attachment"
   return el("button", {
     class: "file is-button", type: "button", disabled: busy, dataset: { key: file.id }, title: file.name,
     onClick: () => actions.downloadAttachment(r.key, message, file),
-  }, icon(FILE_ICONS.find(([kind]) => kind.test(file.mime))?.[1] ?? "file", 16), el("span", { class: "file-name" }, file.name || "Attachment"),
-  el("span", { class: "file-size" }, busy ? "Saving…" : file.downloadable ? fmtBytes(file.size) : "Too large to open here"), file.downloadable ? icon("download", 15) : null)
+  }, icon(FILE_ICONS.find(([kind]) => kind.test(file.mime))?.[1] ?? "file", 16), el("span", { class: "file-name" }, name),
+  el("span", { class: "file-size" }, busy ? (here ? `${Math.round(here * 100)}%` : "Saving…") : file.downloadable ? fmtBytes(file.size) : "Too large to open here"), file.downloadable ? icon("download", 15) : null,
+  busy ? el("span", { class: "file-bar", role: "progressbar", "aria-label": `Saving ${name}`, "aria-valuenow": Math.round(here * 100) }, el("span", { style: `transform: scaleX(${Math.max(0.04, here)})` })) : null)
 }
 
 /** Every way to answer, for the buttons, the menu and the keyboard. */

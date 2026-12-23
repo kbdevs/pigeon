@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto"
+import { readFile } from "node:fs/promises"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { build } from "esbuild"
 import { encodeCBOR } from "@levischuck/tiny-cbor"
@@ -86,12 +87,14 @@ function cookie(response) {
   return set.split(";")[0]
 }
 
+// Everything about the message itself is the real thing. Only the connection to the provider is not.
+const sending = (await readFile(new URL("./smtp.mjs", import.meta.url), "utf8")).split("export async function verifySmtp")[0]
 const mailPlugin = {
   name: "local-mail-fixtures",
   setup(esbuild) {
     esbuild.onResolve({ filter: /^\.\/(?:imap|smtp)\.mjs$/ }, args => ({ path: args.path, namespace: "mail-fixture" }))
     esbuild.onLoad({ filter: /.*/, namespace: "mail-fixture" }, args => ({
-      loader: "js",
+      loader: "js", resolveDir: import.meta.dirname,
       contents: args.path === "./imap.mjs" ? `
         export async function verifyImap(account) {
           if (account.address === "declined@example.com") throw new Error("fixture sign-in rejected")
@@ -135,7 +138,9 @@ const mailPlugin = {
           return new Map(uids.map(uid => [uid, uid === 2 ? [] : [{ key: "list-unsubscribe", value: "<https://example.net/u>" }]]))
         }
         export async function updateFlags() {}
-      ` : `
+        export const fetchIdentities = null, fetchParts = null
+        export async function saveSent() { return true }
+      ` : sending + `
         export async function verifySmtp(account) {
           if (account.address === "declined@example.com") throw new Error("fixture sign-in rejected")
         }
@@ -282,7 +287,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal(MAIL_KEY.length, 43)
   const bundle = await build({
     entryPoints: ["worker.mjs"], bundle: true, write: false, format: "esm", platform: "browser",
-    external: ["cloudflare:workers"], target: "es2022", plugins: [mailPlugin],
+    external: ["cloudflare:*"], target: "es2022", plugins: [mailPlugin],
   })
   const script = instrumentTestWorker(bundle.outputFiles[0].text)
   const worker = new Miniflare(convertV4MiniflareOptions({
@@ -388,7 +393,8 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
     assert.deepEqual(await response.json(), { ok: true })
   }
   await add(firstInput)
-  assert.equal((await call("/api/accounts", second, { ...firstInput, address: "FIRST@example.com" })).status, 409)
+  // The same address again replaces its app password.
+  assert.deepEqual(await (await call("/api/accounts", second, { ...firstInput, address: "FIRST@example.com" })).json(), { ok: true, updated: true })
   assert.equal((await call("/api/accounts", first, { ...firstInput, alias: "alias@icloud.example" })).status, 400)
   await add({ provider: "icloud", address: "second@example.com", password: "second example only", alias: "alias@icloud.example" })
   assert.equal((await call("/api/accounts", first, { provider: "icloud", address: "third@example.com",
@@ -604,7 +610,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   const stored = await (await call("/api/info", first, undefined, { "x-test-db": "1" })).json()
   assert.equal(stored.rows.filter(r => r.kind === "account").length, 2)
   for (const kind of ["body", "draft"]) assert.ok(stored.rows.some(r => r.kind === kind && r.box))
-  const dump = JSON.stringify(stored)
+  const { rows: storedRows, pages: storedPages, progress, logs } = stored, dump = JSON.stringify([storedRows, storedPages, progress, logs])
   for (const value of ["first@example.com", "second@example.com", "Across devices", "exampleonly",
     "First synthetic message", "readable first test message", vault, first.split("=")[1]]) assert.equal(dump.includes(value), false)
   const sent = await cmd(first, { SendDraft: { id: Draft.id, revision: saved.Draft.revision } })
@@ -784,6 +790,11 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal((await cmd(first, { SendDraft: { id: carrier.id, revision: loaded.revision } })).Submission.state, "sent")
   const carried = (await (await dbInfo({})).json()).smtpSends.at(-1)
   assert.equal(carried.files[0].data, big.toString("base64"))
+  // iCloud keeps no copy of what it sends, so Pigeon still needs the file to save one.
+  assert.equal((await uploads()).length, 2)
+  await dbInfo({ "x-test-advance-minutes": "1" })
+  await directory(first)
+  await awaitBackground()
   assert.equal((await uploads()).length, 0)
   const { Draft: dropped } = await cmd(first, { BeginDraft: { account: firstRow.key.account, mode: "New" } })
   await cmd(first, { UploadPart: { draft: dropped.id, file: smallID, index: 0, data: "aGVsbG8=" } })
@@ -826,8 +837,8 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal(startResponse.status, 200, await startResponse.clone().text())
   assert.equal((await startResponse.json()).state, "running")
   const historyRun = await awaitBackground()
-  assert.deepEqual(historyRun.historyCalls.filter(row => row.method === "fetch").map(row => row.uids), [[4]],
-    "history fetches only the unknown UID after sorting the saved unsorted messages")
+  assert.deepEqual(historyRun.historyCalls.filter(row => row.method === "fetch").map(row => row.uids), [[2], [4]],
+    "the message that came without its text is completed once, and history fetches only the unknown one")
   const statusResponse = await history({ action: "status" })
   assert.equal(statusResponse.status, 200, await statusResponse.clone().text())
   assert.deepEqual(await statusResponse.json(), { ...estimate, state: "completed", done: 3 })

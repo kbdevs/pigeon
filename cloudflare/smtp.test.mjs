@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import PostalMime from "postal-mime"
-import { sendSmtp, verifySmtp } from "./smtp.mjs"
+import { newIdentity, sendSmtp, sentCopy, verifySmtp } from "./smtp.mjs"
 
 function fakeSocket({ rejectAuth = false, hang = false, disconnectAfterData = false } = {}) {
   const commands = []
@@ -134,12 +134,43 @@ test("rejects recipient strings that are not bare email addresses before connect
   assert.equal(connected, false)
 })
 
-test("rejects header injection before opening a connection", async () => {
-  let connected = false
-  await assert.rejects(sendSmtp(account, {
-    fields: { to: ["a@example.test"], cc: [], bcc: [], subject: "hello\r\nBcc: victim@example.test", body: "body" },
-  }, { connect: async () => { connected = true } }), /Invalid subject/)
-  assert.equal(connected, false)
+// What a provider receives for a draft
+async function received(input, from = account) {
+  const fake = fakeSocket()
+  await sendSmtp(from, input, { connect: async () => fake.socket })
+  return { raw: fake.commands.find(command => command.startsWith("From: ")).slice(0, -3), recipients: fake.commands.filter(command => command.startsWith("RCPT TO:")).length }
+}
+
+test("a tab or a line break in a subject becomes a space, and never a header of its own", async () => {
+  const send = async subject => { const { raw, recipients } = await received({ fields: { to: ["a@example.test"], cc: [], bcc: [], subject, body: "body" } }); return [recipients, await PostalMime.parse(raw)] }
+  for (const [subject, expected] of [["Re: Invoice\t42", "Re: Invoice 42"], ["hello\r\nBcc: victim@example.test", "hello Bcc: victim@example.test"], ["Grüße\t\n✓", "Grüße ✓"]]) {
+    const [recipients, mail] = await send(subject)
+    assert.deepEqual([recipients, mail.subject, mail.bcc], [1, expected, undefined])
+  }
+})
+
+test("the name of the owner goes next to the address, whatever is in it", async () => {
+  for (const [name, expected] of [["Karla Müller", "Karla Müller"], ['Bo "The Bird" \\ Lee', 'Bo "The Bird" \\ Lee'], ["A\r\nBcc: x@y.example", "A Bcc: x@y.example"]]) {
+    const { raw } = await received({ ...draft, name })
+    const mail = await PostalMime.parse(raw)
+    assert.deepEqual([mail.from.name, mail.from.address, mail.bcc], [expected, "sender@example.test", undefined])
+  }
+  for (const name of ["", "  ", undefined]) assert.match((await received({ ...draft, name })).raw, /^From: sender@example\.test\r\n/)
+})
+
+test("the copy for Sent is the same message, names hidden recipients and never counts as an open", async () => {
+  const identity = newIdentity("sender@münchen.example"), files = [{ name: "a.bin", mime: "application/octet-stream", size: 90000, read: async function* () { yield Buffer.alloc(90000, 7).toString("base64") } }]
+  assert.match(identity.messageID, /^<[a-f\d]{32}@xn--mnchen-3ya\.example>$/)
+  const outgoing = { ...draft, ...identity, from: "sender@example.test", name: "Zoë", files, trackingURL: "https://mail.example.test/o/" + "a".repeat(43) + ".gif" }
+  const { messageID, date, size, pieces } = await sentCopy(outgoing)
+  let copy = ""
+  for await (const piece of pieces) copy += piece
+  assert.deepEqual([messageID, date, size], [identity.messageID, identity.date, Buffer.byteLength(copy)])
+  const [sent, kept] = await Promise.all([(await received(outgoing)).raw, copy].map(raw => PostalMime.parse(raw)))
+  for (const field of ["messageId", "subject", "text", "inReplyTo", "date"]) assert.equal(kept[field], sent[field], field)
+  assert.equal(Date.parse(sent.date), Math.floor(identity.date / 1000) * 1000)
+  assert.deepEqual([kept.from, kept.attachments[0].content.byteLength], [{ name: "Zoë", address: "sender@example.test" }, 90000])
+  assert.deepEqual([sent.bcc, kept.bcc.map(person => person.address), !!sent.html, kept.html], [undefined, ["hidden@example.test"], true, undefined])
 })
 
 test("does not include provider response text in authentication errors", async () => {

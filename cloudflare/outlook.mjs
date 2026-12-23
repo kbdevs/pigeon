@@ -17,7 +17,11 @@ async function tokenRequest(env, form) {
     body: new URLSearchParams({ client_id: env.MICROSOFT_CLIENT_ID, client_secret: env.MICROSOFT_CLIENT_SECRET,
       redirect_uri: redirectURI(env), ...form }), signal: timeout(), redirect: "error",
   })
-  if (!response.ok) throw new Error("Outlook request failed")
+  if (!response.ok) {
+    // Microsoft ends a sign-in after a new password, and after 90 days without use.
+    const { error: code } = await response.json().catch(() => ({}))
+    throw Object.assign(new Error("Outlook request failed"), { reason: ["invalid_grant", "interaction_required"].includes(code) ? "outlook" : "refused " + response.status })
+  }
   const data = await response.json()
   if (typeof data.access_token !== "string" || !data.access_token || typeof data.refresh_token !== "string" ||
       !data.refresh_token || !Number.isFinite(Number(data.expires_in)) || Number(data.expires_in) <= 0)
@@ -29,7 +33,7 @@ export async function refreshOutlook(env, refreshToken) {
   if (!configured(env) || typeof refreshToken !== "string" || !refreshToken || refreshToken.length > 16384)
     throw new Error("Outlook request failed")
   try { return await tokenRequest(env, { grant_type: "refresh_token", refresh_token: refreshToken, scope: scopes }) }
-  catch { throw new Error("Outlook request failed") }
+  catch (err) { throw Object.assign(new Error("Outlook request failed"), { reason: err?.reason ?? "connection" }) }
 }
 
 export async function startOutlook({ env, passkeys, id, token }) {

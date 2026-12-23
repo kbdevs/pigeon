@@ -63,6 +63,11 @@
 .set-label > .set-trouble:empty { display: none; }
 .set-columns { display: flex; justify-content: flex-end; gap: 16px; padding: 0 0 8px; color: var(--ink-3); font-size: calc(13px * var(--scale)); }
 .set-columns span:first-child { width: 96px; }
+/* The button with the three dots has no title. */
+.set-columns span:last-child { margin-right: 50px; }
+.set-account .set-renew { margin-top: 8px; }
+.set-inline { display: none; color: var(--ink-3); font-size: calc(13px * var(--scale)); }
+.set-account .icon-btn { margin-right: -7px; }
 .set-pick { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex: none; width: 104px; height: 32px; padding: 0 8px; border-radius: 8px; color: var(--ink-2); }
 .set-text { padding: 12px 0; overflow-wrap: anywhere; }
 .set-text p { font-weight: 500; }
@@ -83,6 +88,8 @@
 .set-input:focus-visible { box-shadow: inset 0 0 0 1.5px var(--ink-3); }
 .set-input.is-date { width: 160px; }
 .set-form .set-note { padding: 0; }
+.set-form.is-renewal { padding: 4px 0 20px; }
+.set-input.is-name { width: 240px; }
 
 .choice { display: inline-flex; flex: none; gap: 2px; padding: 3px; border-radius: 12px; background: rgb(0 0 0 / 0.3); }
 .choice-btn { height: 30px; padding: 0 13px; border-radius: 9px; color: var(--ink-3); font-size: calc(13.5px * var(--scale)); font-weight: 500; white-space: nowrap; }
@@ -114,5 +121,14 @@
   .set-close { position: fixed; top: calc(14px + env(safe-area-inset-top)); right: 8px; background: var(--raised); }
   .set-body { padding: 14px 18px calc(30px + env(safe-area-inset-bottom)); }
   .set-row { flex-wrap: wrap; }
+  .set-input.is-name { width: 100%; }
+  /* The address gets a line of its own, and its choices sit below it. */
+  .set-columns { display: none; }
+  .set-inline { display: block; }
+  .set-account .set-row { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 12px; }
+  .set-account .set-label { grid-column: 1 / 3; }
+  .set-account .icon-btn { grid-area: 1 / 3; align-self: start; }
+  .set-account .set-pick { width: auto; margin-left: -8px; justify-self: start; }
+  .set-account .switch { justify-self: end; }
   .set-input { font-size: 16px; }
 }

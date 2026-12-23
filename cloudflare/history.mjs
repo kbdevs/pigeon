@@ -37,15 +37,11 @@ async function estimate(mail, since, valid, primaryOnly, request) {
   const job = { ...empty, state: "estimated", since, primaryOnly, id: crypto.randomUUID(), pages: [], offset: 0 }
   const writes = []
   const scan = async a => {
-    const graph = a.provider === "outlook"
-    if (graph && mail.busy.has(a.id)) { job.unavailable++; return }
-    if (graph) mail.busy.add(a.id)
     let listing
     try {
-      listing = graph ? await listOutlookSince(await mail.accessToken(a.id), since)
+      listing = a.provider === "outlook" ? await listOutlookSince(await mail.accessToken(a.id), since)
         : await listInboxSince(mail.imapAccount(a), since)
     } catch { job.unavailable++; return }
-    finally { if (graph) mail.busy.delete(a.id) }
     const { uidValidity, uids } = listing
     const known = new Map(rows.filter(m => m.account === a.id && m.validity === uidValidity).map(m => [m.uid, m]))
     const remaining = request ? uids : uids.filter(uid => eligible(known.get(uid), primaryOnly))
@@ -154,6 +150,8 @@ async function startQueued(mail, valid) {
 
 async function loadBatch(mail, page, uids, primaryOnly) {
   const account = await mail.get("account", page.account), graph = account?.provider === "outlook"
+  // Someone removed it in the meantime.
+  if (!account) return { known: new Map() }
   const rows = (await mail.all("message")).filter(m => m.account === page.account && m.validity === page.validity && uids.includes(m.uid))
   const known = new Map(rows.map(m => [m.uid, m]))
   const missing = uids.filter(uid => !known.has(uid))
@@ -173,7 +171,8 @@ async function loadBatch(mail, page, uids, primaryOnly) {
 // Each slice runs with an unlocked session. Both the job cursor and the new
 // messages commit together. A stopped job cannot be revived by a late response.
 export async function runHistory(mail, valid, refresh, decide = async (rows, key) => classify(rows, key, await currentPrompt(mail))) {
-  if (!mail.env.OPENROUTER_API_KEY || mail.busy.has("history-run") || !valid()) return
+  // A free Worker may send 50 requests at a time, and one batch from Outlook needs up to 15.
+  if (!mail.env.OPENROUTER_API_KEY || mail.busy.has("history-run") || !valid() || mail.asked > 32) return
   mail.busy.add("history-run")
   const deadline = Date.now() + 18000
   try {

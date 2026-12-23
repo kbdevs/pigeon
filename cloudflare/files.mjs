@@ -62,17 +62,49 @@ export async function* readFile(mail, draft, { id, parts }) {
   }
 }
 
-/** The files of a message that is being forwarded. Returns the rows to store with the draft, and the names of files that are too large. */
-export async function copyFiles(mail, draft, attachments) {
-  const rows = [], left = []
+/** Cuts a file into parts while it arrives, and encrypts each one. */
+function cutter(mail, draft, file, rows) {
+  const part = new Uint8Array(partSize)
+  let filled = 0
+  const close = async () => {
+    const at = place(draft.id, file.id, file.parts++)
+    rows.push([kind, at, await mail.pack(kind, at, part.subarray(0, filled).toBase64())])
+    filled = 0
+  }
+  return {
+    async add(bytes) {
+      file.size += bytes.length
+      for (let at = 0; at < bytes.length;) {
+        const some = bytes.subarray(at, at + partSize - filled)
+        part.set(some, filled)
+        filled += some.length
+        at += some.length
+        if (filled === partSize) await close()
+      }
+    },
+    async end() { if (filled) await close() },
+  }
+}
+
+/** The files of a message that is being forwarded. The provider hands over the ones that are not kept here: `fetchFiles(sources, take)`.
+    Returns the rows to store with the draft, and the names of files that are too large. */
+export async function copyFiles(mail, draft, attachments, fetchFiles) {
+  const rows = [], left = [], away = []
+  let size = total(draft)
   for (const source of attachments ?? []) {
     if (source.inline) continue
-    const data = source.fileID && total(draft) + source.size <= maxFiles ? await mail.get("attachment", source.fileID) : null
-    if (!data) { left.push(fileName(source.name)); continue }
-    const id = crypto.randomUUID(), parts = Math.ceil(data.length / partLength)
-    for (let index = 0; index < parts; index++)
-      rows.push([kind, place(draft.id, id, index), await mail.pack(kind, place(draft.id, id, index), data.slice(index * partLength, (index + 1) * partLength))])
-    draft.attachments.push({ id, name: fileName(source.name), mime: fileType(source.mime), size: source.size, parts })
+    const kept = source.fileID && await mail.get("attachment", source.fileID)
+    if (size + source.size > maxFiles || (!kept && !source.part)) { left.push(fileName(source.name)); continue }
+    size += source.size
+    const file = { id: crypto.randomUUID(), name: fileName(source.name), mime: fileType(source.mime), size: 0, parts: 0 }
+    const cut = cutter(mail, draft, file, rows)
+    draft.attachments.push(file)
+    if (!kept) { away.push({ source, cut }); continue }
+    await cut.add(Uint8Array.fromBase64(kept))
+    await cut.end()
   }
+  // One visit to the provider brings all of them, one after another.
+  if (away.length) await fetchFiles(away.map(({ source }) => source), (bytes, index) => away[index].cut.add(bytes))
+  for (const { cut } of away) await cut.end()
   return { rows, left }
 }
