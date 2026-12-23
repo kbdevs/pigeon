@@ -173,7 +173,7 @@ final class MailWindow: NSObject {
     /// A page inside an app can’t use the website’s passkey, so the browser does that part. Returns what went wrong, if anything.
     private func signIn() async -> String? {
         do {
-            let proof = try await PasskeyAuthenticator(window: window).authenticate()
+            let proof = try await PasskeyAuthenticator(window: window, endpoint: endpoint).authenticate()
             await use(try await client.exchange(code: proof.code, verifier: proof.verifier))
             NSApp.activate()
             return nil
@@ -185,7 +185,7 @@ final class MailWindow: NSObject {
     }
 
     private func signedOut() async {
-        try? keychain.clear()
+        try? keychain.clear(origin: endpoint.origin)
         let cookies = page.configuration.websiteDataStore.httpCookieStore
         for cookie in await cookies.allCookies() { await cookies.deleteCookie(cookie) }
     }

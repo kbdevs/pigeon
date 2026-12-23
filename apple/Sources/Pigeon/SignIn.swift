@@ -12,9 +12,11 @@ import UIKit
 final class PasskeyAuthenticator: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
     private let anchor: ASPresentationAnchor
+    private let endpoint: ServerEndpoint
 
-    init(window: ASPresentationAnchor) {
+    init(window: ASPresentationAnchor, endpoint: ServerEndpoint = .pigeon) {
         anchor = window
+        self.endpoint = endpoint
     }
 
     static func activeWindow() throws -> ASPresentationAnchor {
@@ -36,10 +38,11 @@ final class PasskeyAuthenticator: NSObject, ASWebAuthenticationPresentationConte
         }
         let verifier = Data(bytes).base64URL
         let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
-        let url = URL(string: "https://pigeon.karstenpalmer.com/#native=\(challenge)")!
+        let url = URL(string: endpoint.origin + "/#native=\(challenge)")!
 
         return try await withCheckedThrowingContinuation { continuation in
-            let authentication = ASWebAuthenticationSession(url: url, callbackURLScheme: "pigeon-mail") { callback, error in
+            let authentication = ASWebAuthenticationSession(url: url, callbackURLScheme: "pigeon-mail") { @Sendable callback, error in
+                // The answer can arrive on any thread.
                 Task { @MainActor in
                     guard self.session != nil else { return }
                     self.session = nil
