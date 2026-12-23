@@ -694,7 +694,7 @@ export const createImapAdapter = connector => ({
     const older = [...knownUids].filter(uid => !recent.has(uid) && Number.isSafeInteger(uid) && uid > 0)
     for (let i = 0; i < older.length; i += 250) {
       const ids = older.slice(i, i + 250)
-      metadata.push(...(await imap.fetch("UID FETCH " + ids.join(",") + " (UID FLAGS)")).filter(row => ids.includes(row.uid)))
+      metadata.push(...(await imap.fetch(`UID FETCH ${ids.join(",")} (UID FLAGS${cursor?.measure ? " RFC822.SIZE" : ""})`)).filter(row => ids.includes(row.uid)))
     }
     const messages = await downloadMessages(imap, metadata.filter(isHere), knownUids)
     // Until December 23, 2026, Pigeon believed the clock of the sender. Mail from the future would stay on top for good.
@@ -703,8 +703,8 @@ export const createImapAdapter = connector => ({
       const message = early.find(message => message.uid === uid)
       if (message && arrived) message.date = arrived
     }
-    // Until then, large messages were also saved without their files.
-    const large = cursor?.measure ? await imap.command("UID SEARCH LARGER " + MAX_LITERAL, MAX_SEARCH_LINE).then(searchedUids).catch(err => { if (!err.line) throw err; return [] }) : undefined
+    // Until then, large messages were also saved without their files. Searching a big mailbox for them takes too long, so their sizes come with the flags.
+    const large = cursor?.measure ? metadata.filter(row => row.size > MAX_LITERAL).map(row => row.uid) : undefined
     // The connection broke in the middle of a delete here. The copy is safe in its folder, so finish it. Everything else is known by now, so this may fail.
     const unfinished = metadata.filter(row => !isHere(row) && rows.get(row.uid)?.leaving).map(row => row.uid)
     if (unfinished.length && imap.capabilities.includes("UIDPLUS")) await imap.command("UID EXPUNGE " + unfinished.join(",")).catch(() => {})

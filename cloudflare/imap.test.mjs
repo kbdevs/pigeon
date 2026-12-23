@@ -500,6 +500,9 @@ test("mail dated in the future gets the time it arrived, and older large mail is
   const [plain, asked] = await check(flags)
   assert.deepEqual([plain.messages.map(({ uid, date }) => [uid, date]), plain.large], [[[2, undefined], [1, Date.UTC(2026, 11, 7, 9, 44, 25)]], undefined])
   assert.deepEqual(asked.slice(0, 1), ["A5 UID FETCH 1 (UID INTERNALDATE)"])
-  assert.deepEqual((await check(flags + "* SEARCH 2 9\r\nA6 OK\r\n", true))[0].large, [9, 2])
-  assert.deepEqual((await check(flags + "A6 BAD what is that\r\n", true))[0].large, [])
+  assert.deepEqual((await check(flags, true))[0].large, [])
+  // Older mail is measured with the request that asks for its flags anyway, because a search through a big mailbox times out.
+  const socket = fakeSocket(inbox(7, 2) + "* 2 FETCH (UID 9 FLAGS () RFC822.SIZE 2000000)\r\nA4 OK\r\n* 1 FETCH (UID 2 FLAGS () RFC822.SIZE 5000000)\r\nA5 OK\r\n")
+  const { large } = await createImapAdapter(async () => socket).fetchInbox(account, 1, [2, 9].map(uid => ({ uid, validity: "7" })), { validity: "7", uid: 9, measure: true })
+  assert.deepEqual([large, socket.writes.slice(4).map(line => line.trim())], [[9, 2], ["A5 UID FETCH 2 (UID FLAGS RFC822.SIZE)", "A6 LOGOUT"]])
 })
