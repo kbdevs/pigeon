@@ -52,6 +52,8 @@ To attach files, select the paper clip, drop them on the message or paste them. 
 
 You can undo sending, discarding, archiving, moving to Trash and changing a category for 5 seconds. If you close the tab, quit the Mac app or leave the iPhone app during that time, Pigeon finishes the action. When a message can’t go out, it opens again with the reason. The Mac app then stays open.
 
+Deleted mail goes to your provider’s own trash, such as **Deleted Messages** in iCloud, and stays there until your provider empties it. Archived mail goes to the provider’s archive, or to **All Mail** in Gmail. Pigeon creates an **Archive** folder if the account has none. If the provider refuses, the messages come back with the reason.
+
 To act on several messages, point at a sender’s icon and select the box, or press X. Shift-click selects everything in between. Right-click a message for all actions.
 
 ## What syncs
@@ -133,7 +135,7 @@ The estimate uses 360 input tokens per message at $0.042 per million tokens, or 
 
 For an owner-approved full pass, the operator can set the Worker variable `PIGEON_REPROCESS` to a new unique request ID. Each new ID authorizes one paid pass through every connected inbox, including mail that an older sorter filed. While an ID is set, Pigeon sorts mail that is already in the list first, newest first. Reusing an ID cannot restart a completed or cancelled pass. The next signed-in sync starts the work. Keep Pigeon open while it runs. The full pass replaces any older sorting job once all inboxes respond. It skips folders outside Inbox. Older messages load their bodies when opened.
 
-The Worker keeps the request state, aggregate progress counts, update time and a short error code in private Cloudflare tables. These records contain no message text, account names or provider IDs.
+The Worker keeps the request state, aggregate progress counts, update time and a short error code in private Cloudflare tables. It notes the same for the last check of each account and for the last delete and archive at each provider, such as iCloud. These records contain no message text, addresses, folder names or message IDs.
 
 ## Test recordings on iPhone
 

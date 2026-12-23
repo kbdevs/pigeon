@@ -138,7 +138,8 @@ test("a failed connection says what kind it was, never what the provider wrote",
   ]) assert.equal(await reason("* OK ready\r\nA1 NO " + text + "\r\n"), expected, text)
   assert.equal(await reason("* BYE come back later\r\n"), "busy")
   assert.equal(await reason("* OK ready\r\n"), "connection")
-  assert.equal(await reason(ready + "A4 BAD what\r\n", "fetchInbox"), "answer")
+  assert.equal(await reason(ready + "A4 BAD what\r\n", "fetchInbox"), "refused FETCH")
+  assert.equal(await reason(ready.replace("* 2 EXISTS\r\n", ""), "fetchInbox"), "answer")
 })
 
 test("a server that never picks up lets go of the account", async t => {
@@ -291,12 +292,54 @@ test("fetchImapBody rejects a changed UID namespace before fetching the body", a
 test("updateFlags uses UID STORE and the Gmail Archive name when listed", async () => {
   const socket = fakeSocket("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1 MOVE\r\nA2 OK cap\r\n* OK [UIDVALIDITY 77] valid\r\n* 9 EXISTS\r\nA3 OK selected\r\nA4 OK stored\r\nA5 OK stored\r\n* LIST (\\HasNoChildren) \"/\" \"[Gmail]/All Mail\"\r\nA6 OK listed\r\nA7 OK moved\r\n")
   const adapter = createImapAdapter(async () => socket)
-  await adapter.updateFlags(account, "77", 9, { unseen: true, starred: true, archive: true })
+  await adapter.updateFlags(account, "77", [9], { unseen: true, starred: true, archive: true })
   assert.match(socket.writes[3], /UID STORE 9 \+FLAGS\.SILENT \(\\Flagged\)/)
   assert.match(socket.writes[4], /UID STORE 9 -FLAGS\.SILENT \(\\Seen\)/)
   assert.match(socket.writes[5], /LIST "" "\*"/)
   assert.match(socket.writes[6], /UID MOVE 9 "\[Gmail\]\/All Mail"/)
   assert.equal(socket.closed, true)
+})
+
+// What a server is asked after signing in, and why it stopped. `answers` are its replies to the commands from the fourth on.
+const moving = async (can, answers, uids, changes) => {
+  const socket = fakeSocket(ready.replace("IMAP4rev1", "IMAP4rev1 " + can) + answers.map((text, i) => text.replace(/(?<=^|\n)(?=OK|NO)/, `A${i + 4} `) + "\r\n").join(""))
+  const reason = await createImapAdapter(async () => socket).updateFlags(account, "77", uids, changes).then(() => null, err => err.reason)
+  return { asked: socket.writes.slice(3).map(line => line.trim().replace(/^A\d+ /, "")).filter(line => line !== "LOGOUT"), reason }
+}
+// iCloud’s own answer, copied from a public log
+const icloudFolders = `* LIST () "/" "Archive"\r\n* LIST () "/" "Junk"\r\n* LIST (\\Noinferiors) "/" "INBOX"\r\n* LIST () "/" "Trash"\r\n` +
+  `* LIST (\\Trash) "/" "Deleted Messages"\r\n* LIST (\\Sent) "/" "Sent Messages"\r\n* LIST () "/" "Drafts"\r\nOK LIST completed (took 1 ms)`
+
+test("iCloud cannot move mail, so a message only leaves the inbox after it was copied", async () => {
+  const done = ["OK [COPYUID 1 9,12 4,5] copied", "OK stored", "* VANISHED 9,12\r\nOK expunged"]
+  assert.deepEqual(await moving("UIDPLUS", [icloudFolders, ...done], [9, 12], { trash: true }), { reason: null, asked: ['LIST "" "*"',
+    'UID COPY 9,12 "Deleted Messages"', "UID STORE 9,12 +FLAGS.SILENT (\\Deleted)", "UID EXPUNGE 9,12"] })
+  assert.equal((await moving("UIDPLUS", [icloudFolders, ...done], [9], { archive: true })).asked[1], 'UID COPY 9 "Archive"')
+  // Without a copy, or without a way to remove only these, the inbox stays as it is.
+  assert.deepEqual(await moving("UIDPLUS", [icloudFolders, "NO [NONEXISTENT] Mailbox does not exist"], [9], { trash: true }),
+    { reason: "refused UID COPY", asked: ['LIST "" "*"', 'UID COPY 9 "Deleted Messages"'] })
+  assert.deepEqual(await moving("IDLE", [], [9], { trash: true }), { reason: "no way to move", asked: [] })
+})
+
+test("archived and deleted mail goes to the folder the server marks, whatever its name", async () => {
+  const target = async (folders, changes, more = []) => (await moving("MOVE", [folders + "\r\nOK listed", ...more, "OK moved"], [9], changes)).asked.slice(1)
+  const gmail = String.raw`* LIST (\HasNoChildren) "/" "Archive"
+* LIST (\HasNoChildren) "/" "Trash"
+* LIST (\HasChildren \Noselect) "/" "[Gmail]"
+* LIST (\All \HasNoChildren) "/" "[Gmail]/Alle Nachrichten"
+* LIST (\HasNoChildren \Trash) "/" "[Gmail]/Papierkorb"`.replaceAll("\n", "\r\n")
+  assert.deepEqual(await target(gmail, { trash: true }), ['UID MOVE 9 "[Gmail]/Papierkorb"'])
+  assert.deepEqual(await target(gmail, { archive: true }), ['UID MOVE 9 "[Gmail]/Alle Nachrichten"'], "a label called Archive is not the archive")
+  assert.deepEqual(await target(String.raw`* LIST (\Trash) "\\" {4}` + "\r\nBin2\r\n* LIST () NIL Archive", { trash: true }), ['UID MOVE 9 "Bin2"'])
+  assert.deepEqual(await target(String.raw`* LIST (\Trash) "/" "a \"b\" \\c"`, { trash: true }), [String.raw`UID MOVE 9 "a \"b\" \\c"`])
+  assert.deepEqual(await target(String.raw`* LIST (\Noselect \Archive) "/" "Old"`, { archive: true }, ["OK created"]), ['CREATE "Archive"', 'UID MOVE 9 "Archive"'])
+})
+
+test("a long selection is moved in parts, and wrong IDs never reach the server", async () => {
+  const uids = Array.from({ length: 201 }, (_, i) => i + 1)
+  const { asked, reason } = await moving("MOVE", [icloudFolders, "OK moved", "OK moved", "OK moved"], uids, { trash: true })
+  assert.deepEqual([reason, asked.slice(1).map(line => line.split(" ")[2].split(",").length)], [null, [100, 100, 1]])
+  for (const wrong of [[], [0], ["9"], [9, 1.5], 9]) assert.deepEqual(await moving("MOVE", [icloudFolders], wrong, { trash: true }), { reason: "answer", asked: [] })
 })
 
 test("messages outside the latest window stay until the provider removes them", async () => {

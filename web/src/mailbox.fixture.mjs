@@ -11,7 +11,7 @@ afterAll(() => GlobalRegistrator.unregister())
 
 const day = 86_400_000, now = Date.now()
 export const message = (n, subject = `Essay ${n}`) => ({ id: `m${n}`, subject, date: now - n * day, unread: false, category: "Primary" })
-export const box = { revision: 1, mail: [], calls: [], hold: null, drafts: new Map(), sent: [], write: null }
+export const box = { revision: 1, mail: [], calls: [], hold: null, refuse: null, drafts: new Map(), sent: [], write: null }
 const thread = ({ id, subject, date, unread, category }) => ({ key: { account: "a", id }, participants: "Lee Park", people: [], lead: id, mailboxes: [], fresh: false,
   impostor: null, signin: null, facts: { account: "a", id, subject, date, category, team: false, unread, starred: false, attachment: false,
     invite: false, messages: 1, sender: "Lee Park", sender_icon: null, preview: "", sender_address: "lee@example.org", unread_count: 0, draft: false } })
@@ -60,6 +60,7 @@ export const answers = {
   WriteDraft: (wish) => box.write(wish),
   SubmitMail: async ({ key, action }) => {
     await box.hold
+    if (box.refuse) return { fault: { reason: box.refuse } }
     if (action.File) box.mail.find((m) => m.id === key.id).category = action.File
     else if (typeof action === "string") box.mail = box.mail.filter((m) => m.id !== key.id)
     box.revision++
@@ -139,7 +140,7 @@ export async function startOver() {
   for (const composer of document.querySelectorAll(".composer")) press("Escape", composer)
   leave()
   await Bun.sleep(30)
-  Object.assign(box, { mail: fill(), hold: null, sent: [], write: null })
+  Object.assign(box, { mail: fill(), hold: null, refuse: null, sent: [], write: null })
   box.drafts.clear()
   box.revision++
   $(".brand") ?? await until(() => $(".brand"))

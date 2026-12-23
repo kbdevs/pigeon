@@ -274,7 +274,8 @@ async function loadDraftRows(): Promise<void> {
 type MailAction = "Archive" | "Trash" | { File: Category } | { Read: boolean } | { Star: boolean }
 
 // What someone just did to a message, and when the server had done it too. An answer from before that still shows the old state.
-const underway = new Set<{ key: ConvKey; action: MailAction; done: number }>()
+interface Change { key: ConvKey; action: MailAction; done: number }
+const underway = new Set<Change>()
 
 /** Does this message still belong in the list that is open? */
 function leaves(action: MailAction): boolean {
@@ -459,7 +460,7 @@ async function loadReader(key: ConvKey, quiet = false): Promise<void> {
     for (const [id, rich] of bodies ?? []) if (rich?.html) reader.bodies.set(id, rich.html)
     for (const { header } of page.messages) for (const person of [header.from, ...(header.to ?? []), ...(header.cc ?? [])]) remember(person)
     for (const entry of underway) if (same(entry.key, key)) applyLocally(key, entry.action)
-    if (!quiet && page.messages.some((message) => message.header.unread)) void submit(key, { Read: true }, { opened: true, silent: true })
+    if (!quiet && page.messages.some((message) => message.header.unread)) void submit([key], { Read: true }, { opened: true, silent: true })
     render()
   } catch (err) {
     if (seq !== readerSeq || state.reader !== reader || err instanceof AuthError || quiet) return
@@ -518,31 +519,55 @@ function patchThreadLocally(key: ConvKey, change: { unread?: boolean; starred?: 
 
 const pause = (ms: number) => new Promise((done) => window.setTimeout(done, ms))
 
-async function submit(key: ConvKey, action: MailAction, opts: { opened?: boolean; silent?: boolean; leaving?: boolean; entry?: { key: ConvKey; action: MailAction; done: number } } = {}): Promise<boolean> {
-  const entry = opts.entry ?? { key, action, done: Infinity }
-  underway.add(entry)
-  applyLocally(key, action)
+interface SubmitOptions { opened?: boolean; silent?: boolean; leaving?: boolean }
+
+/** The page shows a change at once. */
+function showChanges(keys: ConvKey[], action: MailAction): Change[] {
+  return keys.map((key) => {
+    const change: Change = { key, action, done: Infinity }
+    underway.add(change)
+    applyLocally(key, action)
+    return change
+  })
+}
+
+/** Returns what went wrong, or null. */
+async function saveChange(change: Change, opts: SubmitOptions): Promise<unknown> {
+  const { key, action } = change
   for (let attempt = 0; ; attempt++) {
     try {
       await cmd({ SubmitMail: { key, scope: state.searchQuery !== null ? "@live" : state.scope, revision: state.revision, action, ...(opts.opened ? { opened: true } : {}) } }, { keepalive: opts.leaving })
-      entry.done = performance.now()
-      return true
+      change.done = performance.now()
+      return null
     } catch (err) {
       // An account that is being checked asks to wait. That takes a few seconds.
       const busy = err instanceof CommandFault && (isStaleFault(err.fault) || /syncing/i.test(formatFault(err.fault)))
       if (busy && attempt < 8 && !opts.leaving) {
         await pause(1000 + attempt * 500)
-        if (!signedIn()) return false
-        continue
+        if (signedIn()) continue
       }
-      underway.delete(entry)
-      if (!opts.silent) handleError(err, "Couldn’t reach Pigeon. Check your connection and try again.")
-      // Show what the server has.
-      void reloadList()
-      return false
+      underway.delete(change)
+      return err
     }
   }
 }
+
+/** All at once, because the server takes the ones for one account to the provider together. Returns whether any worked. */
+async function saveChanges(changes: Change[], opts: SubmitOptions = {}): Promise<boolean> {
+  const accounts = [...new Set(changes.map((change) => change.key.account))].map((account) => changes.filter((change) => change.key.account === account))
+  const worked = await Promise.all(accounts.map(async (group) => {
+    const problems = (await Promise.all(group.map((change) => saveChange(change, opts)))).filter((problem) => problem !== null)
+    if (problems.length && signedIn()) {
+      if (!opts.silent) handleError(problems[0], "Couldn’t reach Pigeon. Check your connection and try again.")
+      // Show what the server has.
+      void reloadList()
+    }
+    return problems.length < group.length
+  }))
+  return worked.some(Boolean)
+}
+
+const submit = (keys: ConvKey[], action: MailAction, opts?: SubmitOptions) => saveChanges(showChanges(keys, action), opts)
 
 const count = (keys: ConvKey[]) => keys.length === 1 ? "" : `${keys.length} messages `
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
@@ -551,29 +576,20 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 function submitWithUndo(keys: ConvKey[], action: "Archive" | "Trash" | { File: Category }): void {
   if (!keys.length) return
   const threads = visibleThreads(state), before = keys.map((key) => threads.find((item) => same(item.key, key)) ?? (state.reader && same(state.reader.key, key) ? state.reader.row : null))
-  const was = before.map((item) => item?.facts.category ?? null), entries = keys.map((key) => ({ key, action: action as MailAction, done: Infinity }))
-  for (const entry of entries) {
-    underway.add(entry)
-    applyLocally(entry.key, action)
-  }
+  const was = before.map((item) => item?.facts.category ?? null), changes = showChanges(keys, action)
   state.selected.clear()
   if (state.reader && keys.some((key) => same(key, state.reader!.key)) && leaves(action)) leaveReader()
   render()
 
   const text = action === "Archive" ? `${capital(count(keys) + "archived")}` : action === "Trash" ? `${capital(count(keys) + "moved to Trash")}` : `${capital(count(keys) + "moved to " + action.File)}`
   const commit = async (leaving: boolean) => {
-    // The provider takes one change per account at a time.
-    if (leaving) return void entries.forEach((entry) => void submit(entry.key, action, { leaving, entry, silent: true }))
-    const done = await Promise.all([...new Set(keys.map((key) => key.account))].map(async (account) => {
-      let good = true
-      for (const entry of entries) if (entry.key.account === account) good = await submit(entry.key, action, { entry }) && good
-      return good
-    }))
-    if (typeof action === "object" && done.some(Boolean)) void learnSorting()
+    const worked = await saveChanges(changes, { leaving, silent: leaving })
+    if (leaving) return
+    if (typeof action === "object" && worked) void learnSorting()
     render()
   }
   withUndo(text, (leaving) => void commit(leaving), () => {
-    for (const entry of entries) underway.delete(entry)
+    for (const change of changes) underway.delete(change)
     before.forEach((item, i) => { if (item) putBack(item, was[i]) })
     state.cursorKey = threadCursorId(keys[0])
     render()
@@ -938,12 +954,12 @@ const actions: Actions = {
   setRead(keys, read) {
     // Someone who marks a message as unread is done with it for now.
     if (!read && state.reader && keys.some((key) => same(key, state.reader!.key))) leaveReader()
-    for (const key of keys) void submit(key, { Read: read })
+    void submit(keys, { Read: read })
     state.selected.clear()
     render()
   },
   toggleStar(key, starred) {
-    void submit(key, { Star: !starred })
+    void submit([key], { Star: !starred })
     render()
   },
 

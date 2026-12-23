@@ -34,6 +34,8 @@ const missing = () => fault("This item changed. Refresh and try again.")
 const troubles = { password: "The app password stopped working", "app-password": "This account needs an app password",
   "imap-off": "Mail access (IMAP) is turned off", busy: "The mail provider asked Pigeon to wait",
   timeout: "Couldn’t reach the mail provider", connection: "Couldn’t reach the mail provider" }
+// These stay until someone does something about them. The others pass.
+const lasting = new Set(["password", "app-password", "imap-off"])
 const inlineImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 const maxInlineImage = 256 * 1024
 const maxInlineImages = 1024 * 1024
@@ -49,6 +51,12 @@ const overlaps = (a, b) => senders(a).some(x => senders(b).some(y => x.toLowerCa
 function connection({ provider, address, alias }, password) {
   const [imapHost, smtpHost, smtpPort] = providers.get(provider)
   return { provider, address, alias, password, imapHost, smtpHost, smtpPort }
+}
+
+function changesFor(action) {
+  if (typeof action?.Read === "boolean") return { unseen: !action.Read }
+  if (typeof action?.Star === "boolean") return { starred: action.Star }
+  return action === "Archive" ? { archive: true } : action === "Trash" ? { trash: true } : null
 }
 
 function thread(row) {
@@ -603,39 +611,77 @@ export class MailStore {
   async change(input) {
     // The provider knows nothing about categories, so this does not have to wait for it.
     if (input.action?.File !== undefined) return await fileByHand(this, input) ? { Action: 0 } : missing()
-    return this.withAccount(input.key.account, () => this.changeAccount(input))
+    const id = input.key.account, a = await this.get("account", id)
+    if (!a) return missing()
+    // Microsoft moves one message per request, and a free Worker may send 50 for each one it gets. So these stay apart.
+    if (a.provider === "outlook") return (await this.withAccount(id, () => this.changeAccount(id, [input])))[0]
+    // Signing in takes iCloud seconds. What comes in while the account is busy goes there together.
+    const waiting = this.index.waiting ??= new Map(), group = waiting.get(id) ?? { inputs: [] }
+    group.inputs.push(input)
+    if (!waiting.has(id)) {
+      waiting.set(id, group)
+      group.answers = this.withAccount(id, async () => {
+        // One click can delete many messages, and their requests arrive a moment apart.
+        await new Promise(done => setTimeout(done, 100))
+        waiting.delete(id)
+        return this.changeAccount(id, group.inputs)
+      })
+    }
+    return (await group.answers)[group.inputs.indexOf(input)]
   }
-  async changeAccount({ key, action }) {
-    const changes = {}
-    if (typeof action?.Read === "boolean") changes.unseen = !action.Read
-    else if (typeof action?.Star === "boolean") changes.starred = action.Star
-    else if (action === "Archive") changes.archive = true
-    else if (action === "Trash") changes.trash = true
-    else return fault("This action isn’t available.")
+  // One answer for each input. Neighbors with the same change go to the provider together.
+  async changeAccount(id, inputs) {
     // Reserve the account before the asynchronous read, so a history batch
     // cannot start between the row lookup and the provider update.
-    if (this.index.batch?.account === key.account) await this.index.batch.finished
-    if (this.busy.has(key.account)) return fault("Mail is syncing. Try again in a moment.")
-    this.busy.add(key.account)
+    if (this.index.batch?.account === id) await this.index.batch.finished
+    if (this.busy.has(id)) return inputs.map(() => fault("Mail is syncing. Try again in a moment."))
+    this.busy.add(id)
     try {
-      const row = await this.get("message", key.id)
-      if (!row || row.account !== key.account) return missing()
-      const a = await this.get("account", row.account)
-      if (a.provider === "outlook") await updateOutlookFlags(await this.accessToken(a.id), row.uid, changes)
-      else await updateFlags(connection(a, a.password), row.validity, row.uid, changes)
-      const gone = changes.archive || changes.trash
+      const a = await this.get("account", id), answers = new Map(), visits = []
+      for (const input of inputs) {
+        const row = await this.get("message", input.key.id), changes = changesFor(input.action)
+        if (!changes) answers.set(input, fault("This action isn’t available."))
+        else if (row?.account !== id) answers.set(input, missing())
+        else {
+          const kind = JSON.stringify([changes, row.validity])
+          if (visits.at(-1)?.kind !== kind) visits.push({ kind, changes, rows: new Map() })
+          visits.at(-1).rows.set(input, row)
+        }
+      }
+      for (const { changes, rows } of visits) {
+        const answer = await this.changeMessages(a, [...rows.values()], changes)
+        for (const input of rows.keys()) answers.set(input, answer)
+      }
+      return inputs.map(input => answers.get(input))
+    } finally { this.busy.delete(id) }
+  }
+  async changeMessages(a, rows, changes) {
+    const started = Date.now(), gone = changes.archive || changes.trash, left = []
+    let issue = null
+    try {
+      if (a.provider === "outlook") await updateOutlookFlags(await this.accessToken(a.id), rows[0].uid, changes)
+      else await updateFlags(this.imapAccount(a), rows[0].validity, [...new Set(rows.map(row => row.uid))], changes)
       await this.commit(book => {
-        const current = book.get(row.id)
-        if (!current) return false
-        if (gone) book.remove(row.id)
-        else book.put({ ...current, ...changes })
+        for (const { id } of rows) {
+          const current = book.get(id)
+          if (current && gone) left.push(current)
+          if (current) gone ? book.remove(id) : book.put({ ...current, ...changes })
+        }
       }, () => {
-        if (gone) this.deleteParts(row)
+        for (const row of left) this.deleteParts(row)
         this.bump()
       })
       return { Action: 0 }
-    } catch { return fault("The provider couldn’t update this message. Refresh and try again.") }
-    finally { this.busy.delete(key.account) }
+    } catch (err) {
+      issue = err?.reason ?? "pigeon " + err?.name
+      const what = rows.length > 1 ? rows.length + " messages" : "the message"
+      return fault(`Couldn’t ${changes.trash ? `move ${what} to Trash` : (changes.archive ? "archive " : "update ") + what}. ` +
+        (lasting.has(issue) ? troubles[issue] + "." : "Try again in a minute."))
+    } finally {
+      // How the last one went, to find out why it failed. Counts and one fixed word, never an address or a folder.
+      if (gone || issue) this.progress(`${Object.keys(changes)[0]} ${a.provider}`, { state: issue ? "failed" : "ok", total: rows.length,
+        done: issue ? 0 : rows.length, failed: issue ? rows.length : 0, unavailable: Date.now() - started, issue })
+    }
   }
   async begin({ mode, account, parent, zone }) {
     const row = await this.get("account", account)

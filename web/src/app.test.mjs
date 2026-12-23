@@ -109,6 +109,25 @@ test("a message moves to another filter, for one or for several", async () => {
   expect(box.mail.find((m) => m.id === "m1").category).toBe("Updates")
 })
 
+test("deleted emails reach the server together, and come back with one reason when the provider refuses", async () => {
+  const before = rows().map((row) => row.dataset.key), wait = window.setTimeout
+  let finish, commit
+  window.setTimeout = (run, ms) => ms === 5000 ? (commit = run, 0) : wait(run, ms)
+  try {
+    for (const row of rows().slice(0, 3)) row.querySelector(".row-check").click()
+    press("#")
+  } finally { window.setTimeout = wait }
+  expect([rows()[0].dataset.key, toasts()]).toEqual([before[3], "3 messages moved to TrashUndo"])
+  Object.assign(box, { calls: [], refuse: "Couldn’t move 3 messages to Trash. Try again in a minute.", hold: new Promise((resolve) => { finish = resolve }) })
+  commit()
+  // None of them waits for the answer to another.
+  await until(() => box.calls.filter((name) => name === "SubmitMail").length === 3)
+  finish()
+  await until(() => rows()[0].dataset.key === before[0])
+  expect([rows().map((row) => row.dataset.key).join(), document.querySelectorAll(".toast").length, toasts()]).toEqual([before.join(), 1, box.refuse])
+  expect(box.calls.filter((name) => name === "View").length).toBe(1)
+})
+
 test("a new message opens beside the mail, keeps its text and saves itself", async () => {
   press("c")
   const composer = await until(() => $(".composer.is-window")), body = $(".composer-text")

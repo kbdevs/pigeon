@@ -184,8 +184,8 @@ export class Inbox extends DurableObject {
     try {
       const valid = () => this.valid(id)
       const work = mail.command(name, command[name], valid)
-      // A lesson takes a while. It goes on when the phone locks or the app closes.
-      if (name === "LearnSorting") this.ctx.waitUntil(work.catch(() => {}))
+      // These take a while. They go on when the phone locks or the app closes.
+      if (name === "LearnSorting" || name === "SubmitMail") this.ctx.waitUntil(work.catch(() => {}))
       const answer = await work
       if (name === "CheckNow") await mail.sortPending(valid, true)
       if (!this.valid(id)) return error(401, "Sign in required")

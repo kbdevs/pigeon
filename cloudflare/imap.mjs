@@ -37,8 +37,9 @@ class Imap {
     this.end = 0
     this.tag = 0
     this.total = 0
+    this.patience = TIMEOUT
   }
-  async timed(promise, limit = TIMEOUT) {
+  async timed(promise, limit = this.patience) {
     let timer
     try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(cleanError("timeout")), limit) })]) }
     finally { clearTimeout(timer) }
@@ -100,7 +101,12 @@ class Imap {
   async command(command, lineLimit = MAX_LINE) {
     const tag = `A${++this.tag}`
     await this.send(`${tag} ${command}`)
-    return this.response(tag, lineLimit)
+    try { return await this.response(tag, lineLimit) }
+    catch (err) {
+      // Which command the server refused, never what it was about.
+      if (err.line) err.reason = "refused " + command.match(/^(?:UID )?\w+/)[0]
+      throw err
+    }
   }
   // Gmail answers NO when it cannot hand over one of the messages, after it sent all the others.
   async fetch(command) {
@@ -484,6 +490,45 @@ async function inboxWindow(imap, limit, cursor) {
   return low === first ? latest : metadata(`${low}:${low + limit - 1}`)
 }
 
+// Where archived and deleted mail goes. Servers mark these folders, because every provider and language has its own names.
+// iCloud marks its trash, “Deleted Messages”, but not its archive. The names are for folders without a mark.
+const folders = {
+  archive: { marks: ["\\archive", "\\all"], names: ["Archive", "[Gmail]/All Mail"] },
+  trash: { marks: ["\\trash"], names: ["Deleted Messages", "Trash", "[Gmail]/Trash"] },
+}
+
+async function folderFor(imap, { marks, names }) {
+  const listed = (await imap.command('LIST "" "*"')).flatMap(({ line, literal }) => {
+    const [, flags, name] = line.match(/^\* LIST \(([^)]*)\) (?:"(?:[^"\\]|\\.)*"|NIL) (.+)$/i) ?? []
+    if (!name || /\\(?:noselect|nonexistent)\b/i.test(flags)) return []
+    return [{ marks: flags.toLowerCase().split(" "), name: literal ? ascii(literal) : name.startsWith('"') ? name.slice(1, -1).replace(/\\(.)/g, "$1") : name }]
+  })
+  const found = [...marks.map(mark => listed.find(folder => folder.marks.includes(mark))),
+    ...names.map(name => listed.find(folder => folder.name.toLowerCase() === name.toLowerCase()))].find(Boolean)
+  // Some accounts get their archive with the first message in it.
+  if (!found) await imap.command("CREATE " + quote(names[0]))
+  return quote(found?.name ?? names[0])
+}
+
+async function moveOnImap(imap, uids, purpose) {
+  const can = name => imap.capabilities.includes(name)
+  // Without UIDPLUS, an expunge would also erase what another mail app only marked as deleted.
+  if (!can("MOVE") && !can("UIDPLUS")) throw cleanError("no way to move")
+  const folder = await folderFor(imap, folders[purpose])
+  // Many messages at once take the server a while.
+  imap.patience = 30_000
+  for (let i = 0; i < uids.length; i += 100) {
+    const some = uids.slice(i, i + 100).join(",")
+    if (can("MOVE")) await imap.command(`UID MOVE ${some} ${folder}`)
+    else {
+      // iCloud can only copy. A message leaves the inbox once the server has confirmed the copy, never before.
+      await imap.command(`UID COPY ${some} ${folder}`)
+      await imap.command(`UID STORE ${some} +FLAGS.SILENT (\\Deleted)`)
+      await imap.command("UID EXPUNGE " + some)
+    }
+  }
+}
+
 export const createImapAdapter = connector => ({
   verifyImap: account => create(account, connector, async () => true),
   fetchInbox: (account, limit = 40, known = [], cursor) => create(account, connector, async imap => {
@@ -510,25 +555,17 @@ export const createImapAdapter = connector => ({
   fetchInboxByUIDs: (account, uidValidity, uids) => create(account, connector, imap => fetchInboxByUIDsOnImap(imap, uidValidity, uids)),
   fetchHeaders: (account, uidValidity, uids) => create(account, connector, imap => fetchHeadersOnImap(imap, uidValidity, uids)),
   fetchImapBody: (account, uidValidity, uid) => create(account, connector, imap => fetchImapBodyOnImap(imap, uidValidity, uid)),
-  updateFlags: (account, uidValidity, uid, changes) => create(account, connector, async imap => {
-    if (uidValidity !== imap.uidValidity || !Number.isSafeInteger(uid) || uid < 1 || !changes || typeof changes !== "object") throw cleanError()
-    if (changes.archive && changes.trash) throw cleanError()
+  updateFlags: (account, uidValidity, uids, changes) => create(account, connector, async imap => {
+    if (uidValidity !== imap.uidValidity || !Array.isArray(uids) || !uids.length || uids.some(uid => !Number.isSafeInteger(uid) || uid < 1) ||
+        !changes || typeof changes !== "object" || (changes.archive && changes.trash)) throw cleanError()
     const add = [], remove = []
     if (changes.unseen === true) remove.push("\\Seen")
     if (changes.unseen === false) add.push("\\Seen")
     if (changes.starred === true) add.push("\\Flagged")
     if (changes.starred === false) remove.push("\\Flagged")
-    if (add.length) await imap.command(`UID STORE ${uid} +FLAGS.SILENT (${add.join(" ")})`)
-    if (remove.length) await imap.command(`UID STORE ${uid} -FLAGS.SILENT (${remove.join(" ")})`)
-    const target = changes.archive ? "Archive" : changes.trash ? "Trash" : null
-    if (target) {
-      if (!imap.capabilities.includes("MOVE")) throw cleanError()
-      const candidates = target === "Archive" ? ["Archive", "[Gmail]/All Mail"] : ["Trash", "[Gmail]/Trash"]
-      const listed = await imap.command('LIST "" "*"')
-      const names = listed.map(x => x.line.match(/\* LIST \([^)]*\) (?:"[^"]*"|NIL) (.+)$/i)?.[1]?.replace(/^"|"$/g, "")).filter(Boolean)
-      const mailbox = candidates.find(name => names.some(found => found.toLowerCase() === name.toLowerCase())) || target
-      await imap.command(`UID MOVE ${uid} ${quote(mailbox)}`)
-    }
+    if (add.length) await imap.command(`UID STORE ${uids.join(",")} +FLAGS.SILENT (${add.join(" ")})`)
+    if (remove.length) await imap.command(`UID STORE ${uids.join(",")} -FLAGS.SILENT (${remove.join(" ")})`)
+    if (changes.archive || changes.trash) await moveOnImap(imap, uids, changes.archive ? "archive" : "trash")
   }),
 })
 
@@ -539,4 +576,4 @@ export const listInboxSince = (account, since) => production.listInboxSince(acco
 export const fetchInboxByUIDs = (account, uidValidity, uids) => production.fetchInboxByUIDs(account, uidValidity, uids)
 export const fetchHeaders = (account, uidValidity, uids) => production.fetchHeaders(account, uidValidity, uids)
 export const fetchImapBody = (account, uidValidity, uid) => production.fetchImapBody(account, uidValidity, uid)
-export const updateFlags = (account, uidValidity, uid, changes) => production.updateFlags(account, uidValidity, uid, changes)
+export const updateFlags = (account, uidValidity, uids, changes) => production.updateFlags(account, uidValidity, uids, changes)
