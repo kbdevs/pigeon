@@ -205,7 +205,9 @@ const fetchEntries = rows => {
       if (row.literal) { current.literal = row.literal; current.literals.push({ line: row.line, literal: row.literal }) }
     }
     if (current) {
-      current.depth += (row.line.match(/\(/g) || []).length - (row.line.match(/\)/g) || []).length
+      // A bracket in the name of a file ends nothing.
+      const bare = row.line.replace(/"(?:[^"\\]|\\.)*"/g, "")
+      current.depth += (bare.match(/\(/g) || []).length - (bare.match(/\)/g) || []).length
       if (current.depth <= 0) { entries.push(current); current = null }
     }
   }
@@ -444,13 +446,19 @@ async function fetchImapBodyOnImap(imap, uidValidity, uid) {
 export function fileDecoder(encoding) {
   const kind = String(encoding || "").trim().toLowerCase(), none = new Uint8Array(0)
   let rest = kind === "base64" ? "" : none
-  if (kind === "base64") return {
-    push(bytes) {
-      const text = rest + ascii(bytes).replace(/[^A-Za-z\d+/]+/g, ""), whole = text.length - text.length % 4
-      rest = text.slice(whole)
-      return Uint8Array.fromBase64(text.slice(0, whole))
-    },
-    end: () => rest.length > 1 ? Uint8Array.fromBase64(rest.padEnd(4, "=")) : none,
+  if (kind === "base64") {
+    // One letter more than whole groups of four says nothing.
+    const decode = text => Uint8Array.fromBase64(text.length % 4 === 1 ? text.slice(0, -1) : text.padEnd(Math.ceil(text.length / 4) * 4, "="))
+    return {
+      push(bytes) {
+        // Some programs join several finished pieces, so an equals sign can also come in the middle.
+        const finished = (rest + ascii(bytes).replace(/[^A-Za-z\d+/=]+/g, "")).split(/=+/), last = finished.pop(), whole = last.length - last.length % 4
+        rest = last.slice(whole)
+        const pieces = [...finished.map(decode), decode(last.slice(0, whole))]
+        return pieces.length > 1 ? joinBytes(pieces) : pieces[0]
+      },
+      end: () => decode(rest),
+    }
   }
   if (kind === "quoted-printable") return {
     push(bytes) {
@@ -673,7 +681,8 @@ async function fetchIdentitiesOnImap(imap) {
     for (const row of rows) if (row.literal && isHere(row)) messages.push({ uid: row.uid, header: row.literal })
   }
   // What is missing from this list counts as gone, so half a list is worse than none. The next check asks again.
-  if (listed < imap.exists) throw cleanError("incomplete")
+  // A server that says it can't hand over a few damaged ones will never do so.
+  if (listed < imap.exists - (imap.partial ? 20 : 0)) throw cleanError("incomplete")
   return { uidValidity: imap.uidValidity, messages }
 }
 

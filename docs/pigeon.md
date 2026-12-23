@@ -7,6 +7,16 @@
 3. Enter the mailbox address and select Google, iCloud, Yahoo, Fastmail, AOL or Zoho. For Google Workspace, choose Google.
 4. Use your provider’s link to create an app password. Enter it in Pigeon and select **Add** or **Add account**. Your provider must permit IMAP and SMTP access. For an iCloud custom address that shares an inbox, enter the address as an alias on the iCloud account.
 
+### Change an account
+
+Google and Apple cancel your app passwords when you change the password of your account. Pigeon then shows **The app password stopped working** next to the address. Open **Settings → Accounts**, select **New app password** and enter a new one. Adding the same address again does the same. The mail, groups and categories stay.
+
+To remove an account, select the three dots beside it, or its name on iPhone, and then **Remove account**. You can undo this for 5 seconds. Pigeon deletes the app password and hides the mail on every device. Nothing changes at your provider. The hidden mail stays encrypted in the database, so adding the account again brings it back with its categories.
+
+**Your name** in the same place goes next to the address on everything you send. Leave it empty to show only the address.
+
+### Stay signed in
+
 Sign in once per app or browser profile. Pigeon keeps you signed in across restarts. The iPhone and Mac apps save your session in Keychain. On the web, Pigeon renews a 400-day cookie when you open Pigeon or refresh your inbox. If your browser removes the cookie, sign in again.
 
 The Mac app opens your browser for the passkey. After an update of a Mac app without a developer certificate, sign in once more. macOS takes every such build for a different app and keeps the old session from it.
@@ -48,7 +58,9 @@ Type a name or an address in **To**. Pigeon suggests people from your mail. Sele
 
 Pigeon saves while you write. Closing a message keeps it in **Drafts**, and a draft of a reply also waits under its message. If you never typed anything, nothing is kept. When a draft changes on another device, the open one follows. If both changed, Pigeon keeps both.
 
-To attach files, select the paper clip, drop them on the message or paste them. One message holds up to 10 MB, or 3 MB from an Outlook account. Files are encrypted on the server while the draft exists. A forwarded message keeps its files and names any that are too large.
+To attach files, select the paper clip, drop them on the message or paste them. One message holds up to 10 MB. From an Outlook account it’s 3 MB, or 2 MB in a reply. Files are encrypted on the server while the draft exists. A forwarded message takes its files along and names any that don’t fit.
+
+A few seconds after a message goes out, Pigeon saves a copy in the **Sent** folder of iCloud, Yahoo, Fastmail, AOL and Zoho, unless one is there already. If the provider doesn’t answer, Pigeon tries again until it works. Gmail and Outlook keep their own copies.
 
 You can undo sending, discarding, archiving, moving to Trash and changing a category for 5 seconds. If you close the tab, quit the Mac app or leave the iPhone app during that time, Pigeon finishes the action. When a message can’t go out, it opens again with the reason. The Mac app then stays open.
 
@@ -70,7 +82,11 @@ A refresh changes only what is different. The list, search results, an open emai
 
 If an account can’t sync, the mailbox list says why, such as an app password that stopped working or IMAP that is turned off. One message that Pigeon can’t read never stops the others. It shows what it can and tries the rest again.
 
-The first IMAP sync reads the newest 40 messages in each inbox. Later checks keep cached messages while they remain in the inbox. If more than 40 messages arrive, Pigeon reads them in batches on successive checks. Search covers the cached sender, subject and preview. Pigeon can save only the headers when an attachment is large or a sync reaches its download limit. When you open the message, Pigeon requests the missing text and HTML from the provider. Large attachments can still require the provider’s app. Pigeon stores drafts in its own database and sends through the provider.
+The first IMAP sync reads the newest 40 messages in each inbox. Later checks keep cached messages while they remain in the inbox. If more than 40 messages arrive, Pigeon reads them in batches on successive checks. Search covers the cached sender, subject and preview. Pigeon stores drafts in its own database and sends through the provider.
+
+The list is sorted by when a message arrived, not by the date its sender wrote on it. Mail that you read, star or delete in another app changes here with the next check. If a provider gives an inbox new internal numbers, Pigeon recognizes the messages by date, sender and subject and keeps their categories.
+
+Of an email over 1 MB, Pigeon saves the text and the names of its files. A file comes straight from your provider when you open it, whatever its size, and Pigeon doesn’t keep it. Smaller emails are saved with their files.
 
 ## Draft with AI
 
@@ -78,7 +94,7 @@ On iPhone, swipe right on the message while you write, or select the sparkles ab
 
 Open the bar again to change the text, for example “shorter”. The arrow beside the sparkles brings back what was there before. Your words stay in the bar if something goes wrong. To stop while Pigeon writes, select the square.
 
-Claude Sonnet 5.6 writes the draft through OpenRouter. The Worker sends your words, the draft, the subject, the names on the message and up to 24,000 characters of the message you answer. It removes links and email addresses. Only providers with zero data retention get the request. Nothing is sent until you ask for a draft. Your name comes from the mail people send you, so Pigeon can sign for you. This uses the same `OPENROUTER_API_KEY` as sorting.
+Claude Sonnet 5.6 writes the draft through OpenRouter. The Worker sends your words, the draft, the subject, the names on the message and up to 24,000 characters of the message you answer. It removes links and email addresses. Only providers with zero data retention get the request. Nothing is sent until you ask for a draft. It signs with **Your name** from the settings, or else with the name people use when they write to you. This uses the same `OPENROUTER_API_KEY` as sorting.
 
 ## Inbox categories
 
@@ -135,7 +151,7 @@ The estimate uses 360 input tokens per message at $0.042 per million tokens, or 
 
 For an owner-approved full pass, the operator can set the Worker variable `PIGEON_REPROCESS` to a new unique request ID. Each new ID authorizes one paid pass through every connected inbox, including mail that an older sorter filed. While an ID is set, Pigeon sorts mail that is already in the list first, newest first. Reusing an ID cannot restart a completed or cancelled pass. The next signed-in sync starts the work. Keep Pigeon open while it runs. The full pass replaces any older sorting job once all inboxes respond. It skips folders outside Inbox. Older messages load their bodies when opened.
 
-The Worker keeps the request state, aggregate progress counts, update time and a short error code in private Cloudflare tables. It notes the same for the last check of each account and for the last delete and archive at each provider, such as iCloud. These records contain no message text, addresses, folder names or message IDs.
+The Worker keeps the request state, aggregate progress counts, update time and a short error code in private Cloudflare tables. It notes the same for the last check of each account and for the last delete, archive and copy in Sent at each provider, such as iCloud. These records contain no message text, addresses, folder names or message IDs.
 
 ## Test recordings on iPhone
 

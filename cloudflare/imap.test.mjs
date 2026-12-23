@@ -112,6 +112,7 @@ test("every kind of file in a large message keeps its name, whatever way the ser
     `("TEXT" "CSV" ("NAME" "list.csv") NIL NIL "7BIT" 40 2 NIL ("INLINE" ("FILENAME" "list.csv")) NIL NIL)`, `()`,
     `("IMAGE" "JPEG" ("NAME" "photo (1).jpeg") "<big@x>" NIL "BASE64" 780000 NIL ("INLINE" ("FILENAME" "photo (1).jpeg")) NIL NIL)`,
     `("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 1234 ${envelope} ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 5 1) 9 NIL NIL NIL)`,
+    `("APPLICATION" "PDF" ("NAME" "draft 2).pdf") NIL NIL "BASE64" 78 NIL ("ATTACHMENT" ("FILENAME" "draft 2).pdf")) NIL NIL)`,
     `("APPLICATION" "ZIP" ("NAME" "=?UTF-8?B?w7xiZXIuemlw?=") NIL NIL "BASE64" 78 NIL ("ATTACHMENT" ("FILENAME*0*" "UTF-8''%C3%BCb" "FILENAME*1" "er.zip")) NIL NIL)`]
   // The last name has quotes in it, so it comes as a literal, like the line breaks around it.
   const socket = fakeSocket(says(inbox(77, 1) + "* 1 FETCH (UID 5 FLAGS () RFC822.SIZE 9000000)\r\nA4 OK metadata\r\n" + `* 1 FETCH (UID 5 BODY[HEADER]<0> `, header,
@@ -121,7 +122,7 @@ test("every kind of file in a large message keeps its name, whatever way the ser
   const { mail, files } = await parsed(await createImapAdapter(async () => socket).fetchImapBody(account, "77", 5))
   assert.equal(mail.html.trim(), "aé")
   assert.deepEqual(files, [["list.csv", "text/csv", "2", 40], ["photo (1).jpeg", "image/jpeg", "4", 780000], [`Lunch "plans".eml`, "message/rfc822", "5", 1234],
-    ["über.zip", "application/zip", "6", 78], [`a "quoted" name.pdf`, "application/pdf", "7", 156]])
+    ["draft 2).pdf", "application/pdf", "6", 78], ["über.zip", "application/zip", "7", 78], [`a "quoted" name.pdf`, "application/pdf", "8", 156]])
 })
 
 test("a message that is only a file opens, and one the server describes badly does not stop the others", async () => {
@@ -425,6 +426,10 @@ test("a file arrives byte for byte, in pieces of any size", async () => {
     assert.equal(rest.toString(), Buffer.from(plain).toString())
     assert.deepEqual(socket.writes.slice(3, 6).map(line => line.trim()), ["A4 UID FETCH 3 (UID BODY.PEEK[2])", "A5 UID FETCH 3 (UID BODY.PEEK[3.1])", "A6 UID FETCH 3 (UID BODY.PEEK[4])"])
   }
+  // Three finished pieces, one after another
+  const joined = [], pieces = ["YQ==\r\nYmM=\r\n", "ZGVm\r\nZw", "==\r\n"].join("")
+  for (const size of [1, 5, 4096]) await createImapAdapter(async () => fakeSocket(says(inbox(77, 1) + "* 1 FETCH (UID 3 BODY[2] ", enc.encode(pieces), ")\r\nA4 OK\r\n"), size)).fetchParts(account, "77", 3, [{ section: "2", encoding: "base64" }], async chunk => { joined.push(...chunk) })
+  assert.equal(new TextDecoder().decode(new Uint8Array(joined)), "abcdefg".repeat(3))
   const reason = (answer, parts = [{ section: "2", encoding: "" }], validity = "77") => createImapAdapter(async () => fakeSocket(inbox(77, 1) + answer)).fetchParts(account, validity, 3, parts, async () => {}).then(() => null, err => err.reason)
   assert.equal(await reason("A4 OK nothing there\r\n"), "gone")
   assert.equal(await reason("* 1 FETCH (UID 3 BODY[2] NIL)\r\nA4 OK\r\n"), "gone")
@@ -489,8 +494,10 @@ test("a check says when the inbox has new numbers, and finds everything in it ag
   assert.deepEqual([found.uidValidity, found.messages.length, found.messages.some(message => message.uid === 1599)], ["8", 599, false])
   assert.deepEqual(list.writes.slice(3, 5).map(line => line.trim()), ["A4 FETCH 101:600 (UID FLAGS BODY.PEEK[HEADER.FIELDS (DATE FROM SUBJECT)])", "A5 FETCH 1:100 (UID FLAGS BODY.PEEK[HEADER.FIELDS (DATE FROM SUBJECT)])"])
   // Whatever a list leaves out would count as gone.
-  for (const answer of ["A5 OK\r\n", "A5 NO Some messages could not be FETCHed\r\n"])
-    await assert.rejects(createImapAdapter(async () => fakeSocket(says(inbox(8, 600), ...from(101, 600), "A4 OK\r\n", ...from(1, 99), answer), 65536)).fetchIdentities(account), { reason: "incomplete" })
+  const missing = (count, answer) => createImapAdapter(async () => fakeSocket(says(inbox(8, 600), ...from(101, 600), "A4 OK\r\n", ...from(1, 100 - count), `A5 ${answer}\r\n`), 65536)).fetchIdentities(account)
+  await assert.rejects(missing(1, "OK"), { reason: "incomplete" })
+  await assert.rejects(missing(60, "NO Some messages could not be FETCHed"), { reason: "incomplete" })
+  assert.equal((await missing(1, "NO Some messages could not be FETCHed")).messages.length, 598, "one damaged message does not stop the account for good")
 })
 
 test("mail dated in the future gets the time it arrived, and older large mail is found once", async () => {

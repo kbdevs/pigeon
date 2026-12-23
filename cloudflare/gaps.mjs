@@ -27,16 +27,18 @@ export async function fillGaps(mail, valid) {
 async function fill(mail, a, waiting, valid) {
   const { validity } = waiting[0], rows = waiting.filter(row => row.validity === validity).sort((x, y) => y.date - x.date).slice(0, 12), uids = rows.map(row => row.uid)
   const { messages } = a.provider === "outlook" ? await fetchOutlookByUIDs(await mail.accessToken(a.id), uids) : await fetchInboxByUIDs(mail.imapAccount(a), validity, uids)
-  const found = new Map(), before = []
-  for (const row of rows) {
+  const found = new Map(), before = [], full = messages.some(message => !message.headerOnly)
+  for (const [i, row] of rows.entries()) {
     const msg = messages.find(message => message.uid === row.uid), fresh = { ...row, files: [] }
+    // There was no room left for its text. It goes first the next time.
+    if (msg?.headerOnly && full) { delete rows[i]; continue }
     try {
       if (msg) await mail.prepareMessage(fresh, msg, [], true)
       if (msg) found.set(row.id, fresh)
     } catch { /* It stays in the list the way it is. */ }
   }
   return mail.commit(book => {
-    for (const { id } of rows) {
+    for (const { id } of rows.filter(Boolean)) {
       const now = book.get(id)
       if (!now) continue
       // Every message gets one more look, whatever comes of it. What was kept of it here had no files, so opening it loads it again.
@@ -48,7 +50,7 @@ async function fill(mail, a, waiting, valid) {
     }
   }, () => {
     for (const row of before) mail.deleteParts(row)
-    mail.tally("gaps", rows.length, found.size)
+    mail.tally("gaps", before.length, found.size)
     mail.bump()
   }, valid)
 }

@@ -18,7 +18,7 @@ async function inside(t, run) {
         ...(cursor.measure ? { large: provider.large ?? [] } : {}) }
     }
     export async function fetchIdentities() { return { uidValidity: provider.validity, messages: provider.inbox.map(({ uid, raw }) => ({ uid, header: new TextEncoder().encode(raw.split("\\r\\n\\r\\n")[0] + "\\r\\n\\r\\n") })) } }
-    export async function fetchInboxByUIDs(account, validity, uids) { return { uidValidity: validity, messages: provider.inbox.filter(message => uids.includes(message.uid)).map(message => ({ unseen: true, starred: false, ...message, headerOnly: undefined, raw: new TextEncoder().encode(message.full ?? message.raw) })) } }
+    export async function fetchInboxByUIDs(account, validity, uids) { return { uidValidity: validity, messages: provider.inbox.filter(message => uids.includes(message.uid)).map(message => ({ unseen: true, starred: false, ...message, ...(message.last && uids.length > 1 ? { headerOnly: true, raw: new TextEncoder().encode(message.raw) } : { headerOnly: undefined, raw: new TextEncoder().encode(message.full ?? message.raw) }) })) } }
     export async function fetchImapBody(account, validity, uid) { const message = provider.inbox.find(message => message.uid === uid); return { uid, raw: new TextEncoder().encode(message.full ?? message.raw), outline: message.outline } }
     export async function fetchParts(account, validity, uid, parts, take) { for (const [index, part] of parts.entries()) await provider.file(part, bytes => take(bytes, index)) }
     export async function saveSent(account, { pieces, size, messageID }) { check(account); let text = ""; for await (const piece of pieces) text += piece; provider.saved.push({ text, right: text.length === size, messageID }); return true }
@@ -224,11 +224,16 @@ test("an inbox with new numbers keeps its categories, and mail in the wrong plac
 test("mail saved without its text gets a preview and its files, once", { timeout: 20000 }, async t => {
   const out = await inside(t, async ({ provider, add, cmd, letter, list, store, storage, yes, fillGaps, index }) => {
     const head = letter(1, "big"), file = "Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n\r\nFirst lines\r\n--x\r\nContent-Type: application/pdf; name=a.pdf\r\n\r\nT.0\r\n--x--\r\n"
-    provider.inbox = [{ uid: 1, raw: head.raw.split("Hello")[0], headerOnly: true, full: head.raw.split("\r\n\r\n")[0] + "\r\n" + file, outline: { token: "T", files: [{ section: "2", encoding: "base64", size: 2000000 }] } }, letter(2, "small")]
+    const crowded = letter(3, "crowded")
+    provider.inbox = [{ uid: 3, raw: crowded.raw.split("Hello")[0], headerOnly: true, last: true, full: crowded.raw }, { uid: 1, raw: head.raw.split("Hello")[0], headerOnly: true, full: head.raw.split("\r\n\r\n")[0] + "\r\n" + file, outline: { token: "T", files: [{ section: "2", encoding: "base64", size: 2000000 }] } }, letter(2, "small")]
     await add("good")
     await cmd("CheckNow")
     const row = async () => { const { facts, key } = (await list()).find(row => row.facts.subject === "big"); return { preview: facts.preview, attachment: facts.attachment, key } }
-    const out = { before: await row(), filled: await fillGaps(store(), yes), after: await row(), again: await fillGaps(store(), yes) }
+    const out = { before: await row(), filled: await fillGaps(store(), yes), after: await row() }
+    // There was no room for this one next to the other. It gets a round of its own.
+    const preview = async () => (await list()).find(row => row.facts.subject === "crowded").facts.preview
+    out.crowded = [await preview(), await fillGaps(store(), yes), await preview()]
+    out.again = await fillGaps(store(), yes)
     const [{ header }] = (await cmd("ReaderWithBodies", { key: out.after.key })).ReaderWithBodies.page.messages
     out.files = header.attachments
     // An account from an earlier version: one message was opened when its files were still hidden, and nobody has measured it yet.
@@ -247,6 +252,7 @@ test("mail saved without its text gets a preview and its files, once", { timeout
     return out
   })
   assert.deepEqual([out.before.preview, out.before.attachment, out.filled, out.after.preview, out.after.attachment, out.again], ["", false, true, "First lines", true, false])
+  assert.deepEqual(out.crowded, ["", true, "Hello crowded"])
   assert.deepEqual(out.files, [{ id: "0", name: "a.pdf", mime: "application/pdf", inline: false, size: 1461538, downloadable: true, cached: false, too_large: false }])
   assert.deepEqual([out.marked, out.reopened, out.peek, out.measured], [true, 1, null, true])
 })
