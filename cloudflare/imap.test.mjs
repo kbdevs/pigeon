@@ -391,8 +391,8 @@ test("messages outside the latest window stay until the provider removes them", 
     "* 3 FETCH (UID 8 FLAGS () RFC822.SIZE 50)\r\nA4 OK metadata\r\n" +
     "* 1 FETCH (UID 2 FLAGS (\\Seen))\r\nA5 OK old flags\r\n")
   const adapter = createImapAdapter(async () => socket)
-  const { messages } = await adapter.fetchInbox(account, 1, [8, 2, 1].map(uid => ({ uid, validity: "7" })))
-  assert.deepEqual(messages.map(m => m.uid), [8, 2])
+  const { messages, more } = await adapter.fetchInbox(account, 1, [8, 2, 1].map(uid => ({ uid, validity: "7" })))
+  assert.deepEqual([messages.map(m => m.uid), more], [[8, 2], undefined])
   assert.equal(messages[1].unseen, false)
   assert.match(socket.writes[4], /UID FETCH 2,1 \(UID FLAGS\)/)
 })
@@ -406,10 +406,23 @@ test("a burst of mail resumes from the first new UID, even when UIDs have gaps",
     "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\nA8 OK old\r\n" +
     "* 2 FETCH (UID 17 BODY[] {1}\r\na)\r\n* 3 FETCH (UID 23 BODY[] {1}\r\nb)\r\nA9 OK bodies\r\n")
   const adapter = createImapAdapter(async () => socket)
-  const { messages } = await adapter.fetchInbox(account, 2, [{ uid: 5, validity: "7" }], { uid: 10, validity: "7" })
-  assert.deepEqual(messages.map(m => m.uid), [23, 17, 5])
+  const { messages, more } = await adapter.fetchInbox(account, 2, [{ uid: 5, validity: "7" }], { uid: 10, validity: "7" })
+  assert.deepEqual([messages.map(m => m.uid), more], [[23, 17, 5], true], "the newest two follow right away")
   assert.match(socket.writes[6], /FETCH 2:3 \(UID FLAGS RFC822\.SIZE\)/)
   assert.match(socket.writes[8], /UID FETCH 23,17 \(UID BODY\.PEEK\[\]\)/)
+})
+
+test("mail that another app deleted but did not clean up yet cannot hold back what is new", async () => {
+  const socket = fakeSocket("* OK ready\r\nA1 OK login\r\n* CAPABILITY IMAP4rev1\r\nA2 OK cap\r\n" +
+    "* OK [UIDVALIDITY 7] valid\r\n* 6 EXISTS\r\nA3 OK selected\r\n" +
+    "* 5 FETCH (UID 28 FLAGS () RFC822.SIZE 1)\r\n* 6 FETCH (UID 31 FLAGS () RFC822.SIZE 1)\r\nA4 OK latest\r\n" +
+    "* 3 FETCH (UID 23)\r\nA5 OK probe\r\n* 2 FETCH (UID 17)\r\nA6 OK probe\r\n* 1 FETCH (UID 5)\r\nA7 OK probe\r\n" +
+    "* 2 FETCH (UID 17 FLAGS (\\Deleted) RFC822.SIZE 1)\r\n* 3 FETCH (UID 23 FLAGS (\\Seen \\Deleted) RFC822.SIZE 1)\r\nA8 OK deleted\r\n" +
+    "* 4 FETCH (UID 25 FLAGS () RFC822.SIZE 1)\r\n* 5 FETCH (UID 28 FLAGS () RFC822.SIZE 1)\r\nA9 OK next\r\n" +
+    "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\nA10 OK old\r\n* 4 FETCH (UID 25 BODY[] {1}\r\na)\r\n* 5 FETCH (UID 28 BODY[] {1}\r\nb)\r\nA11 OK bodies\r\n")
+  const { messages, more } = await createImapAdapter(async () => socket).fetchInbox(account, 2, [{ uid: 5, validity: "7" }], { uid: 10, validity: "7" })
+  assert.deepEqual([messages.map(m => m.uid), more], [[28, 25, 5], true])
+  assert.deepEqual(socket.writes.slice(7, 9).map(line => line.trim()), ["A8 FETCH 2:3 (UID FLAGS RFC822.SIZE)", "A9 FETCH 4:5 (UID FLAGS RFC822.SIZE)"])
 })
 
 test("a file arrives byte for byte, in pieces of any size", async () => {

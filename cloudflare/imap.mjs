@@ -610,7 +610,12 @@ async function inboxWindow(imap, limit, cursor) {
     if (row.uid <= cursor.uid) low = mid + 1
     else high = mid
   }
-  return low === first ? latest : metadata(`${low}:${low + limit - 1}`)
+  if (low === first) return latest
+  // What another mail app deleted but did not clean up yet never moves the cursor. Skip a stretch that holds nothing else.
+  for (;; low += limit) {
+    const end = Math.min(low + limit - 1, imap.exists), rows = await metadata(`${low}:${end}`)
+    if (end === imap.exists || rows.some(isHere)) return rows
+  }
 }
 
 // Where archived, deleted and sent mail goes. Servers mark these folders, because every provider and language has its own names.
@@ -696,6 +701,8 @@ export const createImapAdapter = connector => ({
     // The provider gave everything in this inbox a new number.
     if (known.length && cursor?.validity && cursor.validity !== uidValidity) return { uidValidity, messages: [], renumbered: true }
     const metadata = await inboxWindow(imap, limit, cursor)
+    // A burst comes oldest first. Then the newest mail follows right away, not with the next regular check.
+    const more = !imap.partial && metadata.length > 0 && metadata[0].sequence < imap.exists
     const rows = new Map(known.filter(row => row?.validity === uidValidity).map(row => [Number(row.uid), row])), knownUids = new Set(rows.keys())
     // A sequence window moving forward says nothing about older UIDs. Ask
     // the provider about the cached UIDs outside this window before pruning.
@@ -718,7 +725,7 @@ export const createImapAdapter = connector => ({
     const unfinished = metadata.filter(row => !isHere(row) && rows.get(row.uid)?.leaving).map(row => row.uid)
     if (unfinished.length && imap.capabilities.includes("UIDPLUS")) await imap.command("UID EXPUNGE " + unfinished.join(",")).catch(() => {})
     // After a NO, a message without an answer may still be there.
-    return { uidValidity, messages, ...(large ? { large } : {}), ...(imap.partial ? { partial: true } : {}) }
+    return { uidValidity, messages, ...(more ? { more } : {}), ...(large ? { large } : {}), ...(imap.partial ? { partial: true } : {}) }
   }),
   fetchIdentities: account => create(account, connector, fetchIdentitiesOnImap),
   listInboxSince: (account, since) => create(account, connector, imap => listInboxSinceOnImap(imap, since)),
