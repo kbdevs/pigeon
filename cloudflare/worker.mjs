@@ -196,7 +196,7 @@ export class Inbox extends DurableObject {
       if (name === "LearnSorting" || name === "SubmitMail") this.ctx.waitUntil(work.catch(() => {}))
       const answer = await work
       if (name === "SendDraft" && !answer.fault) this.ctx.waitUntil(new Promise(done => setTimeout(done, 9000)).then(() => fileSent(mail, valid)).catch(() => {}))
-      if (name === "CheckNow") await mail.sortPending(valid, true)
+      if (name === "CheckNow") await mail.sortPending(valid, { manual: true })
       if (!this.valid(id)) return error(401, "Sign in required")
       if (name === "Directory" || name === "CheckNow") {
         this.ctx.waitUntil((async () => {
@@ -205,8 +205,7 @@ export class Inbox extends DurableObject {
             await learn(mail, valid)
             return this.refresh()
           }
-          // Show new mail as soon as its account answers. It should not wait for the slowest one.
-          if (name === "Directory") await mail.syncDue(false, () => this.refresh())
+          if (name === "Directory") await mail.receive(valid, () => this.refresh())
           // Before the sorter looks, so it sees more than a subject
           if (await fillGaps(mail, valid).catch(() => false)) this.refresh()
           if (await mail.sortPending(valid)) this.refresh()

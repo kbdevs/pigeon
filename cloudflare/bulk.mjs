@@ -61,7 +61,8 @@ async function checkAccount(mail, a, unknown, valid) {
   return answers.size > 0 && mail.commit(book => {
     for (const [id, bulk] of answers) {
       const row = book.get(id)
-      if (row) book.put({ ...row, bulk })
+      // The sorter did not know that yet, so its label counts as an old one.
+      if (row) book.put({ ...row, bulk, ...(bulk ? { sorter: 0 } : {}) })
     }
   }, () => mail.tally("headers", answers.size, [...answers.values()].filter(Boolean).length), valid)
 }

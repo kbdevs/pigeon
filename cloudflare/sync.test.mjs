@@ -7,7 +7,7 @@ import config from "./wrangler.json" with { type: "json" }
 
 // Node 22 has no base64 methods on arrays yet. The Workers runtime does.
 Uint8Array.fromBase64 ??= text => new Uint8Array(Buffer.from(text, "base64"))
-const { MailStore } = await import("./mail.mjs")
+const { MailStore } = await import("./mail.mjs"), { fillGaps } = await import("./gaps.mjs"), { basePrompt, sorter } = await import("./categories.mjs")
 
 test("every account that is due gets checked, and a slow one only holds up its own place", async () => {
   const now = Date.now(), ages = { slow: 900, b: 800, c: 700, d: 600, e: 500, fresh: 10 }
@@ -30,6 +30,105 @@ test("every account that is due gets checked, and a slow one only holds up its o
   assert.equal(await round, true)
   assert.equal(order.at(-1), "slow")
   assert.equal(await MailStore.prototype.syncDue.call({ ...mail, all: async () => [{ id: "fresh", checked: now }] }), false)
+})
+
+test("new mail finds its place while a slow account is still being checked", async () => {
+  const events = [], waiting = []
+  let release
+  const arrives = (id, changed) => { events.push(id + " answered"); waiting.push(id); changed() }
+  const mail = {
+    async syncDue(_force, changed) {
+      arrives("fast", changed)
+      await new Promise(done => { release = done })
+      arrives("slow", changed)
+    },
+    async sortPending(_valid, { fresh }) {
+      assert.equal(fresh, true, "older labels can wait")
+      const some = waiting.splice(0)
+      if (some.length) events.push("sorted " + some)
+      return some.length > 0
+    },
+  }
+  const round = MailStore.prototype.receive.call(mail, () => true, () => events.push("refresh"))
+  await new Promise(done => setImmediate(done))
+  assert.deepEqual(events.splice(0), ["fast answered", "refresh", "sorted fast", "refresh"])
+  release()
+  await round
+  assert.deepEqual(events, ["slow answered", "refresh", "sorted slow", "refresh"])
+})
+
+// The real sorting, with plain objects for storage and a model that answers what `says` returns.
+function sorting(t, rows, says) {
+  const book = new Map(rows.map(row => [row.id, { account: "a", date: 1, files: [], sender: "Dana Ortiz", address: "dana@northstar.com", subject: row.id, snippet: "Hi Alex", bulk: false, ...row }]))
+  const lanes = {}, asked = [], index = { prompt: { ...basePrompt, version: 0 } }, busy = new Set()
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { state } = JSON.parse(init.body)
+    asked.push(state.email_1.subject)
+    return Response.json({ answers: await says(state.email_1, book) })
+  })
+  // Every request gets a store of its own, as it does in the Worker.
+  const store = () => Object.assign(Object.create(MailStore.prototype), { env: { OPENROUTER_API_KEY: "key" }, busy, index, asked: 0, sorted: 0, bump() {},
+    all: async () => [...book.values()], progress(lane, { done, total }) { lanes[lane] = [done, total] }, tally(lane, total, done) { lanes[lane] = [(lanes[lane]?.[0] ?? 0) + done, (lanes[lane]?.[1] ?? 0) + total] },
+    async commit(change, also) { change({ get: id => book.get(id) ?? null, put: row => book.set(row.id, row) }); also(); return true } })
+  return { book, lanes, asked, store, place: id => book.get(id).category }
+}
+const says = (choice, one) => ({ email_1: { type: "choice", choice, probabilities: { [choice]: 0.8, updates: 0.1 } }, email_1_reader: { type: "choice", choice: "one", probabilities: { one, many: 1 - one } } })
+
+test("a label only counts for the text it was chosen by", async t => {
+  const { book, asked, store, place } = sorting(t, [{ id: "Last day", sortAttempts: 0, snippet: "", peek: true }, { id: "Older", category: "Updates", sorter: 6, snippet: "", peek: true, again: true }], ({ subject, preview }, rows) => {
+    // The text arrives while the model only knows the subject, which reads like a sale.
+    for (const [id, { peek, ...row }] of rows) if (peek) rows.set(id, { ...row, snippet: "Hey Alex, I sent your letter." })
+    return says(preview ? "primary" : "promotions", 0)
+  })
+  const mail = store()
+  await mail.sortPending(() => true)
+  assert.deepEqual([place("Last day"), place("Older")], [undefined, "Updates"])
+  assert.deepEqual([book.get("Last day").sortAttempts, book.get("Older").again], [0, true], "both get another turn")
+  await mail.sortPending(() => true)
+  assert.deepEqual([place("Last day"), place("Older"), asked.length], ["Primary", "Primary", 4])
+})
+
+test("nobody judges a message by its subject while its text is on the way", async t => {
+  const { asked, store } = sorting(t, [{ id: "Last day", sortAttempts: 0, snippet: "", peek: true }, { id: "Photo", sortAttempts: 0, snippet: "" }], () => says("updates", 0))
+  const run = async options => { const mail = store(); await mail.sortPending(() => true, options); return asked.splice(0) }
+  assert.deepEqual(await run({ fresh: true }), ["Photo"], "that one has no text at all")
+  store().busy.add("gaps")
+  assert.deepEqual(await run(), [])
+  store().busy.delete("gaps")
+  assert.deepEqual(await run(), ["Last day"], "nobody is getting it, so the subject has to do")
+})
+
+test("what arrives comes first, one request sends a limited number, and a note is counted without its name", async t => {
+  const fresh = Array.from({ length: 20 }, (_, i) => ({ id: "New " + i, date: 100 - i, sortAttempts: 0 }))
+  const older = [{ id: "Sale", category: "Updates", sorter: 6, bulk: true }, { id: "Note", category: "Updates", sorter: 6, bulk: true }, { id: "Filed", category: "Updates", sorter: 6, chosen: true }]
+  const { asked, lanes, store, place } = sorting(t, [...older, ...fresh], ({ subject }) => says(subject === "Sale" ? "promotions" : "primary", subject === "Note" ? 0.97 : 0.1))
+  const mail = store(), run = options => mail.sortPending(() => true, options)
+  assert.equal(await run({ fresh: true }), true, "there is more, so the devices come back")
+  assert.deepEqual([asked.length, asked[0]], [16, "New 0"])
+  await run({ fresh: true })
+  assert.deepEqual([asked.length, place("Note")], [20, "Updates"], "a check on the side only takes what is new")
+  await run()
+  assert.deepEqual([asked.length, place("Note"), place("Sale"), place("Filed")], [22, "Primary", "Promotions", "Updates"])
+  assert.deepEqual([lanes.notes, lanes["sorter " + sorter]], [[1, 2], [2, 2]])
+  await run()
+  assert.equal(asked.length, 22, "once is enough")
+})
+
+test("one request sorts at most 24 messages, because a free Worker may send 50", async t => {
+  const { asked, store } = sorting(t, Array.from({ length: 60 }, (_, i) => ({ id: "New " + i, date: 100 - i, sortAttempts: 0 })), () => says("updates", 0))
+  const mail = store(), counts = []
+  for (let i = 0; i < 3; i++) { await mail.sortPending(() => true, { fresh: i < 2 }); counts.push(asked.length) }
+  assert.deepEqual(counts, [16, 24, 24])
+  await store().sortPending(() => true)
+  assert.equal(asked.length, 40, "the next request goes on")
+})
+
+test("the text of new mail does not wait for the backlog of other accounts", async () => {
+  const asked = [], rows = [["old", 9], ["older", 8], ["oldest", 7], ["new", 100]].map(([account, date]) => ({ id: account, account, uid: "u", validity: "graph", peek: true, date }))
+  const mail = { busy: new Set(), index: {}, tally() {}, all: async kind => kind === "message" ? rows : rows.map(({ account }) => ({ id: account, provider: "outlook" })),
+    accessToken: async id => { asked.push(id); throw new Error("offline") } }
+  await fillGaps(mail, () => true)
+  assert.deepEqual(asked, ["new", "old", "older"])
 })
 
 test("broken markup still gives readable words, in linear time", () => {

@@ -28,7 +28,7 @@ function models({ rewrites, sees = () => null }) {
     const body = JSON.parse(init.body)
     if (url.endsWith("/decisions")) {
       const { subject } = body.state.email_1, { criteria, instructions } = body.questions.email_1
-      calls.sorted.push({ subject, choices: Object.keys(criteria) })
+      calls.sorted.push({ subject, choices: Object.keys(criteria), twice: !!body.questions.email_1_reader })
       const known = Object.entries(good).find(([start]) => subject.startsWith(start))?.[1]
       const choice = sees(subject, instructions, criteria) ?? known ?? instructions.match(/live chat is (\w+)/)?.[1] ?? "primary"
       return Response.json({ answers: { email_1: { type: "choice", choice } } })
@@ -149,16 +149,16 @@ test("earlier lessons have to survive, and a prompt that is already right stays"
   assert.equal(calls.asked.length, 3)
 })
 
-test("mass mail reaches Primary only from a sender the owner wants there", async () => {
+test("mass mail reaches Primary from a sender the owner wants there", async () => {
   const mail = mailbox([message("school", { address: "news@school.org", subject: "Late start", bulk: true, category: "Updates" })])
   const { calls, fetcher } = models({ rewrites: [rewrite("Mail from school.org is primary.")], sees: (subject, rules, criteria) =>
-    subject === "Late start" ? criteria.primary && rules.includes("school.org") ? "primary" : "updates" : null })
+    subject === "Late start" ? rules.includes("school.org") ? "primary" : "updates" : null })
   await file(mail, "school", "Primary")
   await learn(mail, valid, fetcher)
   const prompt = await currentPrompt(mail)
   assert.deepEqual(prompt.welcome, ["school.org"])
-  assert.deepEqual(calls.sorted.filter(call => call.subject === "Late start").map(call => call.choices.length), [3, 4])
-  const mass = address => outdated({ category: "Primary", bulk: true, address, sender: "", subject: "", snippet: "", sorter }, prompt)
+  assert.deepEqual(calls.sorted.filter(call => call.subject === "Late start").map(call => call.twice), [true, false], "nobody has to prove anymore that it is a note")
+  const mass = address => outdated({ category: "Primary", bulk: true, address, sender: "", subject: "", snippet: "", sorter: sorter - 1 }, prompt)
   assert.deepEqual([mass("other@school.org"), mass("deals@shop.com")], [false, true])
 })
 

@@ -84,7 +84,7 @@ A refresh changes only what is different. The list, search results, an open emai
 
 If an account can’t sync, the mailbox list says why, such as an app password that stopped working or IMAP that is turned off. One message that Pigeon can’t read never stops the others. It shows what it can and tries the rest again.
 
-The first IMAP sync reads the newest 40 messages in each inbox. Later checks keep cached messages while they remain in the inbox. If more than 40 messages arrive, Pigeon reads them in batches on successive checks. Search covers the cached sender, subject and preview. Pigeon stores drafts in its own database and sends through the provider.
+The first IMAP sync reads the newest 40 messages in each inbox. Later checks keep cached messages while they remain in the inbox. If more than 40 messages arrive, Pigeon reads them in batches, one right after the other. Search covers the cached sender, subject and preview. Pigeon stores drafts in its own database and sends through the provider.
 
 The list is sorted by when a message arrived, not by the date its sender wrote on it. Mail that you read, star or delete in another app changes here with the next check. If a provider gives an inbox new internal numbers, Pigeon recognizes the messages by date, sender and subject and keeps their categories.
 
@@ -110,7 +110,9 @@ The combined inbox and each individual inbox open on **Primary**. A refresh keep
 | **Promotions** | Sales, discounts, rewards, new products, abandoned carts and anything asking you to buy, apply, visit or come back. College recruiting belongs here, even when a counselor signs it |
 | **All Mail** | Every synced message in the selected inbox, including unsorted mail |
 
-Pigeon asks the model to choose one category based on who sent the message and why. Mass mail can’t land in Primary. Pigeon recognizes it by the [unsubscribe header or link](../cloudflare/bulk.mjs) and doesn’t offer the model that choice. Replies, forwards and group discussions can contain one too, so for those the model decides. A receipt that includes a coupon still belongs in Transactions.
+Pigeon asks the model to choose one category based on who sent the message and why. Mass mail stays out of Primary. Pigeon recognizes it by the [unsubscribe header or link](../cloudflare/bulk.mjs). A receipt that includes a coupon still belongs in Transactions.
+
+People can have an unsubscribe link in their signature, or write with a tool that adds one. So the model gets a [second question](../cloudflare/categories.mjs) about mail with such a link: could it only have been written to you? The message reaches Primary if the model picks Primary and is at least 85% sure about the second question. Mass mail from colleges never gets that chance, because they write to everyone like a friend. Replies, forwards and group discussions often quote such a link, so there the first question is enough.
 
 Sign-in codes skip the model. Pigeon finds them with [plain rules](../cloudflare/codes.mjs) and files the message in Primary, even when it carries an unsubscribe header. The code stays in the encrypted mail list.
 
@@ -118,7 +120,7 @@ Mail saved before December 21, 2026 was sorted without that check. For whatever 
 
 Apple’s Hide My Email shows every sender with an iCloud address. Pigeon reads the real sender from it, so a company behind it is sorted like any other company and shows its logo.
 
-After an update to the sorter, Pigeon looks again at the labels that the update affects. It starts with the newest and keeps the old label until there is a new decision. The latest update looks once at everything in Primary that didn’t come from a personal address.
+After an update to the sorter, Pigeon looks again at the labels that the update affects. It starts with the newest and keeps the old label until there is a new decision. The latest update looks once at everything outside Primary that arrived since December 21, 2026.
 
 ### Teach the sorter
 
@@ -134,7 +136,7 @@ Each filter shows the unread count for the current inbox. On iPhone, the header 
 
 To enable automatic sorting, set the Worker secret `OPENROUTER_API_KEY`. This authorizes paid [OpenRouter Decisions](https://openrouter.ai/docs/guides/features/decisions) requests for new mail across all accounts. Pigeon skips the initial import. Earlier mail remains in **All Mail** until you sort it.
 
-New messages appear in **All Mail** as soon as they sync. Pigeon adds each message to a category when the model returns a decision. If sorting fails, the account shows **Sorting delayed**. Pigeon retries during sync after 1 minute, then 2 minutes, then 4 minutes. The delay doubles up to 24 hours. **Check mail** can retry a batch immediately.
+New messages appear in **All Mail** as soon as their account answers. The model picks a category about a second later, even while slower accounts are still being checked. If sorting fails, the account shows **Sorting delayed**. Pigeon retries during sync after 1 minute, then 2 minutes, then 4 minutes. The delay doubles up to 24 hours. **Check mail** can retry a batch immediately.
 
 For each decision, the Worker sends the sender’s base domain, up to 150 characters of the subject and up to 170 characters of the preview. When many messages wait, up to 12 share a request. It filters links, email addresses and common codes. The remaining text can still contain sensitive information. Pigeon uses `liquid/d1.3-ultra`, requires zero data retention, and disables data collection and fallback providers. It encrypts the result with the mail record.
 

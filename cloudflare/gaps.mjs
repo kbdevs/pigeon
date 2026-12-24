@@ -14,7 +14,8 @@ export async function fillGaps(mail, valid) {
       waiting.get(row.account).push(row)
     }
     if (!waiting.size) return false
-    const accounts = (await mail.all("account")).filter(a => waiting.has(a.id) && !a.trouble && !mail.busy.has(a.id)).slice(0, 3)
+    const newest = a => waiting.get(a.id).reduce((last, row) => Math.max(last, row.date), 0)
+    const accounts = (await mail.all("account")).filter(a => waiting.has(a.id) && !a.trouble && !mail.busy.has(a.id)).sort((a, b) => newest(b) - newest(a)).slice(0, 3)
     // An account that does not answer waits until this object starts again.
     const filled = await Promise.all(accounts.map(a => fill(mail, a, waiting.get(a.id), valid).catch(() => {
       resting.add(a.id)

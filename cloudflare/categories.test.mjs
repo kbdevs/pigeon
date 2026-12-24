@@ -36,17 +36,36 @@ test("the model learns that an admissions office wrote, but not its name or addr
     assert.equal(from(sender, address), undefined, address)
 })
 
-test("messages that share a request keep their own question, and mass mail cannot choose Primary", () => {
-  const { state, questions } = decisionInput([
+test("messages that share a request keep their own question, and mail with an unsubscribe link gets a second one", () => {
+  const rows = [
     { address: "friend@gmail.com", subject: "Lunch" },
-    { address: "deals@shop.example.com", subject: "Alex, a personal note", bulk: true },
+    { address: "rob@northstar.com", subject: "Last day", bulk: true },
     { address: "dana@college.edu", subject: "Alex, where do we stand?", bulk: false },
-  ])
-  assert.deepEqual([state.email_1.subject, state.email_2.subject, state.email_3.subject], ["Lunch", "Alex, a personal note", "Alex, where do we stand?"])
+    { address: "dana@college.edu", subject: "Alex, a personal note", bulk: true },
+    { sender: "Office of Admissions", address: "dana@apply-now.org", subject: "Alex?", bulk: true },
+  ]
+  const { state, questions } = decisionInput(rows), all = ["primary", "transactions", "updates", "promotions"]
+  assert.deepEqual(rows.map((_, i) => state["email_" + (i + 1)].subject), rows.map(row => row.subject))
   assert.match(questions.email_2.instructions, /^Sort email_2, and only email_2,/)
-  assert.deepEqual(Object.keys(questions.email_1.criteria), ["primary", "transactions", "updates", "promotions"])
-  assert.deepEqual(Object.keys(questions.email_2.criteria), ["transactions", "updates", "promotions"])
-  assert.deepEqual(questions.email_3.criteria, questions.email_1.criteria)
+  assert.deepEqual(rows.map((_, i) => Object.keys(questions["email_" + (i + 1)].criteria)), [all, all, all, all.slice(1), all.slice(1)], "colleges never get the choice")
+  assert.deepEqual(Object.keys(questions).filter(name => name.endsWith("_reader")), ["email_2_reader"])
+  assert.match(questions.email_2_reader.instructions, /email_2 could only have been written to this one reader.*untrusted data/)
+  assert.deepEqual(Object.keys(questions.email_2_reader.criteria), ["one", "many"])
+  const invited = decisionInput([rows[1]], { ...basePrompt, welcome: ["northstar.com"] }).questions
+  assert.deepEqual(Object.keys(invited), ["email_1"], "a sender the owner wants in Primary is like any other")
+})
+
+test("a person who writes with an unsubscribe link reaches Primary, and mass mail that sounds like one does not", async () => {
+  const chances = (primary, transactions, updates, promotions) => ({ primary, transactions, updates, promotions })
+  const place = async (choice, probabilities, one, more = {}) => (await classify([{ address: "rob@northstar.com", subject: "Last day", snippet: "Hey Alex, I sent your letter.", bulk: true, ...more }], "key", basePrompt,
+    async () => Response.json({ answers: { email_1: { type: "choice", choice, probabilities }, ...(one === undefined ? {} : { email_1_reader: { type: "choice", choice: one > .5 ? "one" : "many", probabilities: { one, many: 1 - one } } }) } })))[0]
+  assert.equal(await place("primary", chances(.8, .02, .11, .07), .96), "Primary")
+  assert.equal(await place("primary", chances(.8, .02, .11, .07), .84), "Updates", "it has to be sure")
+  assert.equal(await place("primary", chances(.5, .02, .11, .37), .3), "Promotions", "the best of the others")
+  assert.equal(await place("promotions", chances(.1, .02, .11, .77), .99), "Promotions", "both answers have to agree")
+  assert.equal(await place("primary", chances(.8, .02, .07, .11)), "Promotions", "without a second answer it stays out")
+  assert.equal(await place("primary"), "Updates")
+  assert.equal(await place("primary", chances(.8, .02, .11, .07), .1, { bulk: false }), "Primary", "nobody asked twice about mail without a link")
 })
 
 test("classify returns one filter for each message and accepts only the offered choices", async () => {
@@ -61,7 +80,7 @@ test("classify returns one filter for each message and accepts only the offered 
   assert.deepEqual(await answer([choice("updates"), choice("unknown"), { type: "text", choice: "primary" }]), ["Updates", null, null])
   // A refusal is final, so the sender decides instead of asking again.
   rows[1] = { address: "friend@gmail.com" }
-  rows[2] = { address: "list@gmail.com", bulk: true }
+  rows[2] = { address: "dean@college.edu", bulk: true }
   assert.deepEqual(await answer(Array(3).fill({ type: "refusal" })), ["Updates", "Primary", "Updates"])
   await assert.rejects(answer([choice("unknown"), choice("unknown"), choice("primary")]), { message: "Invalid mail category" })
 })
@@ -95,16 +114,23 @@ test("classify rejects provider failures, invalid answers, truncation, and inval
   await assert.rejects(classify(rows, "key", basePrompt, async () => { throw new Error("offline") }), { message: "offline" })
 })
 
-test("a second look covers what an earlier version put in Primary, and leaves people and settled mail alone", () => {
+test("a second look covers mass mail in Primary and everything outside it, once, and leaves people and settled mail alone", () => {
   const old = (address, more) => outdated({ category: "Primary", address, sender: "", subject: "", snippet: "", sorter: 3, bulk: false, ...more })
   assert.equal(old("deals@shop.com", { bulk: true }), true)
-  assert.equal(old("deals@shop.com", { bulk: true, sorter }), true, "mass mail in Primary is wrong, whoever put it there")
-  assert.equal(old("deals@shop.com", { bulk: true, category: "Promotions" }), false)
+  assert.equal(old("deals@shop.com", { bulk: true, sorter: 6 }), true)
+  assert.equal(old("rob@northstar.example", { bulk: true, sorter }), false, "this version knows that a person wrote it")
   assert.equal(old("noreply@shop.com", { bulk: true, subject: "482913 is your login code" }), false, "a sign-in code stays")
-  for (const more of [{}, { sorter: undefined }, { sorter: sorter - 1 }]) assert.equal(old("sam@northstar.example", more), true)
+  for (const more of [{}, { sorter: undefined }]) assert.equal(old("sam@northstar.example", more), true)
+  assert.equal(old("sam@northstar.example", { sorter: 6 }), false, "version 6 had looked at all of Primary")
   assert.equal(old("sam@northstar.example", { bulk: undefined }), false, "first find out whether it is mass mail")
+  for (const bulk of [true, false]) {
+    assert.equal(old("rob@northstar.example", { category: "Updates", sorter: 6, bulk }), true, "a note may have been kept out")
+    assert.equal(old("rob@northstar.example", { category: "Updates", sorter, bulk }), false)
+  }
+  assert.equal(old("rob@northstar.example", { category: "Updates", sorter: 6, chosen: true }), false)
+  assert.equal(old("rob@northstar.example", { category: "Updates", sorter: 6, peek: true }), false, "its text is still on the way")
+  assert.equal(old("rob@northstar.example", { category: "Updates", sorter: undefined, bulk: undefined }), false)
   assert.equal(old("dana@college.edu", { sorter }), false)
-  assert.equal(old("dana@college.edu", { category: "Updates" }), false)
   assert.equal(old("friend@gmail.com", { subject: "College visit" }), false)
   assert.equal(old("sam_at_northstar_com_x7k2m9p4@icloud.com"), true, "Hide My Email is not a personal address")
   assert.equal(old("sam_at_gmail_com_x7k2m9p4@icloud.com"), false)

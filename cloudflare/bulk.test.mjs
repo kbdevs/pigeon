@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { checkPrimary, hasOptOut, isBulk } from "./bulk.mjs"
+import { sorter } from "./categories.mjs"
 
 const header = (key, value) => ({ key, value })
 const optOut = header("list-unsubscribe", "<https://college.example/u>")
@@ -51,7 +52,7 @@ test("a hostile message cannot hold up the check", () => {
 
 test("older mail in Primary is checked once, newest first, and one silent account does not stop the others", async t => {
   const row = (id, more) => ({ id, account: "outlook", uid: "uid-" + id, validity: "graph", category: "Primary", address: "admissions@college.edu",
-    subject: "Hello", snippet: "", date: 1, ...more })
+    subject: "Hello", snippet: "", date: 1, sorter, ...more })
   const rows = new Map([
     row("mass", { date: 2 }), row("person"), row("gone"), row("later"), row("linked"),
     row("known", { bulk: false }), row("friend", { address: "friend@gmail.com" }), row("elsewhere", { category: "Updates" }),
@@ -86,6 +87,7 @@ test("older mail in Primary is checked once, newest first, and one silent accoun
   const expected = { mass: true, person: false, gone: false, later: undefined, linked: true, known: false,
     friend: undefined, elsewhere: undefined, code: undefined, unreachable: undefined }
   assert.deepEqual(bulk(), expected)
+  assert.deepEqual(["mass", "linked", "person"].map(id => rows.get(id).sorter), [0, 0, sorter], "what is mass mail gets another look")
   assert.deepEqual(Object.fromEntries(totals.map(([lane, ...counts]) => [lane, counts])), { headers: [4, 2], "headers failed": [1, 0] })
   assert.deepEqual([...mail.index.quiet], ["imap"])
   assert.equal(await checkPrimary(mail, signedIn), false, "nothing new, so nobody has to refresh")

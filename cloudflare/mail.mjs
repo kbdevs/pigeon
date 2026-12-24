@@ -198,6 +198,7 @@ export class MailStore {
     this.accountLocks = index.accountLocks ??= new Map()
     this.messages = index.messages ??= new MessageList(storage, key)
     this.asked = 0
+    this.sorted = 0
   }
   static init(sql) {
     MessageList.init(sql)
@@ -517,7 +518,8 @@ export class MailStore {
   }
   // New mail goes first, newest first. Then labels an older sorter chose, and mail that was already here
   // when the owner asked to sort everything, so what is on screen does not wait for the full pass.
-  async sortPending(valid, manual = false) {
+  // `fresh` takes only the new mail.
+  async sortPending(valid, { manual = false, fresh = false } = {}) {
     const key = this.env.OPENROUTER_API_KEY
     if (!key || this.busy.has("sort") || !valid()) return false
     this.busy.add("sort")
@@ -527,18 +529,21 @@ export class MailStore {
       const everything = !!this.env.PIGEON_REPROCESS, prompt = await currentPrompt(this)
       const isNew = m => Number.isInteger(m.sortAttempts)
       const waiting = m => isNew(m) || m.again || outdated(m, prompt) || (everything && !m.category)
-      const due = m => waiting(m) && !this.busy.has(m.account) && (!isNew(m) || manual || !m.retryAfter || m.retryAfter <= Date.now())
-      // A free Worker may send 50 requests at a time. A check of Outlook and the full pass need some of them.
-      const room = Math.max(0, Math.min(16, 40 - this.asked))
+      // A message that came without its text waits for it, as long as somebody is getting it.
+      const unread = m => m.peek && !m.snippet && !this.index.resting?.has(m.account) && (fresh || this.busy.has("gaps"))
+      const due = m => (fresh ? isNew(m) : waiting(m)) && !unread(m) && !this.busy.has(m.account) && (!isNew(m) || manual || !m.retryAfter || m.retryAfter <= Date.now())
+      // A free Worker may send 50 requests at a time. Checking every account and the full pass need some of them.
+      const most = 16, room = Math.max(0, Math.min(most, 24 - this.sorted, 40 - this.asked))
       const queue = (await this.all("message")).filter(due)
         .sort((a, b) => isNew(b) - isNew(a) || (a.sortAttempts || 0) - (b.sortAttempts || 0) || b.date - a.date)
       // The model judges a message best on its own. Only a long backlog of unsorted mail shares requests.
-      const size = queue.filter(row => !row.category).length > room * 12 ? 12 : 1, pending = queue.slice(0, room * size), groups = []
+      const size = queue.filter(row => !row.category).length > most * 12 ? 12 : 1, pending = queue.slice(0, room * size), groups = []
       for (let i = 0; i < pending.length; i += size) groups.push(pending.slice(i, i + size))
       const decide = async group => {
         const rows = group.filter(row => !this.busy.has(row.account))
         if (!rows.length || !valid()) return []
         this.asked++
+        this.sorted++
         try {
           const found = await classify(rows, key, prompt)
           return rows.map((row, i) => ({ row, category: found[i] }))
@@ -550,7 +555,8 @@ export class MailStore {
       // Apply to the current row after the remote call. Never undo a concurrent move or edit.
       const apply = (book, { row, category }) => {
         const current = book.get(row.id)
-        if (!current || this.busy.has(row.account) || !waiting(current)) return false
+        // The text can arrive while the model only sees a subject. Then the message gets another turn.
+        if (!current || this.busy.has(row.account) || !waiting(current) || current.snippet !== row.snippet) return false
         // One second look per lesson, whatever comes of it.
         const { again, ...message } = current
         if (category) {
@@ -582,9 +588,10 @@ export class MailStore {
           for (const decision of decisions) visible = apply(book, decision) || visible
         }, () => {
           if (visible) this.bump()
-          // Lessons count apart from what a new version looks at.
-          for (const [lane, list] of [["sorter " + sorter, again.filter(({ row }) => !row.again)], ["after lessons", again.filter(({ row }) => row.again)]])
-            if (list.length) this.tally(lane, list.length, list.filter(({ row, category }) => row.category !== category).length)
+          // Lessons count apart from what a new version looks at. “notes” counts the mail with an unsubscribe link, and what of it a person wrote.
+          const moved = ({ row, category }) => row.category !== category, linked = decisions.filter(({ row, category }) => category && row.bulk && !codeOf(row))
+          for (const [lane, list, hit] of [["sorter " + sorter, again.filter(({ row }) => !row.again), moved], ["after lessons", again.filter(({ row }) => row.again), moved],
+            ["notes", linked, ({ category }) => category === "Primary"]]) if (list.length) this.tally(lane, list.length, list.filter(hit).length)
         }, valid)
         changed ||= saved && visible
         done += decisions.length
@@ -609,6 +616,14 @@ export class MailStore {
       }
     }))
     return this.revision !== start
+  }
+  // New mail shows as soon as its account answers, and finds its place right after that. Neither waits for the slowest account.
+  async receive(valid, refresh) {
+    let placed = Promise.resolve()
+    const place = () => { placed = placed.then(() => this.sortPending(valid, { fresh: true })).then(changed => { if (changed) refresh() }).catch(() => {}) }
+    place()
+    await this.syncDue(false, () => { refresh(); place() })
+    await placed
   }
   // Accounts the owner took out of the combined Inbox. Kept apart from the account row,
   // so a sync that started earlier cannot undo the choice.

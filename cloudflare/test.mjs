@@ -193,8 +193,10 @@ function instrumentTestWorker(script) {
             const learned = init.body.includes("Offline test rule.") && Object.entries({ Re: "primary", "Can you approve": "primary", "Your essay": "primary", Interview: "primary",
               Question: "primary", "Your Jamba": "transactions", Shipped: "transactions" }).find(([start]) => JSON.parse(init.body).state.email_1.subject.startsWith(start))?.[1]
             if (init.body.includes("Offline test rule.")) return Response.json({ answers: { email_1: { type: "choice", choice: learned || "updates" } } })
+            // It takes no mail with an unsubscribe link for a note.
             return Response.json({ answers: Object.fromEntries(Object.entries(JSON.parse(init.body).questions).map(([id, { criteria }]) =>
-              [id, { type: "choice", choice: globalThis.__testPeople && criteria.primary ? "primary" : choice }])) })
+              [id, criteria.many ? { type: "choice", choice: "many", probabilities: { one: 0.2, many: 0.8 } }
+                : { type: "choice", choice: globalThis.__testPeople && criteria.primary ? "primary" : choice, probabilities: { [choice]: 0.3 } }])) })
           }
           if (url === "https://openrouter.ai/api/v1/chat/completions") {
             const body = JSON.parse(init.body);
@@ -542,8 +544,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
     state: { email_1: { domain: "sample-store.net", subject: "New synthetic order", preview: "Your synthetic order is ready for collection." } },
     questions: asked.questions,
   })
-  assert.deepEqual(Object.keys(asked.questions.email_1.criteria), ["transactions", "updates", "promotions"],
-    "mail with an unsubscribe header is never offered Primary")
+  assert.deepEqual(Object.keys(asked.questions), ["email_1", "email_1_reader"], "mail with an unsubscribe header has to prove that it is a note")
   assert.equal(readable(sorted, "Promotions"), false)
   assert.equal(sorted.decisionCalls.length, 1)
   const allView = await inbox(first, "all")
@@ -879,7 +880,7 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   assert.equal((await awaitBackground()).decisionCalls.length, beforeFailure + 4)
 
   // How many messages, not requests, went to the sorter.
-  const judged = dump => dump.decisionCalls.reduce((sum, call) => sum + Object.keys(JSON.parse(call.body).questions).length, 0)
+  const judged = dump => dump.decisionCalls.reduce((sum, call) => sum + Object.keys(JSON.parse(call.body).state).length, 0)
   const primaryCount = async () => (await inbox(first, "primary")).rows_total
   const total = (await inbox(first, "all")).rows_total
   await directory(first)
@@ -906,12 +907,12 @@ test("passkeys, local mail accounts and shared mailbox sessions", { timeout: 200
   await directory(first)
   const again = await awaitBackground()
   assert.equal(judged(again), beforeOld + 4)
-  assert.deepEqual(again.decisionCalls.slice(-4).map(call => Object.keys(JSON.parse(call.body).questions.email_1.criteria).length).sort(), [3, 3, 3, 4],
-    "mass mail cannot stay in Primary")
+  assert.deepEqual(again.decisionCalls.slice(-4).map(call => Object.keys(JSON.parse(call.body).questions).length).sort(), [1, 2, 2, 2],
+    "mass mail only stays in Primary if it is a note")
   assert.deepEqual((await inbox(first, "primary")).rows.map(row => row.Thread.facts.subject), ["Second synthetic message"])
   assert.equal((await inbox(first, "promotions")).rows_total, 3)
   assert.equal(again.progress.find(row => row.lane === "incoming").state, "sorted")
-  assert.deepEqual(totals(again, "sorter 6"), [[4, 3]])
+  assert.deepEqual(totals(again, "sorter 7"), [[4, 3]])
   await directory(first)
   const done = await awaitBackground()
   assert.deepEqual([judged(done), done.headerCalls.length], [judged(again), 2], "each message is checked once")
